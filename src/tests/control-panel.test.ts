@@ -55,6 +55,23 @@ mock.module("../services/assetCache", () => ({
   },
 }));
 
+// The auction house itself is tested in auctions.test.ts: here it only records what the panel asks of it.
+const auctionCalls: Array<[string, ...unknown[]]> = [];
+let auctionAnswer: { ok: boolean; message: string } = { ok: true, message: "Auction cancelled. The item was mailed to Cp_seller." };
+mock.module("../systems/auctions", () => ({
+  default: {
+    all: async (q: Row, page: unknown) => {
+      auctionCalls.push(["all", q, page]);
+      return { rows: [{ id: 9, seller: "cp_seller", item: "Iron Helmet", quantity: 1, price: 500, deposit: 10, listed_at: 1, expires_at: 2, state: "active", buyer: null, settled_at: null }], page: 2, pages: 3 };
+    },
+    cancel: async (actor: string, id: number, opts: Row) => {
+      auctionCalls.push(["cancel", actor, id, opts]);
+      return auctionAnswer;
+    },
+    get: async (id: number) => ({ id, seller: "cp_seller", item: "Iron Helmet", quantity: 1, price: 500, deposit: 10, cut: 5, listed_at: 1, expires_at: 2, state: "active", buyer: null, settled_at: null }),
+  },
+}));
+
 const { default: playerCache } = await import("../services/playermanager");
 const { default: player } = await import("../systems/player");
 const { clearCaches, dropRows, loadTables } = await import("../services/datacache");
@@ -137,7 +154,10 @@ const act = async (actor: any, action: string, data: Row = {}, requestId: string
 };
 const commands = () => ran.map((entry) => ("packet" in entry.run ? entry.run.packet : [entry.run.command, ...entry.run.args].join(" ")));
 
+/** The sellers the panel told of mail. */
+const mailNoticed: string[] = [];
 const bridge = {
+  mailNotice: async (username: string) => { mailNoticed.push(username); },
   restartScheduled: () => restartScheduled,
   status: () => ({ eventLoopLagMs: lagMs, whitelistEnabled: whitelistOn, whitelisted: 4, creatures: { creatures: 12, awake } }),
   worlds: async () => [
@@ -323,7 +343,8 @@ describe("who may use the control panel", () => {
 
 describe("each control keeps its command's permission rule", () => {
   test("the table covers every action, and every action names a command the receiver has", () => {
-    expect(Object.keys(panel.ACTIONS).sort()).toEqual(Object.keys(RULES).sort());
+    // (the auction cancel is no chat command: it is covered under "the auction house section")
+    expect(Object.keys(panel.ACTIONS).filter((action) => action !== "auction_cancel").sort()).toEqual(Object.keys(RULES).sort());
     for (const [action, needs] of Object.entries(RULES)) {
       expect(panel.ACTIONS[action].command).toBe(needs.command);
       expect(!!panel.ACTIONS[action].confirm).toBe(!!needs.confirm);
@@ -380,7 +401,7 @@ describe("each control keeps its command's permission rule", () => {
 
   test("what the viewer may do is sent with the full panel, by action", async () => {
     const can = await panel.capabilities(mod);
-    expect(Object.keys(can).sort()).toEqual([...Object.keys(RULES), "player.summon.admins", "query.lootTables", "query.moderation", "query.permissions", "query.reports", "query.trades"].sort());
+    expect(Object.keys(can).sort()).toEqual([...Object.keys(RULES), "auction_cancel", "auctions", "player.summon.admins", "query.auction_list", "query.lootTables", "query.moderation", "query.permissions", "query.reports", "query.trades"].sort());
     const yes = Object.keys(can).filter((name) => can[name]).sort();
     expect(yes).toEqual(["player.ban", "player.kick", "self.noclip", "self.stealth"]);
     expect((await panel.capabilities(boss))["player.summon.admins"]).toBe(true);
@@ -1261,5 +1282,87 @@ describe("the weather a world has now", () => {
     expect(panel.worldWeather("weather_api", undefined, dry, rows).showing).toBe("clear");
     // a sandstorm set by name is still one
     expect(now("sandstorm").showing).toBe("sandstorm");
+  });
+});
+
+describe("the auction house section", () => {
+  const ask = (actor: any, data: Row) => panel.handlePanelPacket(actor, "CONTROL_PANEL_QUERY", data, receiver(actor));
+  const REFUSED = "You don't have permission to do that.";
+
+  beforeEach(() => {
+    auctionCalls.length = 0;
+    mailNoticed.length = 0;
+    auctionAnswer = { ok: true, message: "Auction cancelled. The item was mailed to Cp_seller." };
+  });
+
+  test("admin.auction and admin.* open it, and nothing else does", async () => {
+    for (const actor of [holder(["admin.auction"]), boss]) {
+      const can = await panel.capabilities(actor);
+      expect([can.auctions, can.auction_cancel, can["query.auction_list"]]).toEqual([true, true, true]);
+    }
+    for (const actor of [mod, holder(["admin.trades", "admin.reports", "tools.*"])]) {
+      const can = await panel.capabilities(actor);
+      expect([can.auctions, can.auction_cancel, can["query.auction_list"]]).toEqual([false, false, false]);
+    }
+  });
+
+  test("the listings are read for whoever holds the permission, with the search and the page handed on", async () => {
+    const listed = await ask(holder(["admin.auction"]), { kind: "auction_list", text: " helmet ", seller: " Cp_Seller ", state: "active", page: 2 });
+    expect(listed).toMatchObject({ kind: "results", data: { kind: "auction_list", text: "helmet", seller: "Cp_Seller", state: "active", page: 2, pages: 3 } });
+    expect((listed.data as Row).rows).toEqual([expect.objectContaining({ id: 9, seller: "cp_seller", item: "Iron Helmet", price: 500 })]);
+    expect(auctionCalls).toEqual([["all", { text: "helmet", seller: "Cp_Seller", state: "active" }, 2]]);
+
+    expect(await ask(boss, { kind: "auction_list" })).toMatchObject({ kind: "results" });
+  });
+
+  test("without the permission the listings are refused and the auction house is not asked", async () => {
+    expect(await ask(mod, { kind: "auction_list", page: 1 })).toMatchObject({ kind: "result", data: { ok: false, errors: [REFUSED] } });
+    expect(await ask(holder(["admin.trades"]), { kind: "auction_list" })).toMatchObject({ data: { ok: false, errors: [REFUSED] } });
+    expect(auctionCalls).toEqual([]);
+  });
+
+  test("without the permission a cancel is refused, confirmed or not, and nothing is cancelled", async () => {
+    for (const actor of [mod, holder(["admin.trades", "admin.mute"])]) {
+      const refused = await act(actor, "auction_cancel", { id: 9, confirm: true });
+      expect(refused.ok).toBe(false);
+      expect(refused.errors).toEqual([REFUSED]);
+    }
+    expect(auctionCalls).toEqual([]);
+    expect(ran).toEqual([]);
+  });
+
+  test("with the permission a cancel is a staff cancel of that listing, once it is confirmed", async () => {
+    const asked = await act(holder(["admin.auction"]), "auction_cancel", { id: 9 });
+    expect(asked.ok).toBe(false);
+    expect(auctionCalls).toEqual([]);
+
+    const done = await act(holder(["admin.auction"]), "auction_cancel", { id: 9, confirm: true });
+    expect(done).toMatchObject({ ok: true, errors: [], replies: ["Auction cancelled. The item was mailed to Cp_seller."] });
+    expect(auctionCalls).toEqual([["cancel", "cp_temp", 9, { staff: true }]]);
+    expect(ran).toEqual([]);
+    // The seller is told of the mail, as a cancel at an auctioneer tells them.
+    expect(mailNoticed).toEqual(["cp_seller"]);
+
+    await act(boss, "auction_cancel", { id: 4, confirm: true });
+    expect(auctionCalls[1]).toEqual(["cancel", "cp_boss", 4, { staff: true }]);
+  });
+
+  test("a listing that cannot be cancelled is refused with the auction house's own words", async () => {
+    auctionAnswer = { ok: false, message: "That auction is gone." };
+    const refused = await act(boss, "auction_cancel", { id: 9, confirm: true });
+    expect(refused).toMatchObject({ ok: false, errors: ["That auction is gone."], replies: [] });
+    expect(mailNoticed).toEqual([]);
+  });
+
+  test("the cancel control names no chat command: it does its own work", () => {
+    expect((panel.ACTIONS as Row).auction_cancel.command).toBeUndefined();
+  });
+
+  test("an auction that is not a whole number is not looked up", async () => {
+    for (const id of [undefined, 0, -3, 1.5, "x", null]) {
+      const refused = await act(boss, "auction_cancel", { id, confirm: true });
+      expect(refused).toMatchObject({ ok: false, errors: ["Pick an auction first."] });
+    }
+    expect(auctionCalls).toEqual([]);
   });
 });

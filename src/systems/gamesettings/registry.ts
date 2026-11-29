@@ -122,6 +122,18 @@ export const SETTINGS: readonly SettingDef[] = [
   limit("tradeItemsMax", "Items per trade side", 8, "How many different items one side of a trade can hold; applies from the next item offered."),
   limit("acceptDelayMs", "Trade accept delay (ms)", 2000, "How long after an offer changes before the trade can be accepted; applies from the next offer change.", 0),
 
+  // Auction house
+  { key: "auctionCutPercent", section: "Auction house", label: "Auction cut (%)", kind: "number", default: 5, min: 0, max: 50, integer: true,
+    help: "The share of a sale price the house keeps; applies to auctions listed from now on: listings keep the cut they were listed with." },
+  { key: "auctionDepositPercent", section: "Auction house", label: "Auction deposit (% per 12h)", kind: "number", default: 1, min: 0, max: 50, integer: true,
+    help: "The share of the price taken as a deposit for each 12 hours a listing runs; applies to auctions listed from now on." },
+  { key: "auctionDepositMinCopper", section: "Auction house", label: "Least auction deposit (copper)", kind: "number", default: 10, min: 0, max: 100, integer: true,
+    help: "The least deposit for each 12 hours a listing runs; applies to auctions listed from now on." },
+  { key: "auctionListingsMax", section: "Auction house", label: "Auctions per player", kind: "number", default: 20, min: 1, max: 200, integer: true,
+    help: "How many auctions one player may have listed at once; applies to auctions listed from now on." },
+  { key: "auctionPriceMaxGold", section: "Auction house", label: "Highest auction price (gold)", kind: "number", default: 100000, min: 1, max: 1000000, integer: true,
+    help: "The highest price a listing may ask, in gold; applies to auctions listed from now on." },
+
   // Social and chat
   { key: "chatMaxLength", section: "Social and chat", label: "Chat message length", kind: "number", default: 500, min: 50, max: 2000, integer: true,
     help: "The longest chat message, in characters; applies from the next message." },

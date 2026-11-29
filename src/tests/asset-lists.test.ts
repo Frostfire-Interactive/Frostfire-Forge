@@ -176,13 +176,13 @@ const GUARD = {
   id: 5, last_updated: "2026-01-01 09:00:00", map: "overworld", name: "Guard", position: { x: 120, y: 80, direction: "left" }, hidden: false, script: null,
   dialog: "Halt.", gossip: null, particles: "ember", quest_giver: true, sprite_type: "animated", sprite_body: "guard", sprite_head: null, sprite_helmet: null,
   sprite_shoulderguards: null, sprite_neck: null, sprite_hands: null, sprite_chest: null, sprite_feet: null, sprite_legs: null, sprite_weapon: null,
-  vendor_items: [{ item: "Bread", price: 25 }, { item: "Rope", price: 0 }], innkeeper: true, sound_npc: false, sound: null, sound_radius: 0,
+  vendor_items: [{ item: "Bread", price: 25 }, { item: "Rope", price: 0 }], innkeeper: true, auctioneer: false, sound_npc: false, sound: null, sound_radius: 0,
 };
 const LURKER = {
   id: 9, last_updated: "2026-01-02 09:00:00", map: "cave", name: null, position: { x: 10, y: 20, direction: "down" }, hidden: true, script: null,
   dialog: null, gossip: null, particles: "smoke,ember", quest_giver: false, sprite_type: "none", sprite_body: null, sprite_head: null, sprite_helmet: null,
   sprite_shoulderguards: null, sprite_neck: null, sprite_hands: null, sprite_chest: null, sprite_feet: null, sprite_legs: null, sprite_weapon: null,
-  vendor_items: [], innkeeper: false, sound_npc: false, sound: null, sound_radius: 0,
+  vendor_items: [], innkeeper: false, auctioneer: false, sound_npc: false, sound: null, sound_radius: 0,
 };
 /** A particle emitter a map places: never a database row. */
 const TORCH = { ...LURKER, id: -1, map: "overworld", particles: "ember", hidden: false } as unknown as Npc;
@@ -190,7 +190,7 @@ const npc = (over: Row = {}) => ({
   id: null, last_updated: null, map: "overworld", name: "Smith", position: { x: 300, y: 40, direction: "right" }, hidden: false, script: null, dialog: "Hot.",
   gossip: null, particles: "ember,smoke", quest_giver: false, sprite_type: "animated", sprite_body: "smith", sprite_head: null, sprite_helmet: null,
   sprite_shoulderguards: null, sprite_neck: null, sprite_hands: null, sprite_chest: null, sprite_feet: null, sprite_legs: null, sprite_weapon: null,
-  vendor_items: [], innkeeper: false, sound_npc: false, sound: null, sound_radius: 0, ...over,
+  vendor_items: [], innkeeper: false, auctioneer: false, sound_npc: false, sound: null, sound_radius: 0, ...over,
 } as unknown as Npc);
 /** An NPC as held, but for when it was written. */
 const timeless = (list: any[]) => list.map((entry) => ({ ...entry, last_updated: null }));
@@ -518,6 +518,30 @@ describe("npcs", () => {
     expect(db.npcs[1].innkeeper).toBe(1);
     expect((await npcs.list())[1]!.innkeeper).toBe(true);
     expect(reads()).toEqual([]);
+  });
+
+  test("whether an NPC is an auctioneer is written as a flag and held as one", async () => {
+    await npcs.add(npc({ auctioneer: true }));
+    expect(db.npcs.at(-1)!.auctioneer).toBe(1);
+    expect((await npcs.list()).at(-1)!.auctioneer).toBe(true);
+
+    await npcs.update({ ...GUARD, auctioneer: false } as unknown as Npc);
+    expect(db.npcs[0].auctioneer).toBe(0);
+    expect((await npcs.list())[0]!.auctioneer).toBe(false);
+
+    await npcs.update({ ...LURKER, auctioneer: true } as unknown as Npc);
+    expect(db.npcs[1].auctioneer).toBe(1);
+    expect((await npcs.list())[1]!.auctioneer).toBe(true);
+    expect(reads()).toEqual([]);
+  });
+
+  test("a row's auctioneer flag of 1 is read as true and 0 as false", async () => {
+    db.npcs[0].auctioneer = 1;
+    db.npcs[1].auctioneer = 0;
+    await npcs.reload();
+    const [guard, lurker] = await npcs.list();
+    expect(guard!.auctioneer).toBe(true);
+    expect(lurker!.auctioneer).toBe(false);
   });
 
   test("a sound NPC keeps its audio and radius, the radius whole and within the limit; any other NPC keeps neither", async () => {

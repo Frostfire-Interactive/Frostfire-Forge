@@ -1,5 +1,6 @@
 import EventEmitter from "node:events";
 import log from "../modules/logger";
+import type { AuctionRow } from "./auctions";
 export const event = new EventEmitter();
 import { listener } from "../modules/event_bus.ts";
 export { listener };
@@ -51,6 +52,10 @@ export const Events = {
     TRADE_COMPLETED: "onTradeCompleted",
     VENDOR_BUY: "onVendorBuy",
     VENDOR_SELL: "onVendorSell",
+    AUCTION_POSTED: "onAuctionPosted",
+    AUCTION_SOLD: "onAuctionSold",
+    AUCTION_CANCELLED: "onAuctionCancelled",
+    AUCTION_EXPIRED: "onAuctionExpired",
     ITEM_USED: "onItemUsed",
     HOME_SET: "onHomeSet",
     WHISPER: "onWhisper",
@@ -368,6 +373,28 @@ export interface PlayerAoeEvent {
     player: any;
     zoneId: string;
     spellName: string;
+}
+
+/** A player listed an item. `price` is the whole stack's, in copper; `hours` how long it is listed. */
+export interface AuctionPostedEvent {
+    player: any;
+    npcId: number;
+    item: string;
+    quantity: number;
+    price: number;
+    hours: number;
+}
+
+/** A listing was bought (`player` the buyer) or cancelled (`player` who cancelled it). `auction` is the listing as it was on sale. */
+export interface AuctionSettledEvent {
+    player: any;
+    npcId: number | null;
+    auction: AuctionRow;
+}
+
+/** A listing ran out of time: the item was mailed back to its seller. */
+export interface AuctionExpiredEvent {
+    auction: AuctionRow;
 }
 
 export function setPlayerCombat(player: any, value: boolean): void {

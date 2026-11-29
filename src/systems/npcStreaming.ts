@@ -320,6 +320,8 @@ function clientNpc(npc: Npc, findParticle: ParticleLookup): any {
     vendor: Array.isArray(npc.vendor_items) && npc.vendor_items.length > 0,
     // Whether it keeps an inn: a reason to talk to it too.
     innkeeper: npc.innkeeper === true,
+    // Whether the auction house is used through it: a reason to talk to it as well.
+    auctioneer: npc.auctioneer === true,
     // A sound NPC: draws nothing, and plays its sound to players within its radius.
     sound_npc: npc.sound_npc === true,
     sound: npc.sound_npc ? npc.sound ?? null : null,

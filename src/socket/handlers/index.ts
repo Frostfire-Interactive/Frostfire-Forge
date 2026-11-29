@@ -1,5 +1,6 @@
 // src/socket/handlers/index.ts
 import type { PacketContext } from "./context";
+import * as auctions from "./auctions";
 import * as chat from "./chat";
 import * as combat from "./combat";
 import * as commands from "./commands";
@@ -24,7 +25,7 @@ export interface PacketModule {
   handle(ctx: PacketContext): Promise<unknown>;
 }
 
-const modules: PacketModule[] = [session, movement, chat, targeting, combat, editors, npcs, commands, social, trade, death, items, gathering, mail, cutscenes, dungeons];
+const modules: PacketModule[] = [session, movement, chat, targeting, combat, editors, npcs, commands, social, trade, death, items, gathering, mail, cutscenes, dungeons, auctions];
 const byType = new Map<string, PacketModule>();
 for (const module of modules) {
   for (const type of module.handles) {

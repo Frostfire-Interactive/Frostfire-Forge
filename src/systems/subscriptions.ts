@@ -24,6 +24,7 @@ export const LOCKS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "loot", label: "Loot" },
   { id: "quests", label: "Quests" },
   { id: "vendor", label: "Vendors" },
+  { id: "auction", label: "Auction House" },
   { id: "mail", label: "Mail" },
 ];
 

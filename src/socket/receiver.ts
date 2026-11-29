@@ -4981,6 +4981,7 @@ controlPanel.setControlPanelBridge({
       players: Number(world.players) || 0,
     }));
   },
+  mailNotice: (username) => sendMailNoticeTo(username, true),
 });
 
 export async function runForControlPanel(wt: any, run: controlPanel.PanelRun, options: controlPanel.PanelRunOptions = {}): Promise<string[]> {

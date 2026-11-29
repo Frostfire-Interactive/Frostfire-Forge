@@ -7,7 +7,7 @@ import "../utility/validate_config.ts";
 import crypto from "crypto";
 import { packetManager, regenStatsFrames } from "./packet_manager.ts";
 import { packetTypes } from "./types.ts";
-import packetReceiver, { despawnBatchQueue, clearBatchQueuesForPlayer, clearPlayerTarget, sendAnimationTo, spriteDataCacheReady, teleportPlayerWrapper, removePlayerFromCleanupMaps, removeFromAuthenticationQueues, releaseDraggedBy, startArea, forceStopPlayerMovement, handoffRecheck, sendPacket, loginPrefetch } from "./receiver.ts";
+import packetReceiver, { despawnBatchQueue, clearBatchQueuesForPlayer, clearPlayerTarget, sendAnimationTo, spriteDataCacheReady, teleportPlayerWrapper, removePlayerFromCleanupMaps, removeFromAuthenticationQueues, releaseDraggedBy, startArea, forceStopPlayerMovement, handoffRecheck, sendPacket, loginPrefetch, sendMailNoticeTo } from "./receiver.ts";
 import eventEmitter from "node:events";
 import { listener } from "../modules/event_bus.ts";
 import { Events, setPlayerCombat } from "../systems/events";
@@ -18,6 +18,7 @@ import log from "../modules/logger.ts";
 import player, { ensureAmbienceColumn, ensureLoginColumns, SESSION_HEARTBEAT_MS } from "../systems/player.ts";
 import { ensureClassSchema } from "../systems/classes.ts";
 import { ensureMailSchema } from "../systems/mail.ts";
+import auctions, { ensureAuctionPermission, ensureAuctionSchema } from "../systems/auctions.ts";
 import { ensureMailboxSchema } from "../systems/mailboxeditor.ts";
 import { ensureGatheringSchema } from "../systems/gathering/editor.ts";
 import fishing, { ensureFishingSchema } from "../systems/fishing";
@@ -195,6 +196,19 @@ setInterval(() => {
 await ensureClassSchema();
 // The mail table, the same way.
 await ensureMailSchema();
+// The auctions table and npcs.auctioneer, the same way.
+if (!(await ensureAuctionSchema())) log.error("[Auctions] The auction tables are not in place: the auction house will not work until they are.");
+// The admin.auction permission, so staff can be granted it.
+await ensureAuctionPermission();
+// A seller online, on this server or another, is told the item of a listing that ran out came back by mail.
+listener.on(Events.AUCTION_EXPIRED, ({ auction }) => {
+  sendMailNoticeTo(auction?.seller, true).catch((error) => log.error(`[Auctions] The seller of auction ${auction?.id} could not be told: ${error}`));
+});
+// Listings past their time are settled every minute, on every server: the guarded change settles each one once.
+// A sweep still running is not started again (auctions.sweep).
+setInterval(() => {
+  auctions.sweep().catch((error) => log.error(`[Auctions] The auction sweep failed: ${error}`));
+}, 60_000).unref();
 // The mailboxes placed by hand (/mailbox), the same way.
 await ensureMailboxSchema();
 // The gathering areas (/gathering), the same way.

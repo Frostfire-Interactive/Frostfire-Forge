@@ -13,6 +13,19 @@ import { clientMapName } from "../systems/dungeons/copykey";
 const forClient = <T>(map: T): T => (typeof map === "string" ? clientMapName(map) as T : map);
 const corpseForClient = (corpse: any) => (corpse && typeof corpse === "object" ? { ...corpse, map: forClient(corpse.map) } : corpse);
 
+/** A listing as the player is shown it: the item as mail shows one (icon, quality and so on), the whole stack's price, one item's price and the time left. */
+export interface AuctionView {
+  id: number;
+  item: Record<string, unknown>;
+  quantity: number;
+  price: Currency;
+  unit: Currency;
+  seller: string;
+  band: "short" | "medium" | "long";
+  /** Whether the player shown it is its seller. */
+  own: boolean;
+}
+
 export const packetManager = {
   disconnect: (id: string) => {
     return [
@@ -355,6 +368,8 @@ export const packetManager = {
             vendor: data.vendor === true || (Array.isArray(data.vendor_items) && data.vendor_items.length > 0),
             // Whether it keeps an inn, which is a reason to talk to it too.
             innkeeper: data.innkeeper === true,
+            // Whether the auction house is used through it, a reason to talk to it as well.
+            auctioneer: data.auctioneer === true,
           },
         })
       )
@@ -1075,6 +1090,24 @@ export const packetManager = {
   mailClosed: (data: { message: string }) => {
     return [
       packet.encode(JSON.stringify({ type: "MAIL_CLOSED", data })),
+    ] as any[];
+  },
+  /** A page of the listings on sale at an auctioneer: this opens the player's auction window, or brings it up to date. */
+  auctionList: (data: { npcId: number; rows: AuctionView[]; page: number; pages: number; rules: { cutPercent: number; depositPercent: number; depositMinCopper: number; priceMaxGold: number } }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "AUCTION_LIST", data })),
+    ] as any[];
+  },
+  /** The player's own listings still on sale. */
+  auctionMine: (data: { rows: AuctionView[] }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "AUCTION_MINE", data })),
+    ] as any[];
+  },
+  /** What became of a listing, a buy or a cancel the player asked for, or why they cannot use the auctioneer. */
+  auctionAnswer: (data: { ok: boolean; message: string }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "AUCTION_ANSWER", data })),
     ] as any[];
   },
   /** Opens the mailbox editor (/mailbox), or closes it. */

@@ -394,6 +394,7 @@ const createPermissionTypesTable = async () => {
       ('admin.trades'),
       ('admin.cooldowns'),
       ('admin.subscription'),
+      ('admin.auction'),
       ('admin.speed');
   `;
   await query(sql);
@@ -539,6 +540,7 @@ const createNpcTable = async () => {
         sprite_weapon TEXT DEFAULT NULL,
         vendor_items TEXT DEFAULT NULL,
         innkeeper INTEGER NOT NULL DEFAULT 0,
+        auctioneer INTEGER NOT NULL DEFAULT 0,
         sound_npc INTEGER NOT NULL DEFAULT 0,
         sound TEXT DEFAULT NULL,
         sound_radius INTEGER NOT NULL DEFAULT 0

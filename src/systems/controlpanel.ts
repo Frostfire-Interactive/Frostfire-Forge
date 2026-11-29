@@ -8,6 +8,7 @@ import lootTable from "./lootTable";
 import mutes, { parseDuration } from "./mutes";
 import reports from "./reports";
 import tradeLog from "./tradelog";
+import auctions from "./auctions";
 import { findOnline, freshOrNull, NOT_READ, oneAtATime, search as searchEditor } from "./playereditor";
 import { subscriptionState, isLockId } from "./subscriptions";
 import { clusterSelf, peerReports, peerRoster, peersOnline, servePanelFrom, sharePanelActivity } from "../cluster/index";
@@ -62,6 +63,8 @@ export interface ControlPanelBridge {
   status(): { eventLoopLagMs: number; whitelistEnabled: boolean; whitelisted: number; creatures: Record<string, unknown> };
   /** Every world with the weather it is set to, the one it has now, and what that one reads (worldWeather, below). */
   worlds(): Promise<Array<{ name: string; weather: string; showing: string; conditions: WeatherConditions | null; players: number }>>;
+  /** Tells a player online, on this server or another, that mail came (the auction house's notice). */
+  mailNotice?(username: string): Promise<void>;
 }
 
 export function worldWeather(
@@ -123,6 +126,8 @@ const holds = (...names: string[]): ((actor: any) => boolean) => (actor) =>
 const isAdmin = (actor: any): boolean => !!actor?.isAdmin;
 /** /reports asks for this, whatever it is asked to do. */
 const handlesReports = holds("admin.reports", "admin.*");
+/** The auction house listings and cancelling one: the admin.auction permission. */
+const canAuctions = holds("admin.auction", "admin.*");
 /** /permission asks for the command itself, then for the permission of the mode. */
 const permissionMode = (...names: string[]): ((actor: any) => boolean) => (actor) =>
   holds("admin.permission", "admin.*")(actor) && holds(...names)(actor);
@@ -279,6 +284,8 @@ export async function capabilities(viewer: any): Promise<Record<string, boolean>
   for (const [name, rule] of Object.entries(QUERY_RULES)) can[`query.${name}`] = rule(viewer);
   // /summon refuses an admin as its target without this.
   can["player.summon.admins"] = holds("admin.summonadmins", "admin.*")(viewer);
+  // The Auctions page: the list and the cancel button stand on one permission.
+  can.auctions = canAuctions(viewer);
   return can;
 }
 
@@ -544,6 +551,8 @@ const QUERY_RULES: Record<string, (actor: any) => boolean> = {
   moderation: holds("admin.mute", "admin.unmute", "admin.reports", "admin.*"),
   // /trades
   trades: holds("admin.trades", "admin.*"),
+  // The auction house listings
+  auction_list: canAuctions,
 };
 
 async function lookUp(viewer: any, data: any): Promise<ControlPanelResults | string[]> {
@@ -581,6 +590,14 @@ async function lookUp(viewer: any, data: any): Promise<ControlPanelResults | str
 
   if (kind === "reports") return { kind, open: await reports.open(), resolved: await reports.resolved() };
 
+  if (kind === "auction_list") {
+    const text = typeof data?.text === "string" ? data.text.trim().slice(0, 64) : "";
+    const seller = typeof data?.seller === "string" ? data.seller.trim().slice(0, 64) : "";
+    const state = typeof data?.state === "string" ? data.state : "";
+    const found = await auctions.all({ text, seller, state }, data?.page);
+    return { kind, text, seller, state, page: found.page, pages: found.pages, rows: found.rows };
+  }
+
   const target = targetOf(data);
   if (!target) return [NO_TARGET];
   const account = await player.findAccount(target);
@@ -604,7 +621,9 @@ async function lookUp(viewer: any, data: any): Promise<ControlPanelResults | str
 interface Plan {
   /** What the action is ordered on: the player it changes, or the part of the server it touches. */
   key: string;
-  run: PanelRun;
+  run?: PanelRun;
+  /** For an action with no chat command behind it, in place of `run`: does the work and says what to tell the admin. */
+  direct?: () => Promise<{ ok: boolean; message: string }>;
   /** The player the answer is about, so their name reads as it is shown. */
   target?: string;
   /** Asked once it is this request's turn. An answer means things already stand as asked: nothing is run. */
@@ -614,8 +633,8 @@ interface Plan {
 }
 
 interface PanelAction {
-  /** The chat command (or admin packet) behind the control. */
-  command: string;
+  /** The chat command (or admin packet) behind the control; none for one that does its own work (Plan.direct). */
+  command?: string;
   /** That command's own rule. */
   allowed: Rule;
   /** Cannot be taken back: the panel asks first, and the request is refused here without that. */
@@ -757,6 +776,27 @@ export const ACTIONS: Record<string, PanelAction> = {
       const note = data?.note === undefined || data?.note === "" ? "" : text(data.note, NOTE_MAX);
       if (note === null) return [`A note is at most ${NOTE_MAX} characters.`];
       return { key: REPORTS_KEY, run: { command: "REPORTS", args: ["resolve", String(id), ...(note ? [note] : [])] } };
+    },
+  },
+  // Ends a listing for the seller: the item is mailed back and the deposit refunded. No chat command is behind it.
+  auction_cancel: {
+    allowed: canAuctions,
+    confirm: true,
+    plan: ({ actor, data }) => {
+      const id = wholeNumber(data?.id, 1, Number.MAX_SAFE_INTEGER);
+      if (id === null) return ["Pick an auction first."];
+      return {
+        key: `@auction:${id}`,
+        direct: async () => {
+          const listing = await auctions.get(id);
+          const cancelled = await auctions.cancel(String(actor.username), id, { staff: true });
+          // The seller is told of the mail, as a cancel at an auctioneer tells them.
+          if (cancelled.ok && listing) {
+            await bridge?.mailNotice?.(listing.seller).catch((error) => log.warn(`[Auctions] The seller of auction ${id} could not be told: ${error}`));
+          }
+          return cancelled;
+        },
+      };
     },
   },
   "player.admin": {
@@ -1083,7 +1123,14 @@ export async function handlePanelPacket(actor: any, type: string, data: any, run
       try {
         const already = plan.already ? await plan.already() : null;
         if (already) return result(true, [already], await fresh());
-        const replies = await run(plan.run, { awaitReply: !plan.answer });
+        let replies: string[];
+        if (plan.direct) {
+          const done = await plan.direct();
+          if (!done.ok) return fail([done.message]);
+          replies = [done.message];
+        } else {
+          replies = await run(plan.run!, { awaitReply: !plan.answer });
+        }
         const own = plan.answer ? plan.answer(replies) : null;
         said = own ? [own] : withShownName(replies, plan.target);
       } catch (error) {

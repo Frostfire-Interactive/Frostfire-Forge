@@ -44,6 +44,7 @@ export function placedNpc(mapName: string, obj: any): Npc | null {
     particles: "" as unknown as Particle[], // none, in the form of a database row
     quest_giver: false,
     innkeeper: given.get("innkeeper") === true,
+    auctioneer: given.get("auctioneer") === true,
     // with no type said, one with a sheet is drawn from it
     sprite_type: type === "none" || type === "static" || type === "animated" ? type : sheets.sprite_body || sheets.sprite_head ? "animated" : "none",
     ...sheets,

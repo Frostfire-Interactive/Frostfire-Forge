@@ -14,7 +14,7 @@ let loaded = false;
 const COLUMNS = [
   "last_updated", "map", "name", "position", "direction", "hidden", "script", "dialog", "gossip", "particles", "quest_giver",
   "sprite_type", "sprite_body", "sprite_head", "sprite_helmet", "sprite_shoulderguards", "sprite_neck",
-  "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "vendor_items", "innkeeper",
+  "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "vendor_items", "innkeeper", "auctioneer",
   "sound_npc", "sound", "sound_radius",
 ] as const;
 type Written = Record<(typeof COLUMNS)[number], unknown>;
@@ -81,6 +81,7 @@ function fromRow(npc: any): Npc {
     sprite_weapon: npc?.sprite_weapon || null,
     vendor_items: stockOf(npc?.vendor_items),
     innkeeper: npc?.innkeeper === 1 || npc?.innkeeper === true,
+    auctioneer: npc?.auctioneer === 1 || npc?.auctioneer === true,
     sound_npc: npc?.sound_npc === 1 || npc?.sound_npc === true,
     sound: npc?.sound || null,
     sound_radius: radiusOf(npc?.sound_radius),
@@ -88,7 +89,7 @@ function fromRow(npc: any): Npc {
 }
 
 /** The columns that keep a flag, 0 or 1, where every other keeps text. */
-const FLAGS = new Set<string>(["hidden", "quest_giver", "innkeeper", "sound_npc"]);
+const FLAGS = new Set<string>(["hidden", "quest_giver", "innkeeper", "auctioneer", "sound_npc"]);
 
 /** When a row was written, as its DATETIME column keeps it: to the second. */
 const writtenAt = (last_updated: string) => new Date(`${last_updated.replace(" ", "T")}Z`) as unknown as number;
@@ -195,6 +196,7 @@ const npcs = {
       sprite_weapon: npc.sprite_weapon || null,
       vendor_items: stockText(npc.vendor_items),
       innkeeper: npc.innkeeper ? 1 : 0,
+      auctioneer: npc.auctioneer ? 1 : 0,
       sound_npc: npc.sound_npc ? 1 : 0,
       sound: npc.sound_npc && npc.sound ? String(npc.sound) : null,
       sound_radius: npc.sound_npc ? radiusOf(npc.sound_radius) : 0,
@@ -203,8 +205,8 @@ const npcs = {
     return await write(
       `INSERT INTO npcs (last_updated, map, name, position, direction, hidden, script, dialog, gossip, particles, quest_giver,
         sprite_type, sprite_body, sprite_head, sprite_helmet, sprite_shoulderguards, sprite_neck,
-        sprite_hands, sprite_chest, sprite_feet, sprite_legs, sprite_weapon, vendor_items, innkeeper, sound_npc, sound, sound_radius)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sprite_hands, sprite_chest, sprite_feet, sprite_legs, sprite_weapon, vendor_items, innkeeper, auctioneer, sound_npc, sound, sound_radius)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       COLUMNS.map((column) => written[column]),
       (rows, response) => {
         const id = Number(response?.lastInsertRowid);
@@ -264,6 +266,7 @@ const npcs = {
       sprite_weapon: npc.sprite_weapon || null,
       vendor_items: stockText(npc.vendor_items),
       innkeeper: npc.innkeeper ? 1 : 0,
+      auctioneer: npc.auctioneer ? 1 : 0,
       sound_npc: npc.sound_npc ? 1 : 0,
       sound: npc.sound_npc && npc.sound ? String(npc.sound) : null,
       sound_radius: npc.sound_npc ? radiusOf(npc.sound_radius) : 0,
@@ -273,7 +276,7 @@ const npcs = {
       `UPDATE npcs SET last_updated = ?, map = ?, name = ?, position = ?, direction = ?, hidden = ?, script = ?,
         dialog = ?, gossip = ?, particles = ?, quest_giver = ?, sprite_type = ?, sprite_body = ?, sprite_head = ?,
         sprite_helmet = ?, sprite_shoulderguards = ?, sprite_neck = ?, sprite_hands = ?,
-        sprite_chest = ?, sprite_feet = ?, sprite_legs = ?, sprite_weapon = ?, vendor_items = ?, innkeeper = ?,
+        sprite_chest = ?, sprite_feet = ?, sprite_legs = ?, sprite_weapon = ?, vendor_items = ?, innkeeper = ?, auctioneer = ?,
         sound_npc = ?, sound = ?, sound_radius = ? WHERE id = ?`,
       [...COLUMNS.map((column) => written[column]), npc.id],
       (rows) => rows.map((held) => (sameId(npc.id)(held) ? asWritten(held.id, written) : held))

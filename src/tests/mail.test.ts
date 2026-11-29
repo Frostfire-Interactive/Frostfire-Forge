@@ -85,6 +85,13 @@ function run(sql: string, params: any[] = []): any {
     tables.mail.push(row);
     return { affectedRows: 1, lastInsertRowid: row.id };
   }
+  if (text === "INSERT INTO mail (recipient, sender, username, recipient_id, sender_id, subject, body, items, copper, silver, gold, sent_at, expires_at, is_read, returned) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1)") {
+    const [recipient, sender, owner, recipient_id, subject, body, items, copper, silver, gold, sent_at, expires_at] = params;
+    if (owner !== recipient || recipient_id !== recipient) throw new Error("A mail is kept by the id of its recipient");
+    const row = { id: nextId++, recipient, sender, subject, body, items, copper, silver, gold, sent_at, expires_at, is_read: 0, returned: 1 };
+    tables.mail.push(row);
+    return { affectedRows: 1, lastInsertRowid: row.id };
+  }
   const mailRow = (id: any, recipient: any) => tables.mail.filter((row) => row.id === Number(id) && row.recipient === recipient);
   if (text === "UPDATE mail SET items = ?, copper = ?, silver = ?, gold = ?, is_read = 1 WHERE id = ? AND username = ?") {
     const [items, copper, silver, gold, id, recipient] = params;
@@ -151,6 +158,7 @@ delete process.env.DATABASE_ENGINE;
 const { clearCaches } = await import("../services/datacache");
 const { default: log } = await import("../modules/logger");
 const { coinsWorth } = await import("../systems/currency");
+const { atomically } = await import("../services/batch");
 const { default: mail, mailboxesOn, atMailbox, mailRange, mailDays, inboxMax, postageCopper, postageFor } = await import("../systems/mail");
 const mailboxEditor = await import("../systems/mailboxeditor");
 
@@ -552,5 +560,29 @@ describe("old mail", () => {
     expect((await mail.inbox("ally", NOW)).map((view) => view.id)).toEqual([fresh.id]);
     expect(mailOf("hero").map((row) => row.id)).toEqual([withItems.id]);
     expect((await mail.inbox("hero", NOW))[0]).toMatchObject({ returned: true, sender: "Ally" });
+  });
+});
+
+// ------------------------------------------------------------- system mail
+
+describe("mail from the game", () => {
+  const system = async (extra: Row = {}) => {
+    await atomically(["ally"], (batch) => mail.deliverIn(batch, "ally", { sender: "Auction House", subject: "Sold", body: "", items: [], ...extra }, NOW));
+  };
+
+  test("carries coins that can be taken, and is never sent back", async () => {
+    await system({ coins: coins(1, 2, 3) });
+    const [row] = mailOf("ally");
+    expect(row).toMatchObject({ gold: 1, silver: 2, copper: 3, returned: 1 });
+    expect(await mail.take("ally", row.id, "coins")).toEqual({ ok: true, message: "Took the coins." });
+    expect(purse("ally")).toBe(coinsWorth(coins(1, 2, 3)));
+    // The coins left the mail: a row still kept holds none.
+    expect(mailOf("ally").filter((left) => left.gold || left.silver || left.copper)).toEqual([]);
+    expect((await mail.inbox("ally", NOW)).filter((view) => coinsWorth(view.coins) > 0)).toEqual([]);
+  });
+
+  test("has no coins unless given some", async () => {
+    await system();
+    expect(mailOf("ally")[0]).toMatchObject({ gold: 0, silver: 0, copper: 0, returned: 1 });
   });
 });

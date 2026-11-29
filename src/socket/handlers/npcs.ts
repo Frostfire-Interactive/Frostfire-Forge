@@ -20,6 +20,7 @@ import { listener } from "../../modules/event_bus";
 import { packetManager } from "../packet_manager";
 import { NPC_INTERACT_RADIUS, getInventorySlots, isQuestRateLimited, npcChanged, patchInventoryBagSlots, resendMapMarkers, sendPacket, sendQuestMarkersFor, sendVendorAnswer, sendVendorStock, subscriptionLocked, vendorFor, vendorStockFrom } from "../receiver";
 import type { PacketContext } from "./context";
+import { isAuctioneer, openAuctionFor } from "./auctions";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
@@ -66,6 +67,11 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           // Talk credit is best-effort.
         }
         if (await cutscenePlayer.onNpcInteract(currentPlayer, npcId)) break;
+        // An auctioneer opens the auction house straight away.
+        if (isAuctioneer(npc)) {
+          await openAuctionFor(wt, currentPlayer, npcId);
+          break;
+        }
         const offers = await questLogApi.offersFor(currentPlayer.username, npcId);
         const visibleOffers = offers.filter(
           (o) => !(o.marker === "available_future" && (o.reason === "level_too_low" || o.reason === "missing_prerequisite"))
@@ -462,6 +468,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             sprite_weapon: clientData?.sprite_weapon ?? null,
             vendor_items: await vendorStockFrom(wt, clientData?.vendor_items),
             innkeeper: clientData?.innkeeper === true || clientData?.innkeeper === 1,
+            auctioneer: clientData?.auctioneer === true || clientData?.auctioneer === 1,
             sound_npc: clientData?.sound_npc === true || clientData?.sound_npc === 1,
             sound: typeof clientData?.sound === "string" ? clientData.sound : null,
             sound_radius: Number(clientData?.sound_radius) || 0,
@@ -535,6 +542,10 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           npcData.innkeeper = npcData.innkeeper === undefined
             ? (((await assetCache.get("npcs")) || []) as Npc[]).find((held) => Number(held.id) === Number(npcData.id))?.innkeeper === true
             : npcData.innkeeper === true || (npcData.innkeeper as unknown) === 1;
+          // Whether it runs the auction house, the same way.
+          npcData.auctioneer = npcData.auctioneer === undefined
+            ? (((await assetCache.get("npcs")) || []) as Npc[]).find((held) => Number(held.id) === Number(npcData.id))?.auctioneer === true
+            : npcData.auctioneer === true || (npcData.auctioneer as unknown) === 1;
           // Its sound, the same way: an editor from before sound NPCs leaves what the NPC plays.
           if (npcData.sound_npc === undefined) {
             const held = (((await assetCache.get("npcs")) || []) as Npc[]).find((n) => Number(n.id) === Number(npcData.id));

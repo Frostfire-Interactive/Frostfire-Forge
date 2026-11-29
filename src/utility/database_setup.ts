@@ -454,6 +454,8 @@ const createPermissionTypesTable = async () => {
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('admin.trades')`);
   // Resetting a player's cooldowns.
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('admin.cooldowns')`);
+  // The auction house listings in the control panel.
+  await query(`INSERT IGNORE INTO permission_types (name) VALUES ('admin.auction')`);
   // The class editor (character classes).
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('tools.class_editor')`);
   // The dungeon editor (dungeons and raids).
@@ -518,6 +520,7 @@ const createNpcTable = async () => {
       sprite_weapon VARCHAR(255) DEFAULT NULL,
       vendor_items TEXT,
       innkeeper INT NOT NULL DEFAULT 0,
+      auctioneer INT NOT NULL DEFAULT 0,
       sound_npc INT NOT NULL DEFAULT 0,
       sound VARCHAR(255) DEFAULT NULL,
       sound_radius INT NOT NULL DEFAULT 0

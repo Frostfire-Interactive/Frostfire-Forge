@@ -338,6 +338,8 @@ declare interface Npc {
   vendor_items?: Nullable<VendorItem[]>;
   /** Whether players can make this NPC's inn their home. */
   innkeeper?: boolean;
+  /** Whether players can use the auction house through this NPC. */
+  auctioneer?: boolean;
   /** A sound NPC: draws nothing and plays `sound` to players within `sound_radius` pixels, louder toward its middle. */
   sound_npc?: boolean;
   /** The audio file it plays (a name in the asset server's audio folder). */
@@ -948,6 +950,7 @@ declare type ControlPanelResults =
   | { kind: "moderation"; target: string; mute: Nullable<import("./src/systems/mutes").Mute>; openReports: number }
   | { kind: "reports"; open: import("./src/systems/reports").Report[]; resolved: import("./src/systems/reports").Report[] }
   | { kind: "trades"; target: string; trades: import("./src/systems/tradelog").TradeRecord[] }
+  | { kind: "auction_list"; text: string; seller: string; state: string; page: number; pages: number; rows: import("./src/systems/auctions").AuctionRow[] }
   | { kind: "lootTables"; tables: Array<{ id: number; name: string; items: Array<{ id: number; item_name: string; min_quantity: number; max_quantity: number; drop_chance: number; quality: string }> }> };
 
 /** The answer to one control panel request. */

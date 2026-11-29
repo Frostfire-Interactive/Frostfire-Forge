@@ -378,18 +378,18 @@ const mail = {
     return answer.ok ? { ok: true, message: answer.message, recipient } : answer;
   },
 
-  async deliverIn(batch: Batch, recipient: string, letter: { sender: string; subject: string; body: string; items: MailItem[] }, now = Date.now()): Promise<void> {
+  async deliverIn(batch: Batch, recipient: string, letter: { sender: string; subject: string; body: string; items: MailItem[]; coins?: Currency }, now = Date.now()): Promise<void> {
     const to = lower(recipient);
     const toId = await needCharacterId(to);
     const box = await pendingIn(batch, to);
     const sent: Mail = {
       id: 0, recipient: to, sender: letter.sender, subject: cleaned(letter.subject, false).slice(0, subjectMax()),
       body: cleaned(letter.body, true).slice(0, bodyMax()), items: letter.items.map((item) => ({ name: item.name, quantity: Number(item.quantity) })),
-      coins: noCoins(), sent_at: now, expires_at: now + mailDays() * DAY_MS, read: false, returned: true,
+      coins: letter.coins ? { ...letter.coins } : noCoins(), sent_at: now, expires_at: now + mailDays() * DAY_MS, read: false, returned: true,
     };
     batch.add({
       sql: "INSERT INTO mail (recipient, sender, character_id, recipient_id, sender_id, subject, body, items, copper, silver, gold, sent_at, expires_at, is_read, returned) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1)",
-      values: [to, sent.sender, toId, toId, sent.subject, sent.body, JSON.stringify(sent.items), 0, 0, 0, sent.sent_at, sent.expires_at],
+      values: [to, sent.sender, toId, toId, sent.subject, sent.body, JSON.stringify(sent.items), sent.coins.copper, sent.coins.silver, sent.coins.gold, sent.sent_at, sent.expires_at],
       mustChange: true,
     }, (result) => {
       const id = insertedId(result);
