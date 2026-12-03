@@ -328,9 +328,13 @@ export const packetManager = {
   },
   clientConfig: (data: any) => {
     const config = Array.isArray(data)
-      ? data.map((entry) => entry && typeof entry === "object" && "auto_loot" in entry
-        ? { ...entry, auto_loot: entry.auto_loot === true || Number(entry.auto_loot) === 1 }
-        : entry)
+      ? data.map((entry) => {
+        if (!entry || typeof entry !== "object") return entry;
+        // yes-or-no settings are stored as 1 or 0 and sent as true or false
+        const out = { ...entry };
+        for (const key of ["auto_loot", "epilepsy_mode"]) if (key in out) out[key] = out[key] === true || Number(out[key]) === 1;
+        return out;
+      })
       : data;
     return [
       packet.encode(
@@ -704,6 +708,12 @@ export const packetManager = {
   tileFootprints: (data: { tilesets: Record<string, Record<string, { style: string; color: string; opacity: number; fade: number }>> }) => {
     return [
       packet.encode(JSON.stringify({ type: "TILE_FOOTPRINTS", data })),
+    ] as any[];
+  },
+  /** The tiles the map editor has set to wave in the wind, all of them (systems/tilewaves.ts): sent at login and after a save. */
+  tileWaves: (data: { tilesets: Record<string, Record<string, { style: string; strength: number }>> }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "TILE_WAVES", data })),
     ] as any[];
   },
   editorSyncReady: (data: any) => {

@@ -1617,6 +1617,7 @@ import gathering from "../systems/gathering";
 import { REASONS as GATHER_REASONS } from "../systems/gathering/service";
 import fishing from "../systems/fishing";
 import footprints from "../systems/footprints";
+import tileWaves from "../systems/tilewaves";
 import { facingToward, fishingTool, rollCatch, toolsWords } from "../systems/fishing/catches";
 import achievements from "../systems/achievements";
 import collectables from "../systems/collectables";
@@ -4133,6 +4134,12 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       sendPacket(wt, packetManager.tileFootprints({ tilesets: await footprints.getFootprints() }));
     } catch (error) {
       log.warn(`The tile footprints could not be sent to ${playerData.username}: ${error}`);
+    }
+    // and the tiles that wave in the wind (systems/tilewaves)
+    try {
+      sendPacket(wt, packetManager.tileWaves({ tilesets: await tileWaves.getTileWaves() }));
+    } catch (error) {
+      log.warn(`The waving tiles could not be sent to ${playerData.username}: ${error}`);
     }
     try {
       const self = playerCache.getByUsername(playerData.username);

@@ -101,6 +101,12 @@ describe("the CLIENTCONFIG packet", () => {
     expect(sent([{ fps: 60, music_volume: 50, effects_volume: 50, auto_loot: 0, muted: 0 }])[0].auto_loot).toBe(false);
   });
 
+  test("says Epilepsy mode as true or false, though the held row has it as 1 or 0", () => {
+    expect(sent([{ fps: 60, music_volume: 50, effects_volume: 50, epilepsy_mode: 1, muted: 0 }])[0].epilepsy_mode).toBe(true);
+    expect(sent([{ fps: 60, music_volume: 50, effects_volume: 50, epilepsy_mode: 0, muted: 0 }])[0].epilepsy_mode).toBe(false);
+    expect("epilepsy_mode" in sent([{ fps: 60, music_volume: 50, effects_volume: 50, muted: 0 }])[0]).toBe(false);
+  });
+
   test("leaves a login's settings as they are", () => {
     const config = [{ fps: 60, music_volume: 50, effects_volume: 50, ambience_volume: 37, weather_volume: 41, auto_loot: true, muted: false, spell_cooldowns: { frost_bolt: 900 }, spell_lockout: 0 }];
     expect(sent(config)).toEqual(config);

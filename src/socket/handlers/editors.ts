@@ -26,6 +26,7 @@ import assetCache from "../../services/assetCache";
 import creatures from "../../systems/creatures";
 import fishing from "../../systems/fishing";
 import footprints from "../../systems/footprints";
+import tileWaves from "../../systems/tilewaves";
 import gathering from "../../systems/gathering";
 import log from "../../modules/logger";
 import { clientSettings, onSettingsChanged, readAgain } from "../../systems/gamesettings/store";
@@ -51,10 +52,11 @@ import { applyZones, sizeAfterSave, zonesForSave, type MapZone } from "../../mod
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
-/** A save in the map editor's Sounds, Footprints or Fishing tab: what every player online is sent. */
+/** A save in the map editor's Sounds, Footprints, Wave or Fishing tab: what every player online is sent. */
 export type TileDataChange =
   | { kind: "sounds"; tilesets: Record<string, any> }
   | { kind: "footprints"; tilesets: Record<string, any> }
+  | { kind: "waves"; tilesets: Record<string, any> }
   | { kind: "fishing" };
 
 /** Sends the tiles as they are now to every player online on this node. The fishing tiles are read again first: a cast is worked out from them here. */
@@ -62,6 +64,7 @@ async function tileDataHere(change: TileDataChange): Promise<void> {
   let packet: any;
   if (change.kind === "sounds") packet = packetManager.tileSounds({ tilesets: change.tilesets });
   else if (change.kind === "footprints") packet = packetManager.tileFootprints({ tilesets: change.tilesets });
+  else if (change.kind === "waves") packet = packetManager.tileWaves({ tilesets: change.tilesets });
   else {
     await fishing.refreshTiles();
     packet = packetManager.fishingTiles({ tilesets: fishing.publicTiles() });
@@ -124,7 +127,7 @@ onPeerNews("tile-data", (news) => {
   const kind = news?.kind;
   if (kind === "fishing") return tileDataHere({ kind });
   const tilesets = news?.tilesets;
-  if ((kind === "sounds" || kind === "footprints") && tilesets && typeof tilesets === "object" && !Array.isArray(tilesets)) {
+  if ((kind === "sounds" || kind === "footprints" || kind === "waves") && tilesets && typeof tilesets === "object" && !Array.isArray(tilesets)) {
     return tileDataHere({ kind, tilesets });
   }
 });
@@ -584,7 +587,7 @@ onPeerNews("editor-layer-lock", (news) => {
   layerLockHere(map, { mapName: news.mapName ?? map, layerName: news.layerName, locked: news.locked });
 });
 
-export const handles: ReadonlySet<string> = new Set(["EDITOR_TILE_EDIT", "EDITOR_LAYER_LOCK", "EDITOR_OPEN", "EDITOR_CLOSE", "CREATURE_EDITOR_LIST", "CREATURE_EDITOR_CLOSE", "CREATURE_EDITOR_SAVE_TEMPLATE", "CREATURE_EDITOR_DELETE_TEMPLATE", "CREATURE_EDITOR_SAVE_ABILITY", "CREATURE_EDITOR_DELETE_ABILITY", "CREATURE_EDITOR_SAVE_ABILITIES", "CREATURE_EDITOR_SAVE_SPAWN", "CREATURE_EDITOR_DELETE_SPAWN", "CREATURE_EDITOR_SAVE_PATH", "CREATURE_EDITOR_DELETE_PATH", "CREATURE_EDITOR_SAVE_LINKGROUP", "CREATURE_EDITOR_DELETE_LINKGROUP", "CREATURE_EDITOR_SAVE_POOL", "CREATURE_EDITOR_DELETE_POOL", "CREATURE_EDITOR_ACTION", "ITEM_EDITOR_LIST", "ITEM_EDITOR_SEARCH", "ITEM_EDITOR_SAVE", "ITEM_EDITOR_DELETE", "MOUNT_EDITOR_LIST", "MOUNT_EDITOR_SAVE", "MOUNT_EDITOR_DELETE", "GAME_SETTINGS_EDITOR_LIST", "GAME_SETTINGS_EDITOR_SAVE", "GAME_SETTINGS_EDITOR_RESET", "GAME_SETTINGS_EDITOR_PREVIEW", "CUTSCENE_EDITOR_LIST", "CUTSCENE_EDITOR_SAVE", "CUTSCENE_EDITOR_DELETE", "CUTSCENE_EDITOR_RESOLVE", "CUTSCENE_EDITOR_PLAY", "CUTSCENE_EDITOR_GOTO", "SPELL_EDITOR_LIST", "SPELL_EDITOR_SEARCH", "SPELL_EDITOR_SAVE", "SPELL_EDITOR_DELETE", "SPELL_EDITOR_LEARN", "WEATHER_EDITOR_LIST", "WEATHER_EDITOR_SAVE", "WEATHER_EDITOR_DELETE", "CLASS_EDITOR_LIST", "CLASS_EDITOR_SAVE", "CLASS_EDITOR_DELETE", "DUNGEON_EDITOR_LIST", "DUNGEON_EDITOR_SAVE", "DUNGEON_EDITOR_DELETE", "PORTAL_EDITOR_LIST", "PORTAL_EDITOR_SAVE", "PORTAL_EDITOR_DELETE", "SUMMON_STONE_EDITOR_LIST", "SUMMON_STONE_EDITOR_SAVE", "SUMMON_STONE_EDITOR_DELETE", "LOOT_EDITOR_CREATE_TABLE", "LOOT_EDITOR_DELETE_TABLE", "LOOT_EDITOR_ADD_ITEM", "LOOT_EDITOR_REMOVE_ITEM", "LOOT_EDITOR_UPDATE_ITEM", "PLAYER_EDITOR_LOAD", "PLAYER_EDITOR_SEARCH", "PLAYER_EDITOR_ACTION", "CONTROL_PANEL_LOAD", "CONTROL_PANEL_QUERY", "CONTROL_PANEL_ACTION", "CREATURE_DEBUG_SUBSCRIBE", "CLUSTER_DEBUG", "TOGGLE_QUEST_EDITOR", "QUEST_EDITOR_DATA", "QUEST_EDITOR_SEARCH", "QUEST_EDITOR_SAVE", "QUEST_EDITOR_DELETE", "QUEST_EDITOR_CLOSE", "CREATE_MAP", "SAVE_TILE_SOUNDS", "SAVE_TILE_FOOTPRINTS", "SAVE_MAP", "SAVE_PARTICLE", "DELETE_PARTICLE", "RENAME_PARTICLE", "LIST_PARTICLES", "TEST_PARTICLE", "FISHING_EDITOR_LIST", "FISHING_EDITOR_SAVE", "MAILBOX_EDITOR_LIST", "MAILBOX_EDITOR_SAVE", "MAILBOX_EDITOR_DELETE", "ACHIEVEMENT_EDITOR_LIST", "ACHIEVEMENT_EDITOR_SAVE", "ACHIEVEMENT_EDITOR_DELETE", "GATHERING_EDITOR_LIST", "GATHERING_EDITOR_SAVE", "GATHERING_EDITOR_DELETE", "GATHERING_EDITOR_PREVIEW", "LIST_LOOT_TABLES", "MAP_OBJECT_OPTIONS"]);
+export const handles: ReadonlySet<string> = new Set(["EDITOR_TILE_EDIT", "EDITOR_LAYER_LOCK", "EDITOR_OPEN", "EDITOR_CLOSE", "CREATURE_EDITOR_LIST", "CREATURE_EDITOR_CLOSE", "CREATURE_EDITOR_SAVE_TEMPLATE", "CREATURE_EDITOR_DELETE_TEMPLATE", "CREATURE_EDITOR_SAVE_ABILITY", "CREATURE_EDITOR_DELETE_ABILITY", "CREATURE_EDITOR_SAVE_ABILITIES", "CREATURE_EDITOR_SAVE_SPAWN", "CREATURE_EDITOR_DELETE_SPAWN", "CREATURE_EDITOR_SAVE_PATH", "CREATURE_EDITOR_DELETE_PATH", "CREATURE_EDITOR_SAVE_LINKGROUP", "CREATURE_EDITOR_DELETE_LINKGROUP", "CREATURE_EDITOR_SAVE_POOL", "CREATURE_EDITOR_DELETE_POOL", "CREATURE_EDITOR_ACTION", "ITEM_EDITOR_LIST", "ITEM_EDITOR_SEARCH", "ITEM_EDITOR_SAVE", "ITEM_EDITOR_DELETE", "MOUNT_EDITOR_LIST", "MOUNT_EDITOR_SAVE", "MOUNT_EDITOR_DELETE", "GAME_SETTINGS_EDITOR_LIST", "GAME_SETTINGS_EDITOR_SAVE", "GAME_SETTINGS_EDITOR_RESET", "GAME_SETTINGS_EDITOR_PREVIEW", "CUTSCENE_EDITOR_LIST", "CUTSCENE_EDITOR_SAVE", "CUTSCENE_EDITOR_DELETE", "CUTSCENE_EDITOR_RESOLVE", "CUTSCENE_EDITOR_PLAY", "CUTSCENE_EDITOR_GOTO", "SPELL_EDITOR_LIST", "SPELL_EDITOR_SEARCH", "SPELL_EDITOR_SAVE", "SPELL_EDITOR_DELETE", "SPELL_EDITOR_LEARN", "WEATHER_EDITOR_LIST", "WEATHER_EDITOR_SAVE", "WEATHER_EDITOR_DELETE", "CLASS_EDITOR_LIST", "CLASS_EDITOR_SAVE", "CLASS_EDITOR_DELETE", "DUNGEON_EDITOR_LIST", "DUNGEON_EDITOR_SAVE", "DUNGEON_EDITOR_DELETE", "PORTAL_EDITOR_LIST", "PORTAL_EDITOR_SAVE", "PORTAL_EDITOR_DELETE", "SUMMON_STONE_EDITOR_LIST", "SUMMON_STONE_EDITOR_SAVE", "SUMMON_STONE_EDITOR_DELETE", "LOOT_EDITOR_CREATE_TABLE", "LOOT_EDITOR_DELETE_TABLE", "LOOT_EDITOR_ADD_ITEM", "LOOT_EDITOR_REMOVE_ITEM", "LOOT_EDITOR_UPDATE_ITEM", "PLAYER_EDITOR_LOAD", "PLAYER_EDITOR_SEARCH", "PLAYER_EDITOR_ACTION", "CONTROL_PANEL_LOAD", "CONTROL_PANEL_QUERY", "CONTROL_PANEL_ACTION", "CREATURE_DEBUG_SUBSCRIBE", "CLUSTER_DEBUG", "TOGGLE_QUEST_EDITOR", "QUEST_EDITOR_DATA", "QUEST_EDITOR_SEARCH", "QUEST_EDITOR_SAVE", "QUEST_EDITOR_DELETE", "QUEST_EDITOR_CLOSE", "CREATE_MAP", "SAVE_TILE_SOUNDS", "SAVE_TILE_FOOTPRINTS", "SAVE_TILE_WAVES", "SAVE_MAP", "SAVE_PARTICLE", "DELETE_PARTICLE", "RENAME_PARTICLE", "LIST_PARTICLES", "TEST_PARTICLE", "FISHING_EDITOR_LIST", "FISHING_EDITOR_SAVE", "MAILBOX_EDITOR_LIST", "MAILBOX_EDITOR_SAVE", "MAILBOX_EDITOR_DELETE", "ACHIEVEMENT_EDITOR_LIST", "ACHIEVEMENT_EDITOR_SAVE", "ACHIEVEMENT_EDITOR_DELETE", "GATHERING_EDITOR_LIST", "GATHERING_EDITOR_SAVE", "GATHERING_EDITOR_DELETE", "GATHERING_EDITOR_PREVIEW", "LIST_LOOT_TABLES", "MAP_OBJECT_OPTIONS"]);
 
 export async function handle(ctx: PacketContext): Promise<unknown> {
   const { currentPlayer, data, type, wt } = ctx;
@@ -1145,6 +1148,31 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         } catch (error: any) {
           log.error(`Error saving tile footprints: ${error.message}`);
           sendPacket(wt, packetManager.notify({ message: `Error saving tile footprints: ${error.message}` }));
+        }
+        break;
+      }
+
+      case "SAVE_TILE_WAVES": {
+        // The map editor's Wave tab (systems/tilewaves.ts): kept in tile_waves, then sent to everyone online
+        if (!currentPlayer) return;
+        const userPermissions = await permissions.get(currentPlayer.username) as string;
+        const perms = userPermissions.includes(",") ? userPermissions.split(",") : userPermissions.length ? [userPermissions] : [];
+        if (!tileWaves.mayEditTileWaves(perms)) {
+          sendPacket(wt, packetManager.notify({ message: "You do not have permission to change waving tiles." }));
+          return;
+        }
+        const read = tileWaves.readWaveChanges(data);
+        if ("error" in read) {
+          sendPacket(wt, packetManager.notify({ message: read.error }));
+          return;
+        }
+        try {
+          const tilesets = await tileWaves.saveTileWaves(read.changes);
+          log.info(`Waving tiles saved by ${currentPlayer.username}: ${read.changes.reduce((n, c) => n + c.ids.length, 0)} tiles`);
+          await tileDataChanged({ kind: "waves", tilesets });
+        } catch (error: any) {
+          log.error(`Error saving waving tiles: ${error.message}`);
+          sendPacket(wt, packetManager.notify({ message: `Error saving waving tiles: ${error.message}` }));
         }
         break;
       }

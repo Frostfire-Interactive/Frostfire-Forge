@@ -27,6 +27,7 @@ function here() {
     packetManager: {
       tileSounds: (data: any) => ({ sounds: data.tilesets }),
       tileFootprints: (data: any) => ({ footprints: data.tilesets }),
+      tileWaves: (data: any) => ({ waves: data.tilesets }),
       fishingTiles: (data: any) => ({ fishing: data.tilesets }),
     },
     fishing: {
@@ -39,11 +40,12 @@ function here() {
 describe("the tiles sent here", () => {
   const make = withNames(["playerCache", "sendPacket", "packetManager", "fishing"], fn("async function tileDataHere(") + "\nreturn tileDataHere;");
 
-  test("tile sounds and footprints, as saved, to every player online", async () => {
+  test("tile sounds, footprints and waves, as saved, to every player online", async () => {
     const world = here();
     await make(world)({ kind: "sounds", tilesets: { grass: { 1: "step" } } });
     await make(world)({ kind: "footprints", tilesets: { sand: {} } });
-    expect(world.sent.a).toEqual([{ sounds: { grass: { 1: "step" } } }, { footprints: { sand: {} } }]);
+    await make(world)({ kind: "waves", tilesets: { trees: {} } });
+    expect(world.sent.a).toEqual([{ sounds: { grass: { 1: "step" } } }, { footprints: { sand: {} } }, { waves: { trees: {} } }]);
     expect(world.sent.b).toEqual(world.sent.a);
     expect(world.reads()).toBe(0);
   });
@@ -72,10 +74,12 @@ describe("news from another node", () => {
     const { news, shown } = heard();
     await news({ kind: "sounds", tilesets: { grass: {} } });
     await news({ kind: "footprints", tilesets: { sand: {} } });
+    await news({ kind: "waves", tilesets: { trees: {} } });
     await news({ kind: "fishing", tilesets: { ignored: [] } });
     expect(shown).toEqual([
       { kind: "sounds", tilesets: { grass: {} } },
       { kind: "footprints", tilesets: { sand: {} } },
+      { kind: "waves", tilesets: { trees: {} } },
       { kind: "fishing" },
     ]);
   });
@@ -85,6 +89,7 @@ describe("news from another node", () => {
     await news({ kind: "maps", tilesets: {} });
     await news({ kind: "sounds" });
     await news({ kind: "footprints", tilesets: [] });
+    await news({ kind: "waves" });
     await news(null);
     expect(shown).toEqual([]);
   });
@@ -92,7 +97,7 @@ describe("news from another node", () => {
 
 test("each save sends the tiles to the region", () => {
   expect(fn("async function tileDataChanged(")).toContain(`tellPeers("tile-data", change)`);
-  for (const [start, kind] of [['case "SAVE_TILE_SOUNDS": {', "sounds"], ['case "SAVE_TILE_FOOTPRINTS": {', "footprints"], ['case "FISHING_EDITOR_SAVE": {', "fishing"]]) {
+  for (const [start, kind] of [['case "SAVE_TILE_SOUNDS": {', "sounds"], ['case "SAVE_TILE_FOOTPRINTS": {', "footprints"], ['case "SAVE_TILE_WAVES": {', "waves"], ['case "FISHING_EDITOR_SAVE": {', "fishing"]]) {
     const body = cut(receiver, start, /\n {8}break;\r?\n {6}\}/);
     expect(body).toContain(`tileDataChanged({ kind: "${kind}"`);
     expect(body).not.toContain("playerCache.list()");

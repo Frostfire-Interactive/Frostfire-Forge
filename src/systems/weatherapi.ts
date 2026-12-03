@@ -3,7 +3,9 @@ import log from "../modules/logger";
 export const WEATHER_API = "weather_api";
 
 /** What the client is told a reading looks like: weathers it draws by name. */
-export type Look = "clear" | "rainy" | "snowy" | "thunderstorm" | "sandstorm" | "fog";
+export type Look = "clear" | "partial_cloudy" | "cloudy" | "rainy" | "snowy" | "thunderstorm" | "sandstorm" | "fog";
+/** The cloud cover (0 to 1) from which a dry sky is told as partly cloudy, and as cloudy. */
+const PARTLY = 0.25, CLOUDY = 0.7;
 
 const ENDPOINT = "https://api.openweathermap.org/data/2.5/weather";
 /** OpenWeatherMap renews a place's reading about every ten minutes. */
@@ -17,7 +19,7 @@ const SAND_CONDITIONS = [731, 751, 761];
 const FOG_CONDITIONS = [701, 741];
 
 /** The weather until the first reading, and with no key or place to read: a still, clear day. */
-const STILL: WeatherData = { name: WEATHER_API, temperature: 68, humidity: 30, wind_speed: 0, wind_direction: "none", precipitation: 0, ambience: 0 };
+const STILL: WeatherData = { name: WEATHER_API, temperature: 68, humidity: 30, wind_speed: 0, wind_direction: "none", precipitation: 0, ambience: 0, clouds: 0 };
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const finite = (value: unknown, otherwise: number) => (typeof value === "number" && Number.isFinite(value) ? value : otherwise);
@@ -55,12 +57,15 @@ export function readingToWeather(body: any): { row: WeatherData; look: Look; utc
   const id = finite(body?.weather?.[0]?.id, 800);
   const speed = Math.max(0, finite(body?.wind?.speed, 0));
   const dry = lookOfCondition(id);
-  const look: Look = dry === "clear" && (speed >= SANDSTORM_WIND || SAND_CONDITIONS.includes(id)) ? "sandstorm" : dry;
-  const amount = Math.max(0, finite(body?.rain?.["1h"], 0)) + Math.max(0, finite(body?.snow?.["1h"], 0)) * SNOW_WEIGHT;
-  const precipitation = look === "clear" || look === "sandstorm" || look === "fog" ? 0 : fallOf(amount > 0 ? amount : null, id);
   const clouds = clamp(finite(body?.clouds?.all, 0), 0, 100) / 100;
+  const sandy = dry === "clear" && (speed >= SANDSTORM_WIND || SAND_CONDITIONS.includes(id));
+  // a dry sky is clear, partly cloudy or cloudy by how much of it is cloud
+  const look: Look = sandy ? "sandstorm" : dry !== "clear" ? dry : clouds >= CLOUDY ? "cloudy" : clouds >= PARTLY ? "partial_cloudy" : "clear";
+  const dryLook = look === "clear" || look === "partial_cloudy" || look === "cloudy" || look === "sandstorm" || look === "fog";
+  const amount = Math.max(0, finite(body?.rain?.["1h"], 0)) + Math.max(0, finite(body?.snow?.["1h"], 0)) * SNOW_WEIGHT;
+  const precipitation = dryLook ? 0 : fallOf(amount > 0 ? amount : null, id);
   // The sky darkens with what falls, most in a thunderstorm; dry, only as far as its clouds.
-  const ambience = look === "thunderstorm" ? 0.8 : look === "clear" || look === "sandstorm" || look === "fog" ? clouds * 0.3 : 0.3 + precipitation / 100 * 0.3;
+  const ambience = look === "thunderstorm" ? 0.8 : dryLook ? clouds * 0.3 : 0.3 + precipitation / 100 * 0.3;
   return {
     look,
     utcOffset,
@@ -72,6 +77,8 @@ export function readingToWeather(body: any): { row: WeatherData; look: Look; utc
       wind_direction: directionOf(finite(body?.wind?.deg, 0), speed),
       precipitation,
       ambience: Math.round(ambience * 100) / 100,
+      // the share of the sky under cloud, for the cloud shadows the client draws by day
+      clouds: Math.round(clouds * 100),
     },
   };
 }
@@ -103,7 +110,7 @@ export function locationQuery(location: string | undefined): string | null {
   return `q=${encodeURIComponent(place)}`;
 }
 
-const COLUMNS = ["temperature", "humidity", "wind_speed", "wind_direction", "precipitation", "ambience"] as const;
+const COLUMNS = ["temperature", "humidity", "wind_speed", "wind_direction", "precipitation", "ambience", "clouds"] as const;
 
 type Fetcher = (url: string, init: { signal: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<any> }>;
 

@@ -221,6 +221,7 @@ const createClientConfig = async () => {
         weather_volume INT NOT NULL DEFAULT 60,
         muted INT NOT NULL DEFAULT 0,
         auto_loot INT NOT NULL DEFAULT 0,
+        epilepsy_mode INT NOT NULL DEFAULT 0,
         hotbar_config JSON DEFAULT NULL,
         inventory_config JSON DEFAULT NULL
     )
@@ -572,6 +573,7 @@ const createWeatherTable = async () => {
       humidity FLOAT NOT NULL DEFAULT 30,
       temperature FLOAT NOT NULL DEFAULT 68,
       precipitation FLOAT NOT NULL DEFAULT 0,
+      clouds FLOAT DEFAULT NULL,
       sounds TEXT DEFAULT NULL
     )
   `;
@@ -582,6 +584,12 @@ const createWeatherTable = async () => {
     [database]
   )) as any[];
   if (!exists[0] || Number(exists[0].count) === 0) await query(`ALTER TABLE weather ADD COLUMN sounds TEXT DEFAULT NULL`);
+  // How much of the sky is cloud (the Weather Editor's Clouds), added after sounds.
+  const clouds = (await query(
+    `SELECT COUNT(*) as count FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'weather' AND COLUMN_NAME = 'clouds'`,
+    [database]
+  )) as any[];
+  if (!clouds[0] || Number(clouds[0].count) === 0) await query(`ALTER TABLE weather ADD COLUMN clouds FLOAT DEFAULT NULL`);
 }
 
 /** The seeded weathers that have no sounds yet are given the ones the game played before they could be chosen. */
@@ -640,6 +648,19 @@ const createDefaultWeather = async () => {
     const found = await query(`SELECT COUNT(*) as count FROM weather WHERE name = '${name}'`) as Array<{ count: number }>;
     if (found[0]?.count === 0) {
       await query(`INSERT INTO weather (name, ambience, wind_direction, wind_speed, humidity, temperature, precipitation) VALUES ${values}`);
+    } else {
+      log.debug(`Default weather '${name}' already exists - skipping`);
+    }
+  }
+  // "partial_cloudy" and "cloudy": dry skies, drawn as the shadows of their clouds drifting over the ground by day
+  const skies: Array<[string, string]> = [
+    ["partial_cloudy", "('partial_cloudy', 0, 'right', 5, 50, 66, 0, 45)"],
+    ["cloudy", "('cloudy', 0, 'right', 8, 70, 60, 0, 85)"],
+  ];
+  for (const [name, values] of skies) {
+    const found = await query(`SELECT COUNT(*) as count FROM weather WHERE name = '${name}'`) as Array<{ count: number }>;
+    if (found[0]?.count === 0) {
+      await query(`INSERT INTO weather (name, ambience, wind_direction, wind_speed, humidity, temperature, precipitation, clouds) VALUES ${values}`);
     } else {
       log.debug(`Default weather '${name}' already exists - skipping`);
     }
@@ -1312,6 +1333,13 @@ const createCreatureTables = async () => {
     color VARCHAR(7) NOT NULL,
     opacity FLOAT NOT NULL,
     fade_s INT NOT NULL,
+    PRIMARY KEY (tileset, tile_id)
+  )`);
+  await query(`CREATE TABLE IF NOT EXISTS tile_waves (
+    tileset VARCHAR(64) NOT NULL,
+    tile_id INT NOT NULL,
+    style VARCHAR(16) NOT NULL,
+    strength INT NOT NULL,
     PRIMARY KEY (tileset, tile_id)
   )`);
   await query(`CREATE TABLE IF NOT EXISTS fishing_tiles (

@@ -250,6 +250,7 @@ const createClientConfig = async () => {
         weather_volume INTEGER NOT NULL DEFAULT 60,
         muted INTEGER NOT NULL DEFAULT 0,
         auto_loot INTEGER NOT NULL DEFAULT 0,
+        epilepsy_mode INTEGER NOT NULL DEFAULT 0,
         hotbar_config TEXT DEFAULT NULL,
         inventory_config TEXT DEFAULT NULL
     );
@@ -618,6 +619,7 @@ const createWeatherTable = async () => {
       humidity FLOAT NOT NULL DEFAULT 30,
       temperature FLOAT NOT NULL DEFAULT 68,
       precipitation FLOAT NOT NULL DEFAULT 0,
+      clouds FLOAT DEFAULT NULL,
       sounds TEXT DEFAULT NULL
     );
   `;
@@ -625,6 +627,9 @@ const createWeatherTable = async () => {
   // What a weather sounds like (systems/weathersounds.ts), added after the table's first release.
   const rows = (await query(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'weather'`)) as any[];
   if (rows[0] && !/\bsounds\b/.test(String(rows[0].sql || ""))) await query(`ALTER TABLE weather ADD COLUMN sounds TEXT DEFAULT NULL`);
+  // How much of the sky is cloud (the Weather Editor's Clouds), added after sounds.
+  const again = (await query(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'weather'`)) as any[];
+  if (again[0] && !/\bclouds\b/.test(String(again[0].sql || ""))) await query(`ALTER TABLE weather ADD COLUMN clouds FLOAT DEFAULT NULL`);
 }
 
 /** The seeded weathers that have no sounds yet are given the ones the game played before they could be chosen. */
@@ -654,6 +659,9 @@ const createDefaultWeather = async () => {
   await query(`INSERT OR IGNORE INTO weather (name, ambience, wind_direction, wind_speed, humidity, temperature, precipitation) VALUES ('blizzard', 0, 'right', 35, 85, 10, 80);`);
   // "fog" is drawn as a pale haze everywhere, as thick as its humidity says.
   await query(`INSERT OR IGNORE INTO weather (name, ambience, wind_direction, wind_speed, humidity, temperature, precipitation) VALUES ('fog', 0.15, 'none', 3, 95, 50, 0);`);
+  // "partial_cloudy" and "cloudy" are dry skies, drawn as the shadows of their clouds drifting over the ground by day.
+  await query(`INSERT OR IGNORE INTO weather (name, ambience, wind_direction, wind_speed, humidity, temperature, precipitation, clouds) VALUES ('partial_cloudy', 0, 'right', 5, 50, 66, 0, 45);`);
+  await query(`INSERT OR IGNORE INTO weather (name, ambience, wind_direction, wind_speed, humidity, temperature, precipitation, clouds) VALUES ('cloudy', 0, 'right', 8, 70, 60, 0, 85);`);
 }
 
 const createWorldTable = async () => {
@@ -1247,6 +1255,13 @@ const createCreatureTables = async () => {
     color TEXT NOT NULL,
     opacity REAL NOT NULL,
     fade_s INTEGER NOT NULL,
+    PRIMARY KEY (tileset, tile_id)
+  )`);
+  await query(`CREATE TABLE IF NOT EXISTS tile_waves (
+    tileset TEXT NOT NULL,
+    tile_id INTEGER NOT NULL,
+    style TEXT NOT NULL,
+    strength INTEGER NOT NULL,
     PRIMARY KEY (tileset, tile_id)
   )`);
   await query(`CREATE TABLE IF NOT EXISTS fishing_tiles (

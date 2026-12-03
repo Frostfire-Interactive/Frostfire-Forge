@@ -36,6 +36,9 @@ export const NUMBER_FIELDS: Record<string, NumberRule> = {
   ambience: { label: "Ambience", min: 0, max: 1 },
 };
 
+/** The clouds a weather may be given (how much of the sky is cloud): none (null) has the client guess from its look. */
+export const CLOUDS_RULE: NumberRule = { label: "Clouds", min: 0, max: 100 };
+
 const GONE = "That weather no longer exists. It may have been deleted by someone else.";
 
 const lower = (s: unknown): string => String(s ?? "").toLowerCase();
@@ -101,6 +104,7 @@ function toEditorWeather(row: WeatherData): WeatherData {
     wind_direction: String(row.wind_direction ?? "none"),
     precipitation: Number(row.precipitation) || 0,
     ambience: Number(row.ambience) || 0,
+    clouds: row.clouds == null || !Number.isFinite(Number(row.clouds)) ? null : Number(row.clouds),
     sounds: parseSounds(row.sounds ?? null),
   };
 }
@@ -119,6 +123,8 @@ export interface WeatherEditorData {
   worlds: WorldWeather[];
   directions: string[];
   numbers: Record<string, NumberRule>;
+  /** The limits of a weather's clouds, which may also be left empty. */
+  clouds: NumberRule;
   nameMax: number;
   reserved: string[];
   /** Weathers that cannot be deleted. */
@@ -135,6 +141,7 @@ export async function buildEditorData(): Promise<WeatherEditorData> {
     worlds: bridge ? await bridge.worlds() : [],
     directions: DIRECTIONS,
     numbers: NUMBER_FIELDS,
+    clouds: CLOUDS_RULE,
     nameMax: NAME_MAX,
     reserved: RESERVED,
     protected: PROTECTED,
@@ -173,6 +180,12 @@ export function validateWeather(data: any, ctx: { existingNames: Set<string>; or
     const value = data?.[key];
     if (typeof value !== "number" || !Number.isFinite(value)) add(key, `${rule.label} must be a number.`);
     else if (value < rule.min || value > rule.max) add(key, `${rule.label} must be between ${rule.min} and ${rule.max}.`);
+  }
+  // Clouds may be left out (an editor from before them), empty (null: guessed from the look), or a number in range.
+  const clouds = data?.clouds;
+  if (clouds !== undefined && clouds !== null) {
+    if (typeof clouds !== "number" || !Number.isFinite(clouds)) add("clouds", `${CLOUDS_RULE.label} must be a number, or left empty.`);
+    else if (clouds < CLOUDS_RULE.min || clouds > CLOUDS_RULE.max) add("clouds", `${CLOUDS_RULE.label} must be between ${CLOUDS_RULE.min} and ${CLOUDS_RULE.max}.`);
   }
   for (const error of validateSounds(data?.sounds)) add(error.field, error.message);
   return errors;
@@ -219,6 +232,8 @@ async function saveWeather(admin: any, data: any): Promise<Outcome> {
     wind_direction: data.wind_direction,
     precipitation: data.precipitation,
     ambience: data.ambience,
+    // An editor that sends no clouds (one opened before they could be edited) leaves the weather's own.
+    clouds: data.clouds === undefined ? (list.find((w) => w.name === originalName)?.clouds ?? null) : data.clouds,
     // An editor that sends no sounds (one opened before they could be edited) leaves the weather's own.
     sounds: data.sounds === undefined ? parseSounds(list.find((w) => w.name === originalName)?.sounds ?? null) : parseSounds(data.sounds),
   };

@@ -133,11 +133,13 @@ let ambienceColumn = false;
 let weatherColumn = false;
 /** The Auto loot setting (loot taken without the loot window), in clientconfig.auto_loot, added at start the same way. */
 let autoLootColumn = false;
+/** The Epilepsy mode setting (no lightning flashes or other flicker), in clientconfig.epilepsy_mode, added at start the same way. */
+let epilepsyColumn = false;
 
 export const DEFAULT_CONFIG = { fps: 60, music_volume: 50, effects_volume: 30, ambience_volume: 50, weather_volume: 60 } as const;
 
 /** Adds a setting's column to clientconfig when it is missing. Whether it is there now; never throws. */
-async function ensureVolumeColumn(column: "ambience_volume" | "weather_volume" | "auto_loot", slider: string, fallback = 100): Promise<boolean> {
+async function ensureVolumeColumn(column: "ambience_volume" | "weather_volume" | "auto_loot" | "epilepsy_mode", slider: string, fallback = 100): Promise<boolean> {
   const lite = (process.env.DATABASE_ENGINE || "mysql") === "sqlite";
   const has = async () => {
     if (lite) {
@@ -170,6 +172,7 @@ export async function ensureAmbienceColumn(): Promise<boolean> {
   ambienceColumn = await ensureVolumeColumn("ambience_volume", "Ambience", DEFAULT_CONFIG.ambience_volume);
   weatherColumn = await ensureVolumeColumn("weather_volume", "Weather", DEFAULT_CONFIG.weather_volume);
   autoLootColumn = await ensureVolumeColumn("auto_loot", "Auto loot", 0);
+  epilepsyColumn = await ensureVolumeColumn("epilepsy_mode", "Epilepsy mode", 0);
   return ambienceColumn;
 }
 
@@ -1420,6 +1423,7 @@ const player = {
     const weather = weatherColumn && typeof data.weather_volume == "number";
     // (Auto loot the same way; a yes or no, stored as 1 or 0)
     const autoLoot = autoLootColumn && typeof data.auto_loot == "boolean";
+    const epilepsy = epilepsyColumn && typeof data.epilepsy_mode == "boolean";
     const saved: Record<string, number> = {
       fps: data.fps,
       music_volume: data.music_volume || 0,
@@ -1427,6 +1431,7 @@ const player = {
       ...(ambience ? { ambience_volume: data.ambience_volume || 0 } : {}),
       ...(weather ? { weather_volume: data.weather_volume || 0 } : {}),
       ...(autoLoot ? { auto_loot: data.auto_loot ? 1 : 0 } : {}),
+      ...(epilepsy ? { epilepsy_mode: data.epilepsy_mode ? 1 : 0 } : {}),
     };
     const columns = Object.keys(saved);
     const characterId = await needCharacterId(username);
@@ -2207,6 +2212,7 @@ const player = {
         ambience_volume: config.ambience_volume ?? DEFAULT_CONFIG.ambience_volume,
         weather_volume: config.weather_volume ?? DEFAULT_CONFIG.weather_volume,
         auto_loot: Number(config.auto_loot) === 1,
+        epilepsy_mode: Number(config.epilepsy_mode) === 1,
         muted: config.muted,
         hotbar_config: config.hotbar_config || null,
         inventory_config: config.inventory_config || null

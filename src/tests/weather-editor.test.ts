@@ -16,6 +16,13 @@ const REREAD = "SELECT * FROM weather";
 const INSERT = "INSERT INTO weather (name, temperature, humidity, wind_speed, wind_direction, precipitation, ambience, sounds) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
 const UPDATE = "UPDATE weather SET temperature = ?, humidity = ?, wind_speed = ?, wind_direction = ?, precipitation = ?, ambience = ?, sounds = ? WHERE name = ?";
 const DELETE = "DELETE FROM weather WHERE name = ?";
+// With the clouds column (added at start by ensureCloudsColumn).
+const INSERT_CLOUDS = "INSERT INTO weather (name, temperature, humidity, wind_speed, wind_direction, precipitation, ambience, clouds, sounds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+const UPDATE_CLOUDS = "UPDATE weather SET temperature = ?, humidity = ?, wind_speed = ?, wind_direction = ?, precipitation = ?, ambience = ?, clouds = ?, sounds = ? WHERE name = ?";
+const HAS_CLOUDS = "SELECT COUNT(*) as count FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'weather' AND COLUMN_NAME = 'clouds'";
+const ADD_CLOUDS = "ALTER TABLE weather ADD COLUMN clouds FLOAT DEFAULT NULL";
+/** Whether the fake weather table has the clouds column yet. */
+let cloudsColumn = false;
 
 // As MySQL compares a name: without regard to case.
 const sameName = (a: unknown, b: unknown) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -52,6 +59,23 @@ function apply(text: string, params: any[]): any {
   }
   if (text === DELETE) {
     tables.weather = tables.weather.filter((r) => !sameName(r.name, params[0]));
+    return [];
+  }
+  if (text === HAS_CLOUDS) return [{ count: cloudsColumn ? 1 : 0 }];
+  if (text === ADD_CLOUDS) {
+    cloudsColumn = true;
+    return [];
+  }
+  if (text === INSERT_CLOUDS && cloudsColumn) {
+    const [name, temperature, humidity, wind_speed, wind_direction, precipitation, ambience, clouds, sounds] = params;
+    tables.weather.push({ name, temperature, humidity, wind_speed, wind_direction, precipitation, ambience, clouds, sounds });
+    return [];
+  }
+  if (text === UPDATE_CLOUDS && cloudsColumn) {
+    const [temperature, humidity, wind_speed, wind_direction, precipitation, ambience, clouds, sounds, name] = params;
+    for (const row of tables.weather.filter((r) => sameName(r.name, name))) {
+      Object.assign(row, { temperature, humidity, wind_speed, wind_direction, precipitation, ambience, clouds, sounds });
+    }
     return [];
   }
   throw new Error(`The fake database does not understand: ${text}`);
@@ -240,7 +264,8 @@ describe("listing", () => {
     const result = await editor.handleEditorPacket(ADMIN, "WEATHER_EDITOR_LIST", null);
     if (result.kind !== "data") throw new Error("Expected the editor's data");
     expect(result.data.weathers.map((w) => w.name)).toEqual(["clear", "darkness", "rainy", "thunderstorm"]);
-    expect(result.data.weathers[3]).toEqual({ name: "thunderstorm", temperature: 55, humidity: 90, wind_speed: 25, wind_direction: "right", precipitation: 80, ambience: 0.8, sounds: NO_SOUNDS });
+    expect(result.data.weathers[3]).toEqual({ name: "thunderstorm", temperature: 55, humidity: 90, wind_speed: 25, wind_direction: "right", precipitation: 80, ambience: 0.8, clouds: null, sounds: NO_SOUNDS });
+    expect(result.data.clouds).toEqual({ label: "Clouds", min: 0, max: 100 });
     expect(result.data.worlds).toEqual(worlds);
     expect(result.data.directions).toEqual(["none", "left", "right", "up", "down"]);
     expect(result.data.numbers.ambience).toEqual({ label: "Ambience", min: 0, max: 1 });
@@ -259,7 +284,7 @@ describe("listing", () => {
     cache.set("weather", [{ name: "odd", temperature: "50", humidity: "40", wind_speed: "2.5", wind_direction: "up", precipitation: null, ambience: "0.25" }]);
     const result = await editor.handleEditorPacket(ADMIN, "WEATHER_EDITOR_LIST", null);
     if (result.kind !== "data") throw new Error("Expected the editor's data");
-    expect(result.data.weathers).toEqual([{ name: "odd", temperature: 50, humidity: 40, wind_speed: 2.5, wind_direction: "up", precipitation: 0, ambience: 0.25, sounds: NO_SOUNDS }]);
+    expect(result.data.weathers).toEqual([{ name: "odd", temperature: 50, humidity: 40, wind_speed: 2.5, wind_direction: "up", precipitation: 0, ambience: 0.25, clouds: null, sounds: NO_SOUNDS }]);
   });
 });
 
@@ -267,6 +292,16 @@ describe("validation", () => {
   test("a weather within the rules has nothing wrong with it", () => {
     expect(check(weatherOf())).toEqual([]);
     expect(check(weatherOf({ temperature: -100, humidity: 0, wind_speed: 100, precipitation: 100, ambience: 1, wind_direction: "none" }))).toEqual([]);
+  });
+
+  test("clouds may be left out, left empty, or a share of the sky from 0 to 100", () => {
+    expect(check(weatherOf())).toEqual([]);
+    expect(check(weatherOf({ clouds: null }))).toEqual([]);
+    expect(check(weatherOf({ clouds: 0 }))).toEqual([]);
+    expect(check(weatherOf({ clouds: 100 }))).toEqual([]);
+    expect(messageFor(check(weatherOf({ clouds: 101 })), "clouds")).toBe("Clouds must be between 0 and 100.");
+    expect(messageFor(check(weatherOf({ clouds: -1 })), "clouds")).toBe("Clouds must be between 0 and 100.");
+    expect(messageFor(check(weatherOf({ clouds: "50" })), "clouds")).toBe("Clouds must be a number, or left empty.");
   });
 
   const BAD_NAMES: Array<[name: unknown, says: string]> = [
@@ -685,5 +720,39 @@ describe("reading sounds", () => {
     expect(DEFAULT_SOUNDS.rainy!.rain.map((s) => s.name)).toEqual(["soft rain", "hard rain"]);
     expect(DEFAULT_SOUNDS.clear!.rain).toEqual([]);
     expect(DEFAULT_SOUNDS.clear!.wind.map((s) => s.name)).toEqual(["gentle wind 2", "gentle wind", "regular wind"]);
+  });
+});
+
+// Last in the file: once the clouds column is there, every save writes it.
+describe("clouds", () => {
+  beforeEach(resetWorld);
+
+  test("the column is added at start, and a save keeps a weather's clouds, empty ones as null", async () => {
+    const { ensureCloudsColumn } = await import("../systems/weather");
+    expect(await ensureCloudsColumn()).toBe(true);
+    expect(cloudsColumn).toBe(true);
+    // a second start finds it there and adds nothing
+    queries.length = 0;
+    expect(await ensureCloudsColumn()).toBe(true);
+    expect(queries.some((q) => q.sql === ADD_CLOUDS)).toBe(false);
+
+    expect((await save(weatherOf({ clouds: 40 }))).ok).toBe(true);
+    expect(stored("foggy")!.clouds).toBe(40);
+    expect(heldOf("foggy")!.clouds).toBe(40);
+
+    // an editor from before the field sends none: the weather keeps its own
+    expect((await save({ ...weatherOf(), originalName: "foggy" })).ok).toBe(true);
+    expect(stored("foggy")!.clouds).toBe(40);
+
+    // left empty: guessed from the look by the client
+    expect((await save({ ...weatherOf({ clouds: null }), originalName: "foggy" })).ok).toBe(true);
+    expect(stored("foggy")!.clouds).toBeNull();
+    expect(heldOf("foggy")!.clouds).toBeNull();
+  });
+
+  test("a clouds value out of range is refused, next to the field", async () => {
+    const result = await save(weatherOf({ clouds: 150 }));
+    expect(result.ok).toBe(false);
+    expect(result.fields?.clouds).toBe("Clouds must be between 0 and 100.");
   });
 });

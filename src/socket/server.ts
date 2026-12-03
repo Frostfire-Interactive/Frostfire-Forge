@@ -16,6 +16,7 @@ import { setting } from "../systems/gamesettings/store";
 const event = new eventEmitter();
 import log from "../modules/logger.ts";
 import player, { ensureAmbienceColumn, ensureLoginColumns, SESSION_HEARTBEAT_MS } from "../systems/player.ts";
+import { ensureCloudsColumn } from "../systems/weather.ts";
 import { ensureClassSchema } from "../systems/classes.ts";
 import { ensureMailSchema } from "../systems/mail.ts";
 import auctions, { ensureAuctionPermission, ensureAuctionSchema } from "../systems/auctions.ts";
@@ -23,6 +24,7 @@ import { ensureMailboxSchema } from "../systems/mailboxeditor.ts";
 import { ensureGatheringSchema } from "../systems/gathering/editor.ts";
 import fishing, { ensureFishingSchema } from "../systems/fishing";
 import { ensureFootprintsSchema } from "../systems/footprints";
+import { ensureTileWavesSchema } from "../systems/tilewaves";
 import { changedOf, clearChanged, ensureAchievementSchema, forgetRows, markChanged } from "../systems/achievements/store.ts";
 import { ensureBuyPriceColumn, ensureHomeItemIcon, ensureSoulboundColumn, ensureSpriteSheetColumn } from "../systems/items.ts";
 import { ensureMountEditorPermission } from "../systems/mounteditor.ts";
@@ -186,6 +188,8 @@ const keyPair = generateKeyPair(process.env.RSA_PASSPHRASE);
 
 await ensureSubscriptionSchema();
 await ensureAmbienceColumn();
+// The weather table's clouds column (the Weather Editor's Clouds field), the same way.
+await ensureCloudsColumn();
 // The accounts columns every login reads (token_expires, twofa_pending, email_verified), the same way.
 await ensureLoginColumns();
 // Other realms on this database refuse a login of an account this realm holds while this keeps vouching for it.
@@ -217,6 +221,8 @@ await ensureGatheringSchema();
 await ensureFishingSchema();
 // The footprints set on tiles (the map editor's Footprints tab), the same way.
 await ensureFootprintsSchema();
+// The tiles set to wave in the wind (the map editor's Wave tab), the same way.
+await ensureTileWavesSchema();
 // The achievements (/achievements) and each player's progress, the same way: before the table caches are read.
 await ensureAchievementSchema();
 // items.soulbound, the same way: before the items are read.

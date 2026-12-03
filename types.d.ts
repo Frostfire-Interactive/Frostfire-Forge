@@ -469,6 +469,9 @@ declare interface WeatherData {
   wind_direction: string;
   precipitation: number;
   ambience: number;
+  /** How much of the sky is cloud, 0 to 100: a real place's reading (systems/weatherapi.ts), or what the Weather Editor
+   * set; the client shades the ground with drifting cloud shadows by day from it, and guesses it from the look when null. */
+  clouds?: number | null;
   /** What the weather sounds like (systems/weathersounds.ts); none when absent. */
   sounds?: WeatherSounds | null;
 }
@@ -628,6 +631,7 @@ declare interface PlayerData {
     ambience_volume: number;
     weather_volume: number;
     auto_loot: boolean;
+    epilepsy_mode: boolean;
     muted: boolean;
     hotbar_config: any[];
   }>;

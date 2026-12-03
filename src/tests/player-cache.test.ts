@@ -835,7 +835,7 @@ describe("a player's client config", () => {
       "UPDATE clientconfig SET fps = ?, music_volume = ?, effects_volume = ?, ambience_volume = ?, muted = ? WHERE username = ?",
     ]);
     expect(row("pc_hero", "clientconfig")).toMatchObject({ fps: 60, music_volume: 10, effects_volume: 20, ambience_volume: 30, muted: 0 });
-    expect(await fromCache(() => player.getConfig("pc_hero"))).toEqual([heldConfig("pc_hero", { fps: 60, music_volume: 10, effects_volume: 20, ambience_volume: 30, weather_volume: 60, auto_loot: 0, muted: 0 })]);
+    expect(await fromCache(() => player.getConfig("pc_hero"))).toEqual([heldConfig("pc_hero", { fps: 60, music_volume: 10, effects_volume: 20, ambience_volume: 30, weather_volume: 60, auto_loot: 0, epilepsy_mode: 0, muted: 0 })]);
     // a client from before the slider
     expect(await sentBy(() => player.setConfig("6101", { fps: 60, music_volume: 11, effects_volume: 20, muted: false }))).toEqual([
       "UPDATE clientconfig SET fps = ?, music_volume = ?, effects_volume = ?, muted = ? WHERE username = ?",

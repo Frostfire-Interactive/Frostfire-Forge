@@ -30,7 +30,7 @@ const editor = await import("../systems/weathereditor");
 type Row = Record<string, any>;
 
 const KEY = "test-key-0123456789";
-const STILL = { name: "weather_api", temperature: 68, humidity: 30, wind_speed: 0, wind_direction: "none", precipitation: 0, ambience: 0 };
+const STILL = { name: "weather_api", temperature: 68, humidity: 30, wind_speed: 0, wind_direction: "none", precipitation: 0, ambience: 0, clouds: 0 };
 
 /** OpenWeatherMap's own example of a reading (moderate rain), in imperial units. */
 const reading = (over: Row = {}): Row => ({
@@ -85,10 +85,16 @@ afterAll(() => {
 // ------------------------------------------------------------------ reading
 
 describe("a reading as a weather", () => {
+  test("carries the share of the sky under cloud, for the client's cloud shadows", () => {
+    expect(api.readingToWeather(reading({ weather: [{ id: 802 }], rain: undefined, clouds: { all: 37 } }))!.row.clouds).toBe(37);
+    expect(api.readingToWeather(reading({ clouds: undefined }))!.row.clouds).toBe(0);
+    expect(api.readingToWeather(reading({ clouds: { all: 140 } }))!.row.clouds).toBe(100);
+  });
+
   test("moderate rain", () => {
     const { row, look } = api.readingToWeather(reading())!;
     expect(look).toBe("rainy");
-    expect(row).toEqual({ name: "weather_api", temperature: 78, humidity: 64, wind_speed: 4, wind_direction: "right", precipitation: 55, ambience: 0.47 });
+    expect(row).toEqual({ name: "weather_api", temperature: 78, humidity: 64, wind_speed: 4, wind_direction: "right", precipitation: 55, ambience: 0.47, clouds: 100 });
   });
 
   test("how hard it falls follows the millimetres an hour", () => {
@@ -107,16 +113,29 @@ describe("a reading as a weather", () => {
     // (in still air: any wind makes a dry sky a sandstorm)
     const still = { speed: 0, deg: 0 };
     const { row, look } = api.readingToWeather(reading({ weather: [{ id: 804 }], rain: { "1h": 1 }, clouds: { all: 100 }, wind: still }))!;
-    expect(look).toBe("clear");
+    expect(look).toBe("cloudy");
     expect(row.precipitation).toBe(0);
     expect(row.ambience).toBe(0.3);
     expect(api.readingToWeather(reading({ weather: [{ id: 800 }], rain: undefined, clouds: { all: 0 }, wind: still }))!.row.ambience).toBe(0);
   });
 
+  test("a dry sky is clear, partly cloudy or cloudy by how much of it is cloud", () => {
+    const still = { speed: 0, deg: 0 };
+    const look = (all: number) => api.readingToWeather(reading({ weather: [{ id: 801 }], rain: undefined, clouds: { all }, wind: still }))!.look;
+    expect(look(0)).toBe("clear");
+    expect(look(24)).toBe("clear");
+    expect(look(25)).toBe("partial_cloudy");
+    expect(look(69)).toBe("partial_cloudy");
+    expect(look(70)).toBe("cloudy");
+    expect(look(100)).toBe("cloudy");
+    // rain under a full sky is still rain
+    expect(api.readingToWeather(reading({ clouds: { all: 100 } }))!.look).toBe("rainy");
+  });
+
   test("thunderstorm, drizzle and snow", () => {
     const look = (id: number, over: Row = {}) => api.readingToWeather(reading({ weather: [{ id }], wind: { speed: 0, deg: 0 }, ...over }))!.look;
-    expect([look(200), look(232), look(300), look(321), look(531), look(600), look(622), look(741), look(801)])
-      .toEqual(["thunderstorm", "thunderstorm", "rainy", "rainy", "rainy", "snowy", "snowy", "fog", "clear"]);
+    expect([look(200), look(232), look(300), look(321), look(531), look(600), look(622), look(741), look(801), look(801, { clouds: { all: 10 } })])
+      .toEqual(["thunderstorm", "thunderstorm", "rainy", "rainy", "rainy", "snowy", "snowy", "fog", "cloudy", "clear"]);
     const storm = api.readingToWeather(reading({ weather: [{ id: 211 }] }))!;
     expect(storm.row.ambience).toBe(0.8);
     const snow = api.readingToWeather(reading({ weather: [{ id: 601 }], rain: undefined, snow: { "1h": 2.5 }, main: { temp: 28.4, humidity: 90 } }))!;
@@ -127,7 +146,7 @@ describe("a reading as a weather", () => {
   });
 
   test("a dry reading with any wind, and the sand and dust conditions, look like a sandstorm", () => {
-    const of = (id: number, speed: number) => api.readingToWeather(reading({ weather: [{ id }], rain: undefined, wind: { speed, deg: 270 } }))!;
+    const of = (id: number, speed: number) => api.readingToWeather(reading({ weather: [{ id }], rain: undefined, clouds: { all: 0 }, wind: { speed, deg: 270 } }))!;
     expect([of(800, api.SANDSTORM_WIND - 1).look, of(800, api.SANDSTORM_WIND).look, of(803, 40).look]).toEqual(["clear", "sandstorm", "sandstorm"]);
     // The wind it blows with is what makes it harsh: the client draws it by the wind speed.
     expect(of(800, 40).row).toMatchObject({ wind_speed: 40, wind_direction: "right", precipitation: 0 });
@@ -137,7 +156,7 @@ describe("a reading as a weather", () => {
   });
 
   test("mist and fog look like fog, whatever the wind", () => {
-    const of = (id: number, speed: number) => api.readingToWeather(reading({ weather: [{ id }], rain: undefined, wind: { speed, deg: 270 } }))!;
+    const of = (id: number, speed: number) => api.readingToWeather(reading({ weather: [{ id }], rain: undefined, clouds: { all: 0 }, wind: { speed, deg: 270 } }))!;
     expect([of(701, 0).look, of(741, 0).look, of(701, 20).look, of(741, 20).look]).toEqual(["fog", "fog", "fog", "fog"]);
     // Fog drops nothing; the wind it drifts with is kept.
     expect(of(741, 20).row).toMatchObject({ precipitation: 0, wind_speed: 20 });
@@ -200,7 +219,7 @@ describe("the weather held", () => {
   test("a reading is held in memory, and told as what it looks like", async () => {
     expect(await api.refresh(answers(200, reading()))).toBe("changed");
     expect(asked).toEqual([`https://api.openweathermap.org/data/2.5/weather?lat=47.61&lon=-122.33&units=imperial&appid=${KEY}`]);
-    expect(api.currentWeather()).toEqual({ name: "weather_api", temperature: 78, humidity: 64, wind_speed: 4, wind_direction: "right", precipitation: 55, ambience: 0.47 });
+    expect(api.currentWeather()).toEqual({ name: "weather_api", temperature: 78, humidity: 64, wind_speed: 4, wind_direction: "right", precipitation: 55, ambience: 0.47, clouds: 100 });
     expect(api.shownAs("weather_api")).toBe("rainy");
 
     await api.refresh(answers(200, reading({ weather: [{ id: 211 }] })));
