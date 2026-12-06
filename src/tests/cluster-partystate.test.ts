@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyPartyMembers, cacheIfHeld, clearParty, partyMembersOutOfView } from "../socket/partystate";
+import { applyPartyMembers, cacheIfHeld, clearParty, inParty, partyMembersOutOfView } from "../socket/partystate";
 import { clusterEnabled } from "../cluster/config";
 import playerCache from "../services/playermanager";
 
@@ -113,4 +113,23 @@ test("party members out of view: not the player, not anyone who already sees the
   expect(partyMembersOutOfView(p, [{ username: "cy" }, { username: "zed" }])).toEqual(["bob", "dee"]);
   expect(partyMembersOutOfView(p, [])).toEqual(["bob", "Cy", "dee"]);
   expect(partyMembersOutOfView({ username: "ann" }, [])).toEqual([]);
+});
+
+test("a party list holds names lowercased: a mixed-case username is still on it", () => {
+  // as parties.add/create write it
+  const p = { username: "guest", party: ["developer", "guest"] };
+  expect(inParty(p, "Developer")).toBe(true);
+  expect(inParty(p, "developer")).toBe(true);
+  expect(inParty(p, "Stranger")).toBe(false);
+  expect(inParty(p, "")).toBe(false);
+  expect(inParty({}, "Developer")).toBe(false);
+  expect(inParty(null, "Developer")).toBe(false);
+});
+
+test("party checks across the server go through inParty, never a case-sensitive includes", () => {
+  const files = ["socket/aoi.ts", "socket/handlers/combat.ts", "socket/receiver.ts", "socket/packet_manager.ts", "cluster/aoievent.ts", "systems/groundaoe.ts", "systems/spelleffects.ts"];
+  for (const file of files) {
+    const source = readFileSync(join(import.meta.dir, "..", file), "utf8");
+    expect(source).not.toMatch(/\.party\??\.includes\(/);
+  }
 });

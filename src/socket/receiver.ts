@@ -1153,7 +1153,7 @@ function broadcastFishing(map: unknown, data: Parameters<typeof packetManager.fi
   }
   for (const p of filterPlayersByMap(String(map ?? ""))) {
     if (!p?.wt || p.wt.readyState !== 1) continue;
-    if (hidden && p.id !== data.id && !p.isAdmin && !p.party?.includes(angler.username)) continue;
+    if (hidden && p.id !== data.id && !p.isAdmin && !inPartyList(p, angler.username)) continue;
     sendPacket(p.wt, packets);
   }
   // Cluster mode: the viewers of the angler's mirrors see the line too (their node keeps the stealth rule above).
@@ -1657,7 +1657,7 @@ import { adopt as adoptCutscene, adoptChain as adoptCutsceneChain, setCutsceneBr
 import "../systems/creatures/editor";
 import { setCreatureEngineBridge } from "../systems/creatures/bridge";
 import { spellMissChance } from "../systems/creatures/combat";
-import { setPlayerDeathHandler, setMirrorZoneHitHandler, resyncZonesFor } from "../systems/groundaoe";
+import { setPlayerDeathHandler, setMirrorZoneHitHandler, setPartyStatsSender, resyncZonesFor } from "../systems/groundaoe";
 import bags from "../systems/bags";
 import currencySystem from "../systems/currency";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
@@ -1691,7 +1691,7 @@ import { deliverToPlayer, hearDeliveries, isOnline, registerPlayerAction, runOnP
 import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
 import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
-import { applyPartyMembers, cacheIfHeld, clearParty } from "./partystate";
+import { applyPartyMembers, cacheIfHeld, clearParty, inParty as inPartyList } from "./partystate";
 import { clusterBlocks, clusterMapAdded, clusterNodes, clusterStore, useEngineHooks } from "../cluster/index";
 import { adoptOwnerEpoch } from "../cluster/ownerepoch";
 import { kickDuplicateSessions, sessionsOfAccount } from "../systems/logincharacter";
@@ -1723,6 +1723,7 @@ import type { EffectResult } from "../cluster/effects";
 import "../cluster/aoievent";
 import { playerGhostKind } from "../cluster/kinds/players";
 import { withShownStats } from "../systems/xpshown";
+import { hasName } from "../modules/names";
 export const defaultMap = (settings as any).default_map?.replace(".json", "") || "main";
 /** The largest frame the server takes (webtransport.maxPayloadMB), and whether it is a benchmark server, which takes it from anyone. */
 const MAX_FRAME_BYTES = 1024 * 1024 * ((settings as any)?.webtransport?.maxPayloadMB || 1);
@@ -4924,6 +4925,7 @@ setCreatureEngineBridge({
   },
 });
 setPlayerDeathHandler(handlePlayerDeath);
+setPartyStatsSender((p) => { void sendStatsToPartyMembers(p.username, p.id, p.stats); });
 // Cluster mode: a ground AoE zone's tick on a player of a neighbouring node goes to that player's owner, which applies it.
 setMirrorZoneHitHandler((caster, mirror, zone, damage) => hitRemotePlayer(caster, mirror, remoteHit(caster, zone.spell ? { ...zone.spell, effects: zone.effects ?? [] } : null, damage, false, {
   skipEffects: !zone.spell || !zone.effects?.length,
@@ -5396,7 +5398,7 @@ export function remoteHit(caster: any, spell: any, damage: number, isCrit: boole
 export async function hitRemotePlayer(caster: any, target: any, hit: PlayerHit): Promise<boolean> {
   const result = await sendPlayerHit(target, hit);
   if (!result || (result.outcome !== "applied" && result.outcome !== "killed")) return false;
-  if (hit.harmful && !hit.casterParty.includes(target.username)) setPlayerCombat(caster, true);
+  if (hit.harmful && !hasName(hit.casterParty, target.username)) setPlayerCombat(caster, true);
   caster.last_attack = performance.now();
   if (hit.showsDamage && result.stats) {
     const packets = packetManager.updateStats({ id: caster.id, target: target.id, stats: result.stats, isCrit: hit.isCrit, damage: hit.damage, absorb: result.absorb || 0 });
@@ -5456,7 +5458,7 @@ async function applyRemotePlayerHit(targetId: string, hit: PlayerHit, caster: an
     broadcastStatsUpdateToAOI(target, caster, packetManager.updateStats({ id: caster.id, target: target.id, stats: target.stats, isCrit: hit.isCrit, damage, absorb: effectResult.absorb || 0 }));
   }
   sendStatsToPartyMembers(target.username, target.id, target.stats);
-  if (hit.harmful && !hit.casterParty.includes(target.username)) setPlayerCombat(target, true);
+  if (hit.harmful && !hasName(hit.casterParty, target.username)) setPlayerCombat(target, true);
   target.last_attack = performance.now();
   if (damage > 0 && target.isVanished) {
     const vanishId = spellEffects.getVanishedEffectId(target);

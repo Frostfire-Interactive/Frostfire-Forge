@@ -6,6 +6,7 @@ import type { CopyRecord, DungeonPortalObject, DungeonSize, PortalSpot } from ".
 import { warpCooldownNotice } from "../warpcooldown";
 import { teleportDestination } from "./peek";
 import { ARRIVAL_FACING, arrivalSpot } from "../portalpairs";
+import { hasName, sameName } from "../../modules/names";
 
 export const SIZE_CHOICE_MS = 60_000;
 export const SIZE_CHOICE_REACH = 64;
@@ -247,7 +248,7 @@ export async function dungeonTick(deps: TickDeps, since: Map<string, number>): P
             continue;
         }
         for (const name of strandedPlayers(inside)) {
-            const one = inside.find((p) => p.username === name)!;
+            const one = inside.find((p) => sameName(p.username, name))!;
             if (one.down) continue;
             stranded.push(name);
             players.set(name, one.player);
@@ -300,5 +301,5 @@ export async function loginSpot(deps: LoginDeps, username: string, savedMap: str
     const key = bare(savedMap);
     const copy = await deps.book.get(key);
     const copyOpen = !!copy && (deps.here(key) || await deps.liveElsewhere(copy.nodeId));
-    return loginPlacement({ savedMap: key, copyOpen, onEnteredList: !!copy?.entered.includes(username), portal: await deps.portal(username) });
+    return loginPlacement({ savedMap: key, copyOpen, onEnteredList: hasName(copy?.entered, username), portal: await deps.portal(username) });
 }

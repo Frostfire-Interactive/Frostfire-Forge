@@ -7,6 +7,9 @@ const cfg: Record<string, any> = (settings as any)?.creatures || {};
 export const YARD_PX: number = Number(cfg.yardPx) || 8;
 
 export const yards = (y: number): number => y * YARD_PX;
+/** How far apart (yards) a spawn pool's extra creatures stand by default, and at most. */
+export const DEFAULT_POOL_SPACING_YD = 3;
+export const MAX_POOL_SPACING_YD = 50;
 
 export const PLAYER_RUN_PX_PER_SEC = 180;
 export const WOW_RUN_YD_PER_SEC = 7;

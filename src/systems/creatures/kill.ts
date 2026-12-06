@@ -26,6 +26,7 @@ import { CorpseLootStore, splitCopper, type CorpseItem } from "./loot";
 import { isCopyKey } from "../dungeons/copykey";
 import { baseKillXp, distributeKillXp, groupBonus, rankMultiplier, REWARD_RANGE_YD } from "./rewards";
 import { AIState, type CreatureInstance, type CreatureTemplate } from "./types";
+import { sameName } from "../../modules/names";
 
 export const corpseLoot = new CorpseLootStore();
 
@@ -80,7 +81,7 @@ export function tapStateFor(creature: CreatureInstance, viewerId: string): "none
   if (tap.playerId === viewerId) return "mine";
   const viewer = lower(playerCache.get(viewerId)?.username);
   if (!viewer) return "other";
-  if (viewer === tap.username) return "mine";
+  if (sameName(viewer, tap.username)) return "mine";
   const party = (entityById(tap.playerId)?.party || []).map(lower);
   return party.includes(viewer) ? "mine" : "other";
 }

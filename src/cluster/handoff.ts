@@ -3,6 +3,7 @@ import type { NodeTicket } from "../socket/ticket";
 import type { Ghosts } from "./ghosts";
 import type { LinkCalls } from "./linkcalls";
 import { PlayerLockBusy, type PlayerLocks } from "./playerlock";
+import { sameName } from "../modules/names";
 
 export const HANDOFF_ACK_MS = 2_000;
 export const DRAIN_MS = 2_000;
@@ -569,7 +570,7 @@ export class PlayerHandoff {
   /** The arrival a connection with this ticket brings, once. resume: the client keeps its world. */
   takeArrival(token: string, username: string, id: string, characterId?: number): { snapshot: PlayerSnapshot; resume: boolean; committedAt: number } | null {
     const arrival = this.liveArrival(token);
-    if (!arrival || !arrival.committed || arrival.snapshot.username !== username) return null;
+    if (!arrival || !arrival.committed || !sameName(arrival.snapshot.username, username)) return null;
     if (characterId !== undefined && arrival.snapshot.characterId !== characterId) return null;
     this.arrivals.delete(token);
     const now = this.deps!.now();
@@ -730,10 +731,10 @@ export class PlayerHandoff {
     }
     // A second copy of the same call (the link resent it) is a yes again; the token from anyone else is not.
     const same = this.arrivals.get(token);
-    if (same) return same.from === from && same.snapshot.username === snapshot.username && same.snapshot.characterId === snapshot.characterId ? { ok: true } : { ok: false, reason: "token" };
+    if (same) return same.from === from && sameName(same.snapshot.username, snapshot.username) && same.snapshot.characterId === snapshot.characterId ? { ok: true } : { ok: false, reason: "token" };
     if (deps.player(snapshot.id) || deps.playerByUsername(snapshot.username)) return { ok: false, reason: "here" };
     for (const arrival of this.arrivals.values()) {
-      if (arrival.snapshot.username === snapshot.username || arrival.snapshot.id === snapshot.id || arrival.snapshot.characterId === snapshot.characterId) return { ok: false, reason: "arriving" };
+      if (sameName(arrival.snapshot.username, snapshot.username) || arrival.snapshot.id === snapshot.id || arrival.snapshot.characterId === snapshot.characterId) return { ok: false, reason: "arriving" };
     }
     if (deps.ownerAt(snapshot.map, snapshot.x, snapshot.y) !== deps.self) return { ok: false, reason: "owner" };
     if (this.arrivals.size >= MAX_ARRIVALS) {
@@ -773,7 +774,7 @@ export class PlayerHandoff {
     arrival.committed = true;
     arrival.committedAt = deps.now();
     const snapshot = validSnapshot(body?.snapshot);
-    if (!snapshot || snapshot.id !== arrival.snapshot.id || snapshot.username !== arrival.snapshot.username
+    if (!snapshot || snapshot.id !== arrival.snapshot.id || !sameName(snapshot.username, arrival.snapshot.username)
       || snapshot.characterId !== arrival.snapshot.characterId || snapshot.accountId !== arrival.snapshot.accountId) return;
     if (deps.ownerAt(snapshot.map, snapshot.x, snapshot.y) === deps.self) {
       arrival.snapshot = snapshot;

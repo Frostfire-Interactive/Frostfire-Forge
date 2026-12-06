@@ -13,7 +13,7 @@ const { CreatureRegistry } = await import("../systems/creatures/registry");
 const { CreatureSpawner, computeMaxHealth, pickTemplateId, rollRespawnMs, withPoolCopies, spreadPoint, POOL_COPY_ID_BASE } = await import("../systems/creatures/spawner");
 const { normalizeSpawn, normalizeTemplate, normalizeSpawnPool, normalizePatrolPath } = await import("../systems/creatures/repository");
 const { default: log } = await import("../modules/logger");
-const { POOL_RETRY_MS } = await import("../systems/creatures/constants");
+const { POOL_RETRY_MS, yards } = await import("../systems/creatures/constants");
 const { AIState } = await import("../systems/creatures/types");
 const { createCombatState } = await import("../systems/creatures/threat");
 const { createAuras } = await import("../systems/creatures/auras");
@@ -267,6 +267,24 @@ describe("pool max alive", () => {
     expect(spreadPoint(home, 1, (to) => to.x < 0)).toEqual({ x: -24, y: 0 });
     expect(spreadPoint(home, 1, () => false)).toEqual(home);
     expect(spreadPoint(home, 1)).toEqual(home);
+    // a pool's own spacing
+    expect(spreadPoint(home, 1, () => true, 80)).toEqual({ x: 80, y: 0 });
+    expect(spreadPoint(home, 9, () => true, 80)).toEqual({ x: 160, y: 0 });
+    expect(spreadPoint(home, 1, () => true, 0)).toEqual(home);
+  });
+
+  test("a pool's spacing sets how far apart its extra creatures stand", () => {
+    const pool = normalizeSpawnPool({ id: 9, max_active: 3, spacing: 10 });
+    expect(pool.spacing).toBe(10);
+    expect(normalizeSpawnPool({ id: 9 }).spacing).toBe(3);
+    expect(normalizeSpawnPool({ id: 9, spacing: -4 }).spacing).toBe(0);
+    const { registry } = setup({
+      spawns: [spawn({ id: 1, pool_id: 9, x: 100, y: 200 })],
+      pools: [pool],
+      hooks: { canStand: () => true },
+    });
+    const xs = [...registry.all()].map((c) => Math.hypot(c.x - 100, c.y - 200)).sort((a, b) => a - b);
+    expect(xs).toEqual([0, yards(10), yards(10)]);
   });
 });
 

@@ -26,6 +26,7 @@ import { GATHER_CAST_MS, GatherService, REASONS, type GatherOutcome, type Gather
 import { GatherSpawner } from "./spawner";
 import { GatherSync, type GatherViewer } from "./sync";
 import type { GatherNode, GatherNodeSnapshot } from "./types";
+import { sameName } from "../../modules/names";
 
 /** Ticks (100 ms each) between refreshes of one player: every player is refreshed every 300 ms. */
 const SYNC_EVERY_TICKS = 3;
@@ -222,7 +223,7 @@ export async function finishGather(playerId: string, nodeId: number): Promise<Ga
   const received = await receiveGathered(sent.username, owner, nodeId, answer, {
     // What the node gives, from the mirror and this node's areas: the owner's answer is checked against it.
     expected: { item: node.item, maxQuantity: spawner.area(node.areaId)?.quantity_max ?? 1 },
-    stillHere: () => playerCache.get(playerId)?.username === sent.username,
+    stillHere: () => sameName(playerCache.get(playerId)?.username, sent.username),
     give: giveHanded,
   });
   return received.ok ? { ok: true, node: answer.node ?? node, item: received.item, quantity: received.quantity } : received;

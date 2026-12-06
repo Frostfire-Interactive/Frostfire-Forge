@@ -1,5 +1,7 @@
 // The summoning-stone session as pure transitions: no timers, no I/O, `now` is passed in.
 
+import { hasName, sameName } from "../modules/names";
+
 export const STONE_RANGE_PX = 150;
 export const WAIT_MS = 30_000;
 export const CAST_MS = 5_000;
@@ -56,9 +58,9 @@ export function touch(s: Session | null, who: Member, stone: Stone, now: number,
   if (!s) {
     if (!who.party || who.party.length === 0) return { session: null, say: said(who.username, NO_PARTY) };
     if (!target) return { session: null, say: said(who.username, NO_TARGET) };
-    if (target === who.username) return { session: null, say: said(who.username, SUMMON_SELF) };
-    if (!who.party.includes(target)) return { session: null, say: said(who.username, `${shown(target)} is not in your party.`) };
-    const there = mates?.find((m) => m.username === target);
+    if (sameName(target, who.username)) return { session: null, say: said(who.username, SUMMON_SELF) };
+    if (!hasName(who.party, target)) return { session: null, say: said(who.username, `${shown(target)} is not in your party.`) };
+    const there = mates?.find((m) => sameName(m.username, target));
     if (there && inRange(there, stone)) return { session: null, say: said(who.username, `${shown(target)} is already at the summoning stone.`) };
     return {
       session: { stone, phase: "waiting", summoner: who.username, target, helper: null, until: now + WAIT_MS, spots: { [who.username]: spotOf(who) } },
@@ -67,9 +69,9 @@ export function touch(s: Session | null, who: Member, stone: Stone, now: number,
     };
   }
   if (s.phase !== "waiting") return { session: s, say: said(who.username, BUSY) };
-  if (who.username === s.summoner) return { session: s, say: said(who.username, WAITING) };
-  if (who.username === s.target) return { session: s, say: said(who.username, SELF) };
-  if (!who.party || !who.party.includes(s.summoner)) return { session: s, say: said(who.username, NOT_PARTY) };
+  if (sameName(who.username, s.summoner)) return { session: s, say: said(who.username, WAITING) };
+  if (sameName(who.username, s.target)) return { session: s, say: said(who.username, SELF) };
+  if (!hasName(who.party, s.summoner)) return { session: s, say: said(who.username, NOT_PARTY) };
   return {
     session: { ...s, phase: "casting", helper: who.username, until: now + CAST_MS, spots: { ...s.spots, [who.username]: spotOf(who) } },
     say: [],
@@ -95,8 +97,8 @@ export function check(s: Session, members: Map<string, Member | undefined>, now:
     const helper = s.helper ? members.get(s.helper) : undefined;
     const together = present(summoner, s.stone) && present(helper, s.stone)
       && !!summoner.party && !!helper.party
-      && summoner.party.includes(helper.username) && helper.party.includes(summoner.username)
-      && (s.target === null || summoner.party.includes(s.target))
+      && hasName(summoner.party, helper.username) && hasName(helper.party, summoner.username)
+      && (s.target === null || hasName(summoner.party, s.target))
       && !moved(s, summoner) && !moved(s, helper);
     if (!together) {
       const say = [s.summoner, ...(s.helper ? [s.helper] : [])].map((to) => ({ to, text: CANCELLED }));

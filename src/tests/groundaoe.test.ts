@@ -361,3 +361,32 @@ test("a tick sends nothing for a mirror that is a ghost, dead, in stealth or a g
     mirrorPlayers.clear();
   }
 });
+
+test("a zone's barrier reaches the player's bars and their party frames, as a cast's does", async () => {
+  const caster = addPlayer("1", 1000, 1000);
+  const member = addPlayer("2", 1100, 1000);
+  caster.party = ["user2"];
+  member.party = ["user1"];
+  member.stats.absorbtion = 0;
+  playerCache.set("1", caster);
+  playerCache.set("2", member);
+  const toParty: Array<[string, number]> = [];
+  groundAoe.setPartyStatsSender((p) => toParty.push([p.id, p.stats.absorbtion ?? 0]));
+  try {
+    const spell: any = { name: "Ward", icon: "", effects: [{ type: "absorbtion", value: 30, duration: 0 }] };
+    const zone = groundAoe.spawnZone({
+      spellId: 1, spellName: "Ward", casterId: caster.id, casterUsername: caster.username,
+      mapName: `${map}.json`, position: { x: 1000, y: 1000 }, radius: 200, duration: 30, tickInterval: 1,
+      damagePerTick: 0, damageType: "heal", particles: null, effects: spell.effects, spell,
+    });
+    member.wt.datagrams.length = 0;
+    zone.nextTickAt = 0;
+    await groundAoe.processZoneTicks();
+
+    expect(member.stats.absorbtion).toBe(30);
+    expect(toParty).toContainEqual(["2", 30]);
+    expect(member.wt.datagrams.some((m: any) => m.type === "UPDATESTATS" && m.data?.target === "2" && m.data?.stats?.absorbtion === 30)).toBe(true);
+  } finally {
+    groundAoe.setPartyStatsSender(null);
+  }
+});

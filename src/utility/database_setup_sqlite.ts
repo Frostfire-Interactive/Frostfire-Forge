@@ -1211,7 +1211,8 @@ const createCreatureTables = async () => {
     id INTEGER PRIMARY KEY AUTOINCREMENT UNIQUE NOT NULL,
     max_active INTEGER NOT NULL DEFAULT 1,
     rare_chance_pct REAL NOT NULL DEFAULT 0,
-    rare_template_id INTEGER DEFAULT NULL
+    rare_template_id INTEGER DEFAULT NULL,
+    spacing REAL NOT NULL DEFAULT 3
   )`);
   await query(`CREATE TABLE IF NOT EXISTS achievements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1438,6 +1439,7 @@ const createDungeonTables = async () => {
   `);
   await addColumnIfMissing("dungeons", "portal_color", "TEXT DEFAULT NULL");
   await addColumnIfMissing("parties", "raid", "INTEGER NOT NULL DEFAULT 0");
+  await addColumnIfMissing("creature_spawn_pools", "spacing", "REAL NOT NULL DEFAULT 3");
 };
 
 const addCharacterKeys = async () => {

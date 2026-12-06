@@ -16,6 +16,7 @@ import { ghosts } from "../cluster/ghosts";
 import { entityById, playerLayer } from "../cluster/mirrors";
 import { isRecentAttacker } from "../cluster/attackers";
 import { forgetLook, holdsLook, noteLook } from "./looks";
+import { inParty } from "./partystate.ts";
 
 const AOI_EXIT_HYSTERESIS = (AOI_CONFIG as any).EXIT_HYSTERESIS ?? 1.25;
 
@@ -190,14 +191,14 @@ function filterPlayersByDistance(
 }
 
 function isPriorityFor(viewer: any, other: any): boolean {
-  if (viewer.party?.includes(other.username)) return true;
+  if (inParty(viewer, other.username)) return true;
   if (viewer.selectedPlayerId != null && String(viewer.selectedPlayerId) === String(other.id)) return true;
   return isRecentAttacker(String(viewer.id), String(other.id));
 }
 
 export function canSee(viewer: any, other: any): boolean {
   return !other.isStealth && !other.isVanished || !!viewer.isAdmin ||
-    !!viewer.forceVisibleTo?.has(other.id) || !!viewer.party?.includes(other.username);
+    !!viewer.forceVisibleTo?.has(other.id) || inParty(viewer, other.username);
 }
 
 function distSq(a: any, b: any): number {
@@ -690,7 +691,7 @@ export function broadcastToAOI(
 
     if (sourcePlayer.isStealth || sourcePlayer.isVanished) {
 
-      const visibleTo = playersInAOI.filter((p) => p.isAdmin || p.party?.includes(sourcePlayer.username));
+      const visibleTo = playersInAOI.filter((p) => p.isAdmin || inParty(p, sourcePlayer.username));
       visibleTo.forEach((player) => {
         sendPacketShared(player.wt, packetData, sharedFor());
       });
@@ -733,7 +734,7 @@ export function broadcastPoseToAOI(sourcePlayer: any, look: PoseBroadcast): void
     const playersInAOI = findPlayersWithTargetInAOI(sourcePlayer.id)
       .filter((p) => p.wt && p.id !== sourcePlayer.id);
     const viewers = sourcePlayer.isStealth || sourcePlayer.isVanished
-      ? playersInAOI.filter((p) => p.isAdmin || p.party?.includes(sourcePlayer.username))
+      ? playersInAOI.filter((p) => p.isAdmin || inParty(p, sourcePlayer.username))
       : playersInAOI;
 
     // A mirror is read-only: its poses are the owner's, relayed, and carry no revision of this node.
@@ -819,7 +820,7 @@ export function broadcastToAOIBestEffort(
       .filter((p) => p.wt && p.id !== sourcePlayer.id);
 
     const visibleTo = sourcePlayer.isStealth || sourcePlayer.isVanished
-      ? playersInAOI.filter((p) => p.isAdmin || p.party?.includes(sourcePlayer.username))
+      ? playersInAOI.filter((p) => p.isAdmin || inParty(p, sourcePlayer.username))
       : playersInAOI;
 
     for (const player of visibleTo) {

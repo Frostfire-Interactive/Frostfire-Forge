@@ -1,5 +1,6 @@
 import log from "../../modules/logger";
 import type { Rng } from "./types";
+import { sameName } from "../../modules/names";
 
 export const CLAIM_WINDOW_MS = 50;
 
@@ -29,7 +30,7 @@ export class ClaimWindow {
     return new Promise<boolean>((answer) => {
       const claims = this.open.get(nodeId);
       if (claims) {
-        if (claims.some((c) => c.who === who)) answer(false);
+        if (claims.some((c) => sameName(c.who, who))) answer(false);
         else claims.push({ who, answer });
         return;
       }

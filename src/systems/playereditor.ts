@@ -27,6 +27,7 @@ import { heldNote, isHeld } from "./cutsceneheld";
 import { greetFrom, sendFriends } from "../socket/contacts";
 import { peerRoster } from "../cluster/index";
 import { askPlayer, deliverToPlayer, isOnline, runOnPlayer, type PlayerAnswer } from "../cluster/deliver";
+import { hasName, sameName } from "../modules/names";
 
 /** Admins of the server itself: the rule the particle editor's packets use. */
 export const EDITOR_PERMISSIONS = ["server.admin", "server.*"];
@@ -765,8 +766,8 @@ async function unlearnSpell({ username, data }: ActionContext): Promise<string[]
 async function addFriend({ username, data }: ActionContext): Promise<string[]> {
   const other = await resolveTarget(data?.username);
   if (!other) return ["That player does not exist."];
-  if (other.username === username) return ["A player cannot be their own friend."];
-  if ((await friends.list(username)).includes(other.username)) return [`${other.username} is already their friend.`];
+  if (sameName(other.username, username)) return ["A player cannot be their own friend."];
+  if (hasName(await friends.list(username), other.username)) return [`${other.username} is already their friend.`];
 
   // Friendship is mutual everywhere else: each list gets the other name.
   await sendFriends(username, await friends.add(username, other.username));
@@ -918,7 +919,7 @@ async function partyView(partyId: number | null): Promise<{ leader: string | nul
 async function joinParty({ username, data }: ActionContext): Promise<string[]> {
   const other = await resolveTarget(data?.username);
   if (!other) return ["That player does not exist."];
-  if (other.username === username) return ["Pick another player: a party needs two."];
+  if (sameName(other.username, username)) return ["Pick another player: a party needs two."];
   if (await parties.isInParty(username)) return ["The player is already in a party: remove them from it first."];
 
   // The other player's party when they have one; otherwise a new one that they lead.

@@ -1,7 +1,7 @@
 import { logNoIds, nextEntityId } from "../../cluster/entityids";
 import { isBaseLayer } from "../../services/layermanager";
 import log from "../../modules/logger";
-import { POOL_RETRY_MS, respawnMultiplier, randInt, rng, type Rng } from "./constants";
+import { DEFAULT_POOL_SPACING_YD, POOL_RETRY_MS, respawnMultiplier, randInt, rng, yards, type Rng } from "./constants";
 import { CreatureRegistry } from "./registry";
 import { createAuras } from "./auras";
 import { createCombatState } from "./threat";
@@ -122,8 +122,8 @@ export function withPoolCopies(data: SpawnerData): SpawnerData {
   return spawns ? { ...data, spawns } : data;
 }
 
-/** How far apart the creatures of one spawn point's extra slots stand. */
-const SPREAD_STEP = 24;
+/** How far apart (px) the creatures of one spawn point's extra slots stand when the pool names no spacing. */
+const SPREAD_STEP = yards(DEFAULT_POOL_SPACING_YD);
 const SPREAD_DIRS: ReadonlyArray<readonly [number, number]> = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]];
 
 /**
@@ -133,15 +133,16 @@ const SPREAD_DIRS: ReadonlyArray<readonly [number, number]> = [[1, 0], [0, 1], [
 export function spreadPoint(
   home: { x: number; y: number },
   index: number,
-  canStand?: (to: { x: number; y: number }) => boolean
+  canStand?: (to: { x: number; y: number }) => boolean,
+  step: number = SPREAD_STEP
 ): { x: number; y: number } {
-  if (index <= 0 || !canStand) return home;
+  if (index <= 0 || !canStand || !(step > 0)) return home;
   const start = (index - 1) % SPREAD_DIRS.length;
   const firstRing = 1 + Math.floor((index - 1) / SPREAD_DIRS.length);
   for (let ring = firstRing; ring < firstRing + 3; ring++) {
     for (let d = 0; d < SPREAD_DIRS.length; d++) {
       const [dx, dy] = SPREAD_DIRS[(start + d) % SPREAD_DIRS.length];
-      const to = { x: home.x + dx * ring * SPREAD_STEP, y: home.y + dy * ring * SPREAD_STEP };
+      const to = { x: home.x + dx * ring * step, y: home.y + dy * ring * step };
       if (canStand(to)) return to;
     }
   }
@@ -416,7 +417,9 @@ export class CreatureSpawner {
     const home = this.homeOf(spawn);
     const canStand = this.hooks.canStand;
     if (!spawn.pool_copy_index || !canStand) return home;
-    return spreadPoint(home, spawn.pool_copy_index, (to) => canStand(spawn.map, home, to));
+    const pool = spawn.pool_id != null ? this.data.pools.get(spawn.pool_id) : undefined;
+    const step = yards(pool?.spacing ?? DEFAULT_POOL_SPACING_YD);
+    return spreadPoint(home, spawn.pool_copy_index, (to) => canStand(spawn.map, home, to), step);
   }
 
   getLiveInstanceId(spawnId: number, layerId: string | null = null): number | undefined {

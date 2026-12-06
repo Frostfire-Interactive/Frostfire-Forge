@@ -20,6 +20,8 @@ import { forgetLook } from "../looks";
 import { updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastCastToAOI, broadcastGroundPreviewToAOI, clearGroundPreviewForAOI, findPlayersWithTargetInAOI, relayToMirrorViewers } from "../aoi";
 import { bumpStateRevision, castSpellOnCreature, despawnBatchQueue, directionToward, faceToward, filterPlayersByMap, handlePlayerDeath, hitRemotePlayer, playersAndMirrorsNear, remoteHit, resolveSpellParticles, resumeWalkingFacing, routeSplashToMirror, sendPacket, sendPositionAnimation, sendStatsToPartyMembers, spawnBatchQueue, splashCreatures, stateRevision, subscriptionLocked, withMirrors } from "../receiver";
 import type { PacketContext } from "./context";
+import { inParty as inPartyList } from "../partystate.ts";
+import { sameName } from "../../modules/names";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
@@ -168,7 +170,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
 
         // These are re-evaluated later if the target changes (auto-self-cast)
-        let isSelf = (target.id === currentPlayer.id) || (currentPlayer.username === target.username);
+        let isSelf = (target.id === currentPlayer.id) || sameName(currentPlayer.username, target.username);
 
         const freshPlayerForCooldown = playerCache.get(currentPlayer.id);
         if (!freshPlayerForCooldown) return;
@@ -333,7 +335,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             // Ghosts cannot be damaged or healed.
             if (p.isGhost) continue;
             if (p.isStealth) continue;
-            const inParty = currentPlayer?.party?.includes(p?.username) || false;
+            const inParty = inPartyList(currentPlayer, p?.username);
             if (aoeIsHeal) {
               // Healing AoE: only hit self and party members
               if (p.id !== currentPlayer.id && !inParty) continue;
@@ -628,7 +630,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
               if (p.isGuest) continue;
               // An admin in stealth is out of the game for everyone else: no spell touches them.
               if (p.isStealth) continue;
-              const inParty = currentPlayer?.party?.includes(p.username) || false;
+              const inParty = inPartyList(currentPlayer, p.username);
               if (isHeal) {
                 if (p.id !== currentPlayer.id && !inParty) continue;
               } else {
@@ -744,7 +746,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           break;
         }
 
-        const isInParty = currentPlayer?.party?.includes(target?.username) || null;
+        const isInParty = inPartyList(currentPlayer, target?.username);
 
         if (isInParty && (spell_damage > 0 || spellIsHostileEffect)) {
           if (isSelf) return;
@@ -792,7 +794,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           Math.pow(currentPlayer.location.position.y - targetY, 2)
         );
 
-        isSelf = (target.id === currentPlayer.id) || (currentPlayer.username === target.username);
+        isSelf = (target.id === currentPlayer.id) || sameName(currentPlayer.username, target.username);
         
         // Prevent self-targeting for damaging/hostile spells, but allow self-targeting for healing/buff spells and AoE
         if (isSelf && (spell_damage > 0 || spellIsHostileEffect) && !isAoeSpell) return;
@@ -1281,7 +1283,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const broadcastStats = (p: any) => {
             const pls = filterPlayersByMap(p.location.map).filter((pl: any) => {
               if (pl.id === p.id) return true;
-              if (p.isVanished && !pl.isAdmin && !pl.party?.includes(p.username)) return false;
+              if (p.isVanished && !pl.isAdmin && !inPartyList(pl, p.username)) return false;
               return true;
             });
             const statsPacket = packetManager.updateStats({ id: p.id, target: p.id, stats: p.stats });
@@ -1303,7 +1305,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             findPlayersWithTargetInAOI(target.id).forEach((player) => {
               if (player.id === target.id) return;
               if (player.isAdmin) return;
-              if (player.party?.includes(target.username)) return;
+              if (inPartyList(player, target.username)) return;
               forgetLook(player.wt, String(target.id));
               sendPacket(player.wt, packetManager.despawnPlayer(target.id));
             });
@@ -1378,7 +1380,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             if (p.isGhost) continue;
             // An admin in stealth is out of the game for everyone else: no spell touches them.
             if (p.isStealth) continue;
-            if (isInParty && currentPlayer?.party?.includes(p?.username)) continue;
+            if (isInParty && inPartyList(currentPlayer, p?.username)) continue;
             const pPos = p.location?.position;
             if (!pPos) continue;
             const dist = Math.sqrt((pPos.x - targetX) ** 2 + (pPos.y - targetY) ** 2);
@@ -1525,6 +1527,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             currentPlayer,
             packetManager.updateStats({ id: currentPlayer.id, target: currentPlayer.id, stats: currentPlayer.stats })
           );
+          // A barrier taken off changes the party frame's shield too, for members out of view as well.
+          sendStatsToPartyMembers(currentPlayer.username, currentPlayer.id, currentPlayer.stats);
         }
         break;
       }

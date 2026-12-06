@@ -1,4 +1,5 @@
 import log from "../modules/logger";
+import { hasName } from "../modules/names";
 
 /** Sets the player's party list and party id together. No members: no party, so party_id is null. */
 export async function applyPartyMembers(p: any, members: string[], partyIdOf: (username: string) => Promise<number | null>): Promise<void> {
@@ -16,6 +17,14 @@ export async function applyPartyMembers(p: any, members: string[], partyIdOf: (u
   // A newer update or a clear replaced the party while the look-up ran: the id of this one is not written.
   if (p.party !== members) return;
   p.party_id = partyId;
+}
+
+/**
+ * Whether `username` is on the player's party list, in any case: the list holds names lowercased (parties.add/create),
+ * a player's username keeps its own case.
+ */
+export function inParty(p: { party?: unknown } | null | undefined, username: unknown): boolean {
+  return hasName(p?.party, username);
 }
 
 /** The player's party members (not the player) that none of `viewers` is: they hear of the player's stats only by name. */

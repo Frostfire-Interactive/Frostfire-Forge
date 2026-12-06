@@ -512,6 +512,13 @@ export class CreatureCombatSystem {
     return { x: creature.homeX, y: creature.homeY };
   }
 
+  /** Which way a creature faces once reset: a patrol where it was pulled, everyone else as its spawn point is placed. */
+  private resetDirection(creature: CreatureInstance): string {
+    const spawn = this.world.spawn(creature.spawnId || creature.copySpawnId || 0);
+    if (spawn?.movement_type === "patrol" && creature.combat.startedAt > 0) return creature.combat.startDir || creature.dir;
+    return spawn?.direction || creature.combat.startDir || creature.dir;
+  }
+
   private tickEvade(creature: CreatureInstance, _template: CreatureTemplate, now: number, dtMs: number): void {
     const grid = this.world.grid(creature.map);
     if (!grid || now - creature.combat.evadeStartedAt >= EVADE_TIMEOUT_MS) {
@@ -529,6 +536,8 @@ export class CreatureCombatSystem {
       stop(creature);
       this.registry.move(creature, home.x, home.y);
     }
+    // Faces the way it did before it was pulled: walking home left it facing the way it walked.
+    creature.dir = this.resetDirection(creature);
     creature.health = creature.maxHealth;
     creature.state = AIState.IDLE;
     creature.waitUntil = now + 1000;
@@ -550,6 +559,7 @@ export class CreatureCombatSystem {
     if (fresh) {
       combat.startX = creature.x;
       combat.startY = creature.y;
+      combat.startDir = creature.dir;
       combat.startedAt = now;
       combat.fledThisCombat = false;
       resetAbilityStates(creature.abilityStates, this.world.abilities(creature.templateId), now, this.world.rng);

@@ -1,6 +1,7 @@
 import query from "../../controllers/sqldatabase";
 import log from "../../modules/logger";
 import assetCache from "../../services/assetCache";
+import { DEFAULT_POOL_SPACING_YD, MAX_POOL_SPACING_YD } from "./constants";
 import type {
   CreatureAbility,
   CreatureLinkGroup,
@@ -165,6 +166,7 @@ export function normalizeSpawnPool(row: any): CreatureSpawnPool {
     max_active: Math.max(1, num(row.max_active, 1)),
     rare_chance_pct: Math.min(100, Math.max(0, num(row.rare_chance_pct, 0))),
     rare_template_id: nullableNum(row.rare_template_id),
+    spacing: Math.min(MAX_POOL_SPACING_YD, Math.max(0, num(row.spacing, DEFAULT_POOL_SPACING_YD))),
   };
 }
 
@@ -194,7 +196,7 @@ const SPAWN_COLUMNS = [
 ] as const;
 
 const PATH_COLUMNS = ["map", "loop", "pause_mode", "pause_ms", "end_pause_ms", "points_json"] as const;
-const POOL_COLUMNS = ["max_active", "rare_chance_pct", "rare_template_id"] as const;
+const POOL_COLUMNS = ["max_active", "rare_chance_pct", "rare_template_id", "spacing"] as const;
 
 /** Reserved words differ per engine; quote every column the same way. */
 const quote = (column: string) => (process.env.DATABASE_ENGINE === "sqlite" ? `"${column}"` : `\`${column}\``);
@@ -353,7 +355,7 @@ const repository = {
 
   async saveSpawnPool(input: any): Promise<number> {
     const pool = normalizeSpawnPool(input);
-    return upsert("creature_spawn_pools", POOL_COLUMNS, [pool.max_active, pool.rare_chance_pct, pool.rare_template_id], pool.id || null);
+    return upsert("creature_spawn_pools", POOL_COLUMNS, [pool.max_active, pool.rare_chance_pct, pool.rare_template_id, pool.spacing], pool.id || null);
   },
   async deleteSpawnPool(id: number): Promise<void> {
     await write("UPDATE creature_spawns SET pool_id = NULL WHERE pool_id = ?", [id]);

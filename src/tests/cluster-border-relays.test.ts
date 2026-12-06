@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { receiverSource } from "./receiver-source";
+import { hasName } from "../modules/names";
 
 const receiver = receiverSource();
 const server = readFileSync(join(import.meta.dir, "..", "socket", "server.ts"), "utf8");
@@ -35,7 +36,7 @@ describe("a death", () => {
 
   // The owner's death flow now relays the number, so the caster's node sends it only to who that relay missed.
   const hitRemotePlayer = withNames(
-    ["sendPlayerHit", "setPlayerCombat", "packetManager", "broadcastStatsUpdateToAOI", "findPlayersWithTargetInAOI", "sendPacketBestEffort", "listener", "Events"],
+    ["sendPlayerHit", "setPlayerCombat", "packetManager", "broadcastStatsUpdateToAOI", "findPlayersWithTargetInAOI", "sendPacketBestEffort", "listener", "Events", "hasName"],
     fn("export async function hitRemotePlayer(").replace("export ", "") + "\nreturn hitRemotePlayer;",
   );
   const run = async (outcome: string) => {
@@ -57,6 +58,7 @@ describe("a death", () => {
       sendPacketBestEffort: (wt: string) => sent.push(wt),
       listener: { emit: (...args: any[]) => emitted.push(args) },
       Events: { PLAYER_DEATH: "death" },
+      hasName,
     })(caster, target, { harmful: true, casterParty: [], showsDamage: true, isCrit: false, damage: 9 });
     return { ok, sent, broadcasts, emitted };
   };

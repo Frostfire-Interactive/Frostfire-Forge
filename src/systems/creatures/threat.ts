@@ -197,6 +197,7 @@ export function createCombatState(): CreatureCombatState {
     threat: new ThreatTable(),
     startX: 0,
     startY: 0,
+    startDir: "down",
     startedAt: 0,
     fleeUntil: 0,
     fleeFromId: null,

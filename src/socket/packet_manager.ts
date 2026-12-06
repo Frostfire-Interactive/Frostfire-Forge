@@ -8,6 +8,7 @@ import { clientSettings } from "../systems/gamesettings/store";
 import { shownStats, withShownStats } from "../systems/xpshown";
 import { joinCreatureMoves } from "./creature_move_codec";
 import { clientMapName } from "../systems/dungeons/copykey";
+import { inParty } from "./partystate.ts";
 
 // A copy's players, chests and ghosts are on the template map as the client knows it.
 const forClient = <T>(map: T): T => (typeof map === "string" ? clientMapName(map) as T : map);
@@ -1718,7 +1719,7 @@ export function regenStatsFrames(player: { id: string; username?: string }, stat
     // A party member out of view has no player to match the target with: the party frame finds the member by name.
     forParty: () => (party ??= packetManager.updateStats({ target: player.id, username: player.username, stats })[0]),
     frameFor: (viewer) =>
-      viewer.party?.includes(player.username as string)
+      inParty(viewer, player.username)
         ? full
         : (trimmed ??= packetManager.updateStats({ target: player.id, stats: observerStats(stats) })[0]),
   };

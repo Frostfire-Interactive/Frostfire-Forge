@@ -3,6 +3,7 @@ import log from "../modules/logger";
 import { tableCache, dropRows } from "../services/datacache";
 import { characterIdOf, needCharacterId } from "./characterids";
 import { afterLeaving, joinOutcome } from "./partyrules";
+import { hasName } from "../modules/names";
 
 /** A party as the table has it: `members` is the comma-separated list, the leader first. */
 type PartyRow = { id: number; leader: string; members: string | null; raid: boolean };
@@ -147,7 +148,7 @@ const parties = {
 
                 if (joinOutcome(members.length, !!party.raid) !== "join") return [];
 
-                if (members.includes(username)) return [];
+                if (hasName(members, username)) return [];
 
                 const updatedMembers = [...members, username].join(", ");
                 const written = await writing([], () => query("UPDATE parties SET members = ? WHERE id = ? AND members = ?", [updatedMembers, partyId, party.members]));

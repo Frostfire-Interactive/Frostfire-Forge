@@ -2,6 +2,7 @@ import query, { transaction } from "../controllers/sqldatabase";
 import log from "../modules/logger";
 import { tableCache } from "../services/datacache";
 import { NoSuchCharacter, accountNameOf } from "./characterids";
+import { sameName } from "../modules/names";
 
 /** A row of the mutes table. Times are milliseconds since the epoch; no `expires_at` is a mute until it is lifted. */
 export interface Mute {
@@ -24,7 +25,7 @@ const rows = tableCache<Mute>("mutes", async () => {
 });
 
 const lower = (username: string) => String(username ?? "").toLowerCase();
-const of = (name: string) => (row: Mute) => row.username === name;
+const of = (name: string) => (row: Mute) => sameName(row.username, name);
 const over = (mute: Mute, now: number) => mute.expires_at !== null && mute.expires_at <= now;
 
 const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 };

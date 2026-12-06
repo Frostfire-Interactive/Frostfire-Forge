@@ -349,6 +349,24 @@ describe("creature combat engine", () => {
     expect(system.isInCombatWith("p")).toBe(false);
   });
 
+  test("once home from evading it faces the way its spawn point is placed, not the way it walked back", () => {
+    const { registry, system, addPlayer } = setup({ leash_override: 10 });
+    const home = tile(10, 10);
+    const c = makeCreature(1, home.x, home.y);
+    registry.add(c);
+    expect(c.dir).toBe("down");
+    const p = addPlayer("p", { x: home.x + 30, y: home.y });
+    system.damageCreature(c, "p", 1, 0);
+    p.x = home.x + yards(40);
+    run(system, c, 100, 3000);
+    // (walking back west toward home)
+    if (c.state === "evading") expect(c.dir).not.toBe("down");
+    run(system, c, 3200, 9000);
+    expect(c.state).toBe("idle");
+    expect(Math.hypot(c.x - home.x, c.y - home.y)).toBeLessThan(1);
+    expect(c.dir).toBe("down");
+  });
+
   test("unreachable targets are dropped after 5 seconds, then the creature evades", () => {
     const walls = new Uint8Array(60 * 30);
     for (let y = 0; y < 30; y++) walls[y * 60 + 20] = 1;

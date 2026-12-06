@@ -7,6 +7,7 @@ import log from "../modules/logger";
 import { listener } from "../modules/event_bus";
 import { Events, PlayerEffectRemovedEvent, PlayerVanishEvent, PlayerAbsorbtionEvent, PlayerEffectEvent } from "./events";
 import { ghosts } from "../cluster/ghosts";
+import { inParty as inPartyList } from "../socket/partystate.ts";
 
 type BroadcastStatsFn = (player: any) => void;
 type BroadcastEffectsFn = (player: any) => void;
@@ -164,7 +165,7 @@ export function broadcastEffectsUpdate(player: any) {
     const p = playerCache.get(playerId);
     if (!p || p.id === player.id) continue;
     // Vanished players' effects are only visible to admins and party
-    if (player.isVanished && !p.isAdmin && !p.party?.includes(player.username)) continue;
+    if (player.isVanished && !p.isAdmin && !inPartyList(p, player.username)) continue;
     if (p?.wt?.readyState === 1) {
       try {
         packets.forEach((pk: any) => p.wt.send(pk));
@@ -680,6 +681,8 @@ async function applyBarrier(
 
   recomputeAbsorbtion(player);
   broadcastEffects(player);
+  // The new total in the stats too: party frames and other players' bars read it from there, not from the effects.
+  broadcastStats(player);
 
   listener.emit(Events.PLAYER_ABSORBTION, { caster: caster || player, target: player, spellName, amount: cappedAmount, duration: durationSec } as PlayerAbsorbtionEvent);
 

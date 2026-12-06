@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { databaseModule } from "./setup";
 import { receiverSource } from "./receiver-source";
+import { hasName } from "../modules/names";
 
 mock.module("../controllers/sqldatabase", () => databaseModule({
   default: async (_sql: string, _params?: any[]) => [],
@@ -41,7 +42,7 @@ const NAMES = [
   "filterPlayersByDistance", "playerCache", "layerManager", "mirrorPlayers", "mirrorsNearPoint", "playerLayer", "parsePos",
   "sendPlayerHit", "setPlayerCombat", "broadcastStatsUpdateToAOI", "findPlayersWithTargetInAOI", "sendPacketBestEffort",
   "packetManager", "listener", "Events", "player", "PVP_BODY", "areaSpellHarms", "refusalOf", "spellEffects",
-  "handlePlayerDeath", "recordAttack", "sendStatsToPartyMembers", "cancelEffect",
+  "handlePlayerDeath", "recordAttack", "sendStatsToPartyMembers", "cancelEffect", "hasName",
 ];
 const compiled: (given: Row) => any = new Function(`"use strict";\n${transpiler.transformSync(
   `function make({ ${NAMES.join(", ")} }: any) { ${helperCode()}\nreturn { withMirrors, remoteHit, hitRemotePlayer, applyRemotePlayerHit }; }`,
@@ -122,6 +123,7 @@ const helpers = () => compiled({
   recordAttack,
   sendStatsToPartyMembers: () => {},
   cancelEffect: () => {},
+  hasName,
 });
 
 beforeEach(() => {

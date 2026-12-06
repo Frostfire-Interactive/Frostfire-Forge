@@ -4,6 +4,7 @@ import { Events } from "./events";
 import { nextEntityId } from "../cluster/entityids";
 import { bareMap, RemoteObjects } from "../cluster/mirrors";
 import { setting } from "./gamesettings/store";
+import { sameName } from "../modules/names";
 
 const pickupRadius = (): number => setting("lootPickupRadius");
 const despawnMs = (): number => setting("groundLootDespawnMinutes") * 60 * 1000;
@@ -24,7 +25,7 @@ export interface LootItem {
 }
 
 function mayTake(lootItem: LootItem, player: any): boolean {
-  return !lootItem.ownerId || String(lootItem.ownerId) === String(player.username);
+  return !lootItem.ownerId || sameName(lootItem.ownerId, player.username);
 }
 
 const lootItems = new Map<string, LootItem>();

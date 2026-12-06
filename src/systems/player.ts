@@ -19,6 +19,7 @@ import { formula } from "./gamesettings/store";
 import { levelLimit as xpLevelLimit } from "./xpshown";
 import permissions from "./permissions";
 import { characterIdOf, needCharacterId, siblingNamesOf } from "./characterids";
+import { hasName, sameName } from "../modules/names";
 const defaultMap = settings.default_map?.replace(".json", "") || "main";
 
 interface AccountRow {
@@ -230,7 +231,7 @@ async function firstCharacterOf(accountId: number): Promise<string | null> {
 async function siblingsOf(username: string): Promise<string[]> {
   try {
     const names = (await siblingNamesOf(username)).map((name) => name.toLowerCase());
-    return names.includes(username) ? names : [username, ...names];
+    return hasName(names, username) ? names : [username, ...names];
   } catch {
     return [username];
   }
@@ -242,7 +243,7 @@ async function setBanned(username: string, banned: 0 | 1): Promise<any> {
   const response = await writing(accountRows, username, () => query("UPDATE accounts SET banned = ? WHERE id = ?", [banned, Number(account.id)]));
   await accountRows.patch(username, { banned });
   for (const name of await siblingsOf(username)) {
-    if (name !== username) await accountRows.drop(name);
+    if (!sameName(name, username)) await accountRows.drop(name);
   }
   return response;
 }
@@ -1177,7 +1178,7 @@ const player = {
       await permissions.clear(username);
     }
     for (const name of await siblingsOf(username)) {
-      if (name !== username) await accountRows.drop(name);
+      if (!sameName(name, username)) await accountRows.drop(name);
     }
     log.debug(`${username} admin status has been updated to ${admin}`);
     return admin;
@@ -1710,7 +1711,7 @@ const player = {
     harmful: boolean = true
   ): Promise<{ value: boolean; reason?: string }> => {
 
-    const isSelf = self.id === target.id || self.username === target.username;
+    const isSelf = self.id === target.id || sameName(self.username, target.username);
 
     if (!self || !target) return { value: false, reason: "invalid" };
 

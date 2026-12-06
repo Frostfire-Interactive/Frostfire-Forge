@@ -2,7 +2,7 @@ import assetCache from "../../services/assetCache";
 import log from "../../modules/logger";
 import { serverFetch } from "../../modules/https_servers.ts";
 import lootTable from "../lootTable";
-import { yards } from "./constants";
+import { MAX_POOL_SPACING_YD, yards } from "./constants";
 import type { NavGridCache } from "./navgrid";
 import repository, { PATROL_PAUSE_MODES } from "./repository";
 import type { CreatureAbility, CreaturePatrolPath, CreatureSpawn, CreatureSpawnPool, CreatureTemplate } from "./types";
@@ -328,6 +328,10 @@ export function validatePool(input: any, ctx: ValidationContext): string[] {
   const errors: string[] = [];
   if (num(input?.max_active) < 1) errors.push("Max active must be at least 1.");
   if (num(input?.rare_chance_pct) < 0 || num(input?.rare_chance_pct) > 100) errors.push("Rare chance must be between 0 and 100.");
+  const spacing = input?.spacing;
+  if (spacing !== undefined && spacing !== null && spacing !== "" && (!Number.isFinite(Number(spacing)) || Number(spacing) < 0 || Number(spacing) > MAX_POOL_SPACING_YD)) {
+    errors.push(`Spacing must be between 0 and ${MAX_POOL_SPACING_YD} yards.`);
+  }
   const rare = input?.rare_template_id;
   if (rare !== null && rare !== undefined && rare !== "" && !ctx.templateIds.has(num(rare))) errors.push("Rare template does not exist.");
   return errors;

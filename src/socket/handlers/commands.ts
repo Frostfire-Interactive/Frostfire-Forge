@@ -67,6 +67,7 @@ import { followServerOrder, restartState, shutdownEverywhere, toggleRestart, typ
 import { heldNote, isHeld } from "../../systems/cutsceneheld";
 import { settleForAdmin, settleStoreAttached, settlingNotice } from "../../cluster/tradesettle";
 import type { PacketContext } from "./context";
+import { sameName } from "../../modules/names";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
@@ -824,7 +825,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
             // As before: this looks among the invitations the target sent, which never match.
             const existingInvite = targetPlayer?.invitations?.find(
-              (invite: any) => invite?.type === "party" && invite?.from === currentPlayer.username
+              (invite: any) => invite?.type === "party" && sameName(invite?.from, currentPlayer.username)
             );
 
             if (existingInvite) {

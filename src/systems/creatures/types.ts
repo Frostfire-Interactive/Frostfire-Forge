@@ -135,6 +135,8 @@ export interface CreatureSpawnPool {
   max_active: number;
   rare_chance_pct: number;
   rare_template_id: number | null;
+  /** How far apart (yards) the pool's extra creatures stand around its spawn points. */
+  spacing: number;
 }
 
 /** Live, server-owned creature. Clients only ever see CreatureSnapshot. */
@@ -202,6 +204,8 @@ export interface CreatureCombatState {
   /** Where combat started; leash distance is measured from here. */
   startX: number;
   startY: number;
+  /** Which way it faced when combat started: a patrolling creature faces that way again once it has reset. */
+  startDir: string;
   startedAt: number;
   fleeUntil: number;
   fleeFromId: string | null;

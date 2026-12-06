@@ -2,6 +2,7 @@ import type { CopyBook } from "./copybook";
 import type { dungeonCharacters } from "./characterstate";
 import { decideEntry, refusalMessage } from "./rules";
 import type { CopyRecord, DungeonDef, DungeonSize, RefusalReason } from "./types";
+import { hasName } from "../../modules/names";
 
 export interface EntryDeps {
     book: CopyBook;
@@ -30,7 +31,7 @@ async function run(deps: EntryDeps, req: EntryRequest): Promise<EntryResult> {
 
     if (!def) {
         const mine = copies
-            .filter((c) => c.entered.includes(username))
+            .filter((c) => hasName(c.entered, username))
             .sort((a, b) => b.openedAt - a.openedAt)[0];
         return mine ? { kind: "enter", copy: mine, paid: false } : refuse("disabled");
     }
@@ -47,7 +48,7 @@ async function run(deps: EntryDeps, req: EntryRequest): Promise<EntryResult> {
             if (!spent.ok) return refuse("no_entries", spent.waitMs);
             try {
                 const copy = decision.kind === "join" ? decision.copy : await deps.openCopy(def, decision.size);
-                if (!copy.entered.includes(username)) copy.entered = [...copy.entered, username];
+                if (!hasName(copy.entered, username)) copy.entered = [...copy.entered, username];
                 await deps.book.put(copy);
                 return { kind: "enter", copy, paid: true };
             } catch (error) {

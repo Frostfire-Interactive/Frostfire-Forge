@@ -1,5 +1,6 @@
 import AOI_CONFIG from "../config/aoi.json";
 import { BASE_TICK_MS, BASE_TICK_RATE, TICK_MS } from "../services/tickrate";
+import { hasName } from "../modules/names";
 
 export const BATCH_HEADER = 0x01;
 export const MAX_DATAGRAM_SIZE = 1200;
@@ -127,10 +128,10 @@ export function collectReceiverEntries(
     if (!set.has(mover.id)) continue;
     if (mover.id === receiver.selfId) continue;
     if (mover.stealth && !receiver.isAdmin) continue;
-    if (mover.vanished && !receiver.isAdmin && !(mover.party || []).includes(receiver.username)) continue;
+    if (mover.vanished && !receiver.isAdmin && !hasName(mover.party, receiver.username)) continue;
 
     let farTier = false;
-    if (tierDistance > 0 && (farEvery > 1 || tally) && !mover.final && mover.id !== receiver.targetId && !(mover.party || []).includes(receiver.username)) {
+    if (tierDistance > 0 && (farEvery > 1 || tally) && !mover.final && mover.id !== receiver.targetId && !hasName(mover.party, receiver.username)) {
       const dx = mover.x - receiver.x;
       const dy = mover.y - receiver.y;
       farTier = dx * dx + dy * dy > tierDistance * tierDistance;

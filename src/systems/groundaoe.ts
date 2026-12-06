@@ -11,6 +11,7 @@ import { areaSpellHarms, PVP_BODY } from "./pvpzone";
 import { isHeld } from "./cutsceneheld";
 import { nextEntityId } from "../cluster/entityids";
 import { mirrorsOnLayerNear } from "../cluster/mirrors";
+import { inParty as inPartyList } from "../socket/partystate.ts";
 
 export interface GroundAoeZone {
   id: string;
@@ -57,6 +58,19 @@ export function setCreatureZoneHandler(handler: CreatureZoneHandler) {
 
 export function setPlayerDeathHandler(handler: typeof playerDeathHandler) {
   playerDeathHandler = handler;
+}
+
+/** Sends a player's stats to their party members by name, wherever they are; registered by the receiver. */
+let partyStatsSender: ((player: any) => void) | null = null;
+
+export function setPartyStatsSender(handler: typeof partyStatsSender) {
+  partyStatsSender = handler;
+}
+
+/** A player's new stats from a zone's effects (a barrier, a heal over time): to who can see them and to their party. */
+export function broadcastZoneStats(player: any): void {
+  broadcastToAOIBestEffort(player, packetManager.updateStats({ id: player.id, target: player.id, stats: player.stats }));
+  partyStatsSender?.(player);
 }
 
 type MirrorZoneHitHandler = (caster: any, mirror: any, zone: GroundAoeZone, damage: number) => Promise<unknown>;
@@ -402,7 +416,7 @@ export async function processZoneTicks(): Promise<void> {
 
           currentOccupants.add(player.id);
 
-          const inParty = caster?.party?.includes(player.username) || false;
+          const inParty = inPartyList(caster, player.username);
 
           if (isHeal) {
             if (player.id !== zone.casterId && !inParty) continue;
@@ -443,7 +457,7 @@ export async function processZoneTicks(): Promise<void> {
             if (mirror.isGuest || mirror.isGhost || mirror.isDead || mirror.isStealth) continue;
             const mPos = mirror.location?.position;
             if (!mPos) continue;
-            const inParty = caster.party?.includes(mirror.username) || false;
+            const inParty = inPartyList(caster, mirror.username);
             if (isHeal) {
               if (!inParty) continue;
             } else {
@@ -533,10 +547,13 @@ export async function processZoneTicks(): Promise<void> {
               isCrit: false,
               damage: tickDamage,
             }));
+            // Party frames follow the hit too, for members out of view.
+            partyStatsSender?.(player);
           }
 
           if (caster && zone.spell && zone.effects && zone.effects.length > 0 && player.stats.health! > 0) {
-            await applySpellEffects(zone.spell, caster, player, () => {}, () => {});
+            // Its effects reach the player's bars, buff icons and party frames, as a cast's do.
+            await applySpellEffects(zone.spell, caster, player, broadcastZoneStats, broadcastEffectsUpdate);
           }
         }
         await Promise.all(mirrorHits);

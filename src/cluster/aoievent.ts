@@ -5,6 +5,7 @@ import { fromWire, toWire } from "./linkproto";
 import type { LinkSender } from "./linktransport";
 import { mirrorByUsername } from "./mirrors";
 import { MIRROR_KEEP_PX, MIRROR_RADIUS_PX, nodesWithin, type Owners } from "./strip";
+import { inParty } from "../socket/partystate.ts";
 
 /** The largest radius a neighbour's AOI_EVENT is delivered with here. */
 const MAX_REMOTE_RADIUS_PX = MIRROR_KEEP_PX * 2;
@@ -74,7 +75,7 @@ function deliverLocal(map: string, layerId: string | null, x: number, y: number,
   // A null layer reaches every layer (as broadcastToAOIAtPosition treats it).
   let listeners = getPlayersNearPoint(x, y, map, radius, layerId ?? undefined);
   // From a hidden player: only the listeners who may see them (as chat.ts and broadcastFishing keep it on their node).
-  if (hidden) listeners = listeners.filter((p) => p.isAdmin || (hidden.as === "vanished" && !!hidden.who && !!p.party?.includes(hidden.who)));
+  if (hidden) listeners = listeners.filter((p) => p.isAdmin || (hidden.as === "vanished" && !!hidden.who && inParty(p, hidden.who)));
   if (!speaker) {
     for (const player of listeners) send(player, packets, bestEffort);
     return;
