@@ -38,7 +38,7 @@ function playersOf() {
 
 describe("a random world", () => {
   const resolve = withNames(
-    ["getLiveWorlds", "resolvedWeatherCache", "assetCache", "settledPick", "weatherApi", "rowOf"],
+    ["getLiveWorlds", "resolvedWeatherCache", "assetCache", "randomWeatherAt", "weatherApi", "rowOf"],
     fn("async function resolveWorldWeather(") + "\nreturn resolveWorldWeather;",
   );
 
@@ -46,31 +46,32 @@ describe("a random world", () => {
     const cache = new Map<string, any>();
     const resolveWorldWeather = resolve({
       getLiveWorlds: async () => [{ name: "w", weather: "random" }],
-      resolvedWeatherCache: cache, assetCache, settledPick, weatherApi: { WEATHER_API: "weather_api" }, rowOf: () => null,
+      resolvedWeatherCache: cache, assetCache, randomWeatherAt: (all: any, w: string) => settledPick(all, w), weatherApi: { WEATHER_API: "weather_api" }, rowOf: () => null,
     });
     const resolved = await resolveWorldWeather("w.json");
     expect(resolved.weather).toBe(settledPick(table, "w")!.name);
     expect(cache.get("w")?.weather).toBe(resolved.weather);
   });
 
-  test("settles again at the turn of each stretch, and its players here are shown the new weather", async () => {
+  test("moves on every step, and its players here are shown the new weather only when it changed", async () => {
     const timers: { run: () => Promise<void>; ms: number }[] = [];
     const cache = new Map<string, any>();
     const world = playersOf();
     const scheduleWeatherCycle = withNames(
-      ["setTimeout", "WEATHER_CYCLE_SLACK_MS", "worldsCache", "settledPick", "nextCycleIn", "assetCache", "resolvedWeatherCache", "mapIndex", "playerCache", "sendPacket", "packetManager", "weatherShown"],
+      ["setTimeout", "WEATHER_CYCLE_SLACK_MS", "WEATHER_STEP_MS", "worldsCache", "randomWeatherAt", "cycledWeather", "assetCache", "resolvedWeatherCache", "mapIndex", "playerCache", "sendPacket", "packetManager", "shownWithSnow"],
       fn("function scheduleWeatherCycle(") + "\nreturn scheduleWeatherCycle;",
     )({
       setTimeout: (run: () => Promise<void>, ms: number) => timers.push({ run, ms }),
       worldsCache: [{ name: "w", weather: "random" }, { name: "x", weather: "rain" }],
-      WEATHER_CYCLE_SLACK_MS: 1000, settledPick, nextCycleIn: () => 5000, assetCache, resolvedWeatherCache: cache, ...world,
-      weatherShown: async (weather: string) => ({ weather }),
+      WEATHER_CYCLE_SLACK_MS: 1000, WEATHER_STEP_MS: 30_000, randomWeatherAt: (all: any, w: string) => settledPick(all, w), cycledWeather: new Map(),
+      assetCache, resolvedWeatherCache: cache, ...world,
+      shownWithSnow: async (_world: string, weather: string) => ({ weather }),
     });
     scheduleWeatherCycle();
     expect(timers.length).toBe(1);
-    // A little past the turn, so a timer a few ms early still picks from the new stretch.
-    expect(timers[0].ms).toBeGreaterThan(5000);
-    expect(timers[0].ms).toBeLessThan(5000 + 5000);
+    // A little past the next step, so a timer a few ms early still picks from the new one.
+    expect(timers[0].ms).toBeGreaterThan(1000);
+    expect(timers[0].ms).toBeLessThanOrEqual(30_000 + 1000);
     await timers[0].run();
     const settled = settledPick(table, "w")!.name;
     expect(cache.get("w")?.weather).toBe(settled);
@@ -79,6 +80,10 @@ describe("a random world", () => {
     expect(world.sent.q1).toEqual([]);
     // And the next turn is waited for.
     expect(timers.length).toBe(2);
+    // A step that moves nothing on shows nothing again.
+    await timers[1].run();
+    expect(world.sent.p1.length).toBe(1);
+    expect(timers.length).toBe(3);
   });
 });
 

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyPartyMembers, cacheIfHeld, clearParty } from "../socket/partystate";
+import { applyPartyMembers, cacheIfHeld, clearParty, partyMembersOutOfView } from "../socket/partystate";
 import { clusterEnabled } from "../cluster/config";
 import playerCache from "../services/playermanager";
 
@@ -106,4 +106,11 @@ test("party-update sets the party id on every node, and in cluster mode writes t
 
 test("LEAVE_PARTY clears the party and its id on every node", () => {
   expect(social).toContain("clearParty(currentPlayer); playerCache.set(currentPlayer.id, currentPlayer);");
+});
+
+test("party members out of view: not the player, not anyone who already sees the player, names matched in any case", () => {
+  const p = { username: "ann", party: ["Ann", "bob", "Cy", "dee"] };
+  expect(partyMembersOutOfView(p, [{ username: "cy" }, { username: "zed" }])).toEqual(["bob", "dee"]);
+  expect(partyMembersOutOfView(p, [])).toEqual(["bob", "Cy", "dee"]);
+  expect(partyMembersOutOfView({ username: "ann" }, [])).toEqual([]);
 });

@@ -236,6 +236,9 @@ declare interface Particle {
   time_off: Nullable<string>;
   /** The sprite (asset server, assets/sprites) emitted in place of the round dot, `size` px wide; null = the dot. */
   image?: Nullable<string>;
+  /** How it is drawn over what is behind it: "light" (the default) adds its light, "normal" lays its colour over it, so it
+   *  shows on bright ground too (smoke over snow). An image is always laid over. */
+  blend?: "light" | "normal";
 }
 
 type NullablePlayer = Player | null;

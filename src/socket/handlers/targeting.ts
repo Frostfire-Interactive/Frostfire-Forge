@@ -5,6 +5,7 @@ import playerCache from "../../services/playermanager.ts";
 import { bareMap, mirrorPlayers } from "../../cluster/mirrors";
 import { packetManager } from "../packet_manager";
 import { pickFromPartyFrame, pickPlayerAt } from "../../systems/playerpick";
+import { fightablePlayers, PVP_BODY } from "../../systems/pvpzone";
 import { PROFILE, currentTargetMap, getAnimationData, getAnimationNameForDirection, inspectOnOwner, inspectPlayerData, isQuestRateLimited, prof, sendPacket, withMirrors } from "../receiver";
 import type { PacketContext } from "./context";
 
@@ -83,11 +84,20 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
         const _tcT1 = PROFILE ? performance.now() : 0;
 
+        // Tab cycles on from what the client has targeted (a click or Escape never reaches the server);
+        // an older client that says nothing cycles from the last Tab pick.
+        const told = (data as any)?.current;
+        const clientSaid = typeof told === "string" && told.length <= 64;
+        const currentTargetId = clientSaid ? told || null : currentTargetMap.get(currentPlayer.id) || null;
+
         // Find next player target using cone-based directional targeting with cycling
-        const currentTargetId = currentTargetMap.get(currentPlayer.id) || null;
+        // Players are a tab target only where they could be attacked: never with PvP off on this realm (PVP=false),
+        // nor when either side stands in a no-PvP zone. Tab then cycles creatures only.
+        const map = currentPlayer.location.map;
+        const fightable = await fightablePlayers(currentPlayer.location.position, playersInRange, (position) => player.isInPvPZone(map, position as any, PVP_BODY));
         const nextPlayer = player.getNextTargetInCone(
           currentPlayer,
-          playersInRange,
+          fightable,
           TARGETING_RANGE,
           currentTargetId,
           CONE_ANGLE
@@ -99,7 +109,6 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const creatureCandidates = creatures.coneTargets(currentPlayer, TARGETING_RANGE, CONE_ANGLE);
         let nextCreature: { id: number; distance: number } | null = null;
         if (creatureCandidates.length > 0) {
-          const currentTargetId = currentTargetMap.get(currentPlayer.id) || null;
           const currentIndex = creatureCandidates.findIndex((c) => `c:${c.id}` === currentTargetId);
           nextCreature = currentIndex === -1 || currentIndex === creatureCandidates.length - 1
             ? creatureCandidates[0]
@@ -115,9 +124,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         } else {
           targetToSelect = nextPlayer || nextCreature;
         }
+        const targetKey = targetToSelect ? (targetToSelect.stats ? String(targetToSelect.id) : `c:${targetToSelect.id}`) : null;
+        // The only one there is the one already targeted: it stays targeted, with nothing sent to retarget it.
+        if (targetKey !== null && clientSaid && targetKey === currentTargetId) targetToSelect = null;
         if (targetToSelect) {
           // Update current target for cycling
-          currentTargetMap.set(currentPlayer.id, targetToSelect.stats ? targetToSelect.id : `c:${targetToSelect.id}`);
+          currentTargetMap.set(currentPlayer.id, targetKey!);
           // The AOI keeps the selected player visible past the visibility cap.
           currentPlayer.selectedPlayerId = targetToSelect.stats ? targetToSelect.id : null;
 

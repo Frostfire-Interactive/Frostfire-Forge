@@ -10,7 +10,7 @@ mock.module("../config/settings.json", () => ({
 }));
 
 const { CreatureRegistry } = await import("../systems/creatures/registry");
-const { CreatureSpawner, computeMaxHealth, pickTemplateId, rollRespawnMs } = await import("../systems/creatures/spawner");
+const { CreatureSpawner, computeMaxHealth, pickTemplateId, rollRespawnMs, withPoolCopies, spreadPoint, POOL_COPY_ID_BASE } = await import("../systems/creatures/spawner");
 const { normalizeSpawn, normalizeTemplate, normalizeSpawnPool, normalizePatrolPath } = await import("../systems/creatures/repository");
 const { default: log } = await import("../modules/logger");
 const { POOL_RETRY_MS } = await import("../systems/creatures/constants");
@@ -26,12 +26,12 @@ const seq = (...values: number[]) => {
 const template = (over: any = {}) => normalizeTemplate({ id: 1, name: "Wolf", level_min: 3, level_max: 5, health_base: 50, health_per_level: 10, ...over });
 const spawn = (over: any = {}) => normalizeSpawn({ id: 1, template_id: 1, map: "main", x: 100, y: 200, respawn_min_s: 10, respawn_max_s: 20, layer_policy: "shared", ...over });
 
-function setup(opts: { templates?: any[]; spawns?: any[]; pools?: any[]; patrolPaths?: any[]; r?: () => number } = {}) {
+function setup(opts: { templates?: any[]; spawns?: any[]; pools?: any[]; patrolPaths?: any[]; r?: () => number; hooks?: any } = {}) {
   const registry = new CreatureRegistry(64);
   const events: string[] = [];
   const spawner = new CreatureSpawner(
     registry,
-    { onSpawn: (c) => events.push(`spawn:${c.id}`), onDespawn: (c) => events.push(`despawn:${c.id}`) },
+    { onSpawn: (c) => events.push(`spawn:${c.id}`), onDespawn: (c) => events.push(`despawn:${c.id}`), ...opts.hooks },
     opts.r ?? (() => 0),
     1
   );
@@ -193,6 +193,80 @@ describe("creature spawner", () => {
     expect(registry.size).toBe(0);
     expect(events.filter((e) => e.startsWith("despawn")).length).toBe(1);
     expect(spawner.getPendingAt(1)).toBeUndefined();
+  });
+});
+
+describe("pool max alive", () => {
+  const data = (spawns: any[], pools: any[]) => ({
+    templates: new Map(),
+    spawns: new Map(spawns.map((s) => [s.id, s])),
+    pools: new Map(pools.map((p) => [p.id, p])),
+  });
+
+  test("a pool with fewer spawn points than its max gets extra slots copying them in turn", () => {
+    const out = withPoolCopies(data(
+      [spawn({ id: 7, pool_id: 3, x: 500 }), spawn({ id: 4, pool_id: 3 }), spawn({ id: 8 })],
+      [normalizeSpawnPool({ id: 3, max_active: 5 })],
+    ));
+    const copies = [...out.spawns.values()].filter((s) => s.pool_copy_of !== undefined);
+    expect(copies.map((s) => [s.pool_copy_of, s.pool_copy_index])).toEqual([[4, 1], [7, 1], [4, 2]]);
+    for (const copy of copies) {
+      expect(copy.id).toBeGreaterThanOrEqual(POOL_COPY_ID_BASE);
+      expect(copy.pool_id).toBe(3);
+    }
+    expect(copies[1].x).toBe(500);
+    // The same data gives the same ids, on every node and every reload.
+    expect([...withPoolCopies(out).spawns.keys()]).toEqual([...out.spawns.keys()]);
+  });
+
+  test("no extra slots when the pool has enough spawn points, or no pool", () => {
+    const input = data([spawn({ id: 1, pool_id: 3 }), spawn({ id: 2, pool_id: 3 }), spawn({ id: 5 })], [normalizeSpawnPool({ id: 3, max_active: 2 })]);
+    expect(withPoolCopies(input)).toBe(input);
+  });
+
+  test("one spawn point keeps max alive creatures up, and no more", () => {
+    const pool = normalizeSpawnPool({ id: 9, max_active: 3 });
+    const { registry, spawner } = setup({ spawns: [spawn({ id: 1, pool_id: 9 })], pools: [pool] });
+    const alive = [...registry.all()];
+    expect(alive.length).toBe(3);
+    expect(alive.every((c) => c.poolId === 9)).toBe(true);
+
+    // A death respawns in its own slot; the pool never goes past its max.
+    spawner.died(alive[1].id, 2000);
+    spawner.despawn(alive[1].id, 2000);
+    spawner.tick(100_000);
+    expect([...registry.all()].filter((c) => c.state !== AIState.DEAD).length).toBe(3);
+  });
+
+  test("lowering max alive removes the extra slots", () => {
+    const pool = normalizeSpawnPool({ id: 9, max_active: 3 });
+    const { registry, spawner } = setup({ spawns: [spawn({ id: 1, pool_id: 9 })], pools: [pool] });
+    expect(spawner.getSpawn(POOL_COPY_ID_BASE + 9 * 1000)).toBeDefined();
+    spawner.updateData({ templates: new Map([[1, template()]]), spawns: new Map([[1, spawn({ id: 1, pool_id: 9 })]]), pools: new Map([[9, { ...pool, max_active: 1 }]]) }, 2000);
+    expect(spawner.getSpawn(POOL_COPY_ID_BASE + 9 * 1000)).toBeUndefined();
+    expect(registry.size).toBe(1);
+  });
+
+  test("extra creatures stand apart from the spawn point where they can", () => {
+    const pool = normalizeSpawnPool({ id: 9, max_active: 3 });
+    const { registry } = setup({
+      spawns: [spawn({ id: 1, pool_id: 9, x: 100, y: 200 })],
+      pools: [pool],
+      hooks: { canStand: (_map: string, _from: any, to: any) => to.x >= 100 },
+    });
+    const spots = [...registry.all()].map((c) => `${c.x},${c.y}|${c.homeX},${c.homeY}`).sort();
+    expect(new Set(spots).size).toBe(3);
+    expect(spots).toContain("100,200|100,200");
+  });
+
+  test("spread spots: a ring around the point, the point itself when nothing nearby is free", () => {
+    const home = { x: 0, y: 0 };
+    expect(spreadPoint(home, 1, () => true)).toEqual({ x: 24, y: 0 });
+    expect(spreadPoint(home, 2, () => true)).toEqual({ x: 0, y: 24 });
+    expect(spreadPoint(home, 9, () => true)).toEqual({ x: 48, y: 0 });
+    expect(spreadPoint(home, 1, (to) => to.x < 0)).toEqual({ x: -24, y: 0 });
+    expect(spreadPoint(home, 1, () => false)).toEqual(home);
+    expect(spreadPoint(home, 1)).toEqual(home);
   });
 });
 

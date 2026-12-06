@@ -65,4 +65,17 @@ describe("TARGETCLOSEST handler wiring", () => {
     expect(line).toContain("DEFAULT_RADIUS");
     expect(line).not.toMatch(/TARGETING_RANGE\s*=\s*\d/);
   });
+
+  test("Tab cycles on from the target the client names, and leaves the only one there targeted", () => {
+    expect(block).toContain("const told = (data as any)?.current;");
+    expect(block).toContain("const currentTargetId = clientSaid ? told || null : currentTargetMap.get(currentPlayer.id) || null;");
+    expect(block).toContain("if (targetKey !== null && clientSaid && targetKey === currentTargetId) targetToSelect = null;");
+    // One current target for both the player and the creature cycles.
+    expect(block.match(/const currentTargetId =/g)).toHaveLength(1);
+  });
+
+  test("only players who could be attacked are candidates: PvP off or a no-PvP zone leaves creatures only", () => {
+    expect(block).toContain("const fightable = await fightablePlayers(currentPlayer.location.position, playersInRange,");
+    expect(block).toMatch(/getNextTargetInCone\(\s*currentPlayer,\s*fightable,/);
+  });
 });

@@ -25,6 +25,8 @@ import { ensureGatheringSchema } from "../systems/gathering/editor.ts";
 import fishing, { ensureFishingSchema } from "../systems/fishing";
 import { ensureFootprintsSchema } from "../systems/footprints";
 import { ensureTileWavesSchema } from "../systems/tilewaves";
+import { ensureTileSnowSchema } from "../systems/tilesnow";
+import { ensureTileReflectSchema } from "../systems/tilereflect";
 import { changedOf, clearChanged, ensureAchievementSchema, forgetRows, markChanged } from "../systems/achievements/store.ts";
 import { ensureBuyPriceColumn, ensureHomeItemIcon, ensureSoulboundColumn, ensureSpriteSheetColumn } from "../systems/items.ts";
 import { ensureMountEditorPermission } from "../systems/mounteditor.ts";
@@ -50,7 +52,8 @@ import { pluginHandlers, warpInterceptors, packetInterceptors } from "./receiver
 import { startWebTransportServer, TransportConnection, frameLimitFor } from "./transport.ts";
 import { checkTicket, nodeTicket, type TicketFields } from "./ticket.ts";
 import { clusterEnabled, nodeId, nodeLinkBindHost, nodeLinkBindWarning, nodeLinkHost, nodeLinkPort, regionId } from "../cluster/config.ts";
-import { broadcastWorld, isOnline } from "../cluster/deliver.ts";
+import { broadcastWorld, deliverToPlayer, isOnline } from "../cluster/deliver.ts";
+import { partyMembersOutOfView } from "./partystate.ts";
 import { clusterBlocks, clusterNodes, clusterStore, forgetServerOrders, onPlayersLost, peersOnline, startCluster, stopCluster } from "../cluster/index.ts";
 import { SettledCount } from "../cluster/census.ts";
 import { contactsLost, tellContactsOffline } from "./contacts.ts";
@@ -223,6 +226,10 @@ await ensureFishingSchema();
 await ensureFootprintsSchema();
 // The tiles set to wave in the wind (the map editor's Wave tab), the same way.
 await ensureTileWavesSchema();
+// The tiles snow settles on (the map editor's Snow tab), the same way.
+await ensureTileSnowSchema();
+// The tiles that reflect (the map editor's Reflect tab), the same way.
+await ensureTileReflectSchema();
 // The achievements (/achievements) and each player's progress, the same way: before the table caches are read.
 await ensureAchievementSchema();
 // items.soulbound, the same way: before the items are read.
@@ -1408,7 +1415,8 @@ listener.on(Events.SERVER_TICK, async () => {
     const frames = regenStatsFrames(playerData, stats);
     playerData.wt.sendBestEffort(frames.full);
 
-    for (const other of findPlayersWithTargetInAOI(playerData.id)) {
+    const viewers = findPlayersWithTargetInAOI(playerData.id);
+    for (const other of viewers) {
       if (
         !inactiveSet.has(other.id) &&
         other.wt &&
@@ -1416,6 +1424,10 @@ listener.on(Events.SERVER_TICK, async () => {
       ) {
         other.wt.sendBestEffort(frames.frameFor(other));
       }
+    }
+    // Party members out of view (another map, another node) still show the player's bars in their party frame.
+    for (const member of partyMembersOutOfView(playerData, viewers)) {
+      void deliverToPlayer(member, [frames.forParty()], { bestEffort: true });
     }
     if (clusterEnabled()) relayToMirrorViewers(playerData, [frames.frameFor({})], true);
   }

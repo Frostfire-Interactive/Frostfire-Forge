@@ -18,6 +18,17 @@ export async function applyPartyMembers(p: any, members: string[], partyIdOf: (u
   p.party_id = partyId;
 }
 
+/** The player's party members (not the player) that none of `viewers` is: they hear of the player's stats only by name. */
+export function partyMembersOutOfView(p: { username?: string; party?: string[] }, viewers: Iterable<{ username?: string }>): string[] {
+  const self = String(p.username ?? "").toLowerCase();
+  const seen = new Set<string>();
+  for (const viewer of viewers) seen.add(String(viewer.username ?? "").toLowerCase());
+  return (p.party ?? []).filter((member) => {
+    const name = String(member).toLowerCase();
+    return name !== "" && name !== self && !seen.has(name);
+  });
+}
+
 export function clearParty(p: any): void {
   p.party = [];
   p.party_id = null;

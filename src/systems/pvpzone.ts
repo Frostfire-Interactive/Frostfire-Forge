@@ -21,6 +21,16 @@ export async function areaCastRefusal(caster: Point, aim: Point | null, allowed:
   return null;
 }
 
+/**
+ * The players a hostile pick (Tab) may land on: none with PvP off or with the caster in a no-PvP zone,
+ * and never one standing in a no-PvP zone. The same rule a harmful targeted cast answers to.
+ */
+export async function fightablePlayers<T extends { location?: { position?: Point } }>(caster: Point, players: T[], allowed: PvpAllowed): Promise<T[]> {
+  if (!pvpEnabled() || players.length === 0 || !(await allowed(caster))) return [];
+  const ok = await Promise.all(players.map((p) => (p.location?.position ? allowed(p.location.position) : false)));
+  return players.filter((_, i) => ok[i]);
+}
+
 export async function areaSpellHarms(caster: Point | undefined, victim: Point, allowed: PvpAllowed): Promise<boolean> {
   if (!pvpEnabled()) return false;
   if (caster && !(await allowed(caster))) return false;

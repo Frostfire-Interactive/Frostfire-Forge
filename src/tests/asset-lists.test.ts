@@ -117,7 +117,7 @@ function resetDatabase() {
       {
         name: "smoke", size: 5, color: "grey", velocity: "0,-0.5", lifetime: 2000, opacity: 0.4, visible: 1, gravity: "0,0", localposition: "0,0", amount: 2,
         interval: 300, staggertime: 0.5, spread: "6,1", affected_by_weather: 0, zIndex: 0, glow_intensity: 0, glow_radius: 0, static_light: 0, brightness: 1,
-        affected_by_time: 1, time_on: "18:00", time_off: "06:00", image: "puff.png",
+        affected_by_time: 1, time_on: "18:00", time_off: "06:00", image: "puff.png", blend: "normal",
       },
     ],
     spells: [
@@ -163,7 +163,7 @@ const SMOKE = {
   name: "smoke", size: 5, color: "grey", lifetime: 2000, opacity: 0.4, visible: true, gravity: { x: 0, y: 0 }, localposition: { x: 0, y: 0 },
   velocity: { x: 0, y: -0.5 }, interval: 300, amount: 2, staggertime: 0.5, spread: { x: 6, y: 1 }, currentLife: null, initialVelocity: null,
   weather: "none", affected_by_weather: false, zIndex: 0, glow_intensity: 0, glow_radius: 0, static_light: false, brightness: 1,
-  affected_by_time: true, time_on: "18:00", time_off: "06:00", image: "puff.png",
+  affected_by_time: true, time_on: "18:00", time_off: "06:00", image: "puff.png", blend: "normal",
 };
 /** A particle as the particle editor sends it: pairs as "x,y" text. */
 const sent = (over: Row = {}) => ({
@@ -653,6 +653,17 @@ describe("particles", () => {
     await particles.add(sent({ size: "4", opacity: "0.5", lifetime: "250.6", velocity: { x: 1, y: 2 }, zIndex: undefined, glow_intensity: undefined, brightness: "", image: "../secret.png" }));
     const before = copyOf(await particles.list());
     expect(before.at(-1)).toMatchObject({ size: 4, opacity: 0.5, lifetime: 251, velocity: { x: 0, y: 0 }, zIndex: 0, glow_intensity: 0, brightness: 1, image: null });
+    await reread("particles");
+    expect(copyOf(await particles.list())).toEqual(before);
+  });
+
+  test("a particle's blend is kept: normal as sent, anything else (or none, a row saved before it) as light", async () => {
+    expect(held<Particle>("particles").find((p) => p.name === "ember")?.blend).toBe("light");
+    await particles.add(sent({ name: "steam", blend: "normal" }));
+    await particles.add(sent({ name: "spark2", blend: "bogus" }));
+    const before = copyOf(await particles.list());
+    expect(before.find((p) => p.name === "steam")?.blend).toBe("normal");
+    expect(before.find((p) => p.name === "spark2")?.blend).toBe("light");
     await reread("particles");
     expect(copyOf(await particles.list())).toEqual(before);
   });

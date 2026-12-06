@@ -6,7 +6,7 @@ src/language-service/.venv
 src/language-service/.env*
 **/__pycache__
 yarn-error.log
-bun.lockb
+bun.lockb1
 
 # Git
 .git

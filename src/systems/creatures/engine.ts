@@ -157,6 +157,13 @@ export function leashRangePx(template: CreatureTemplate): number {
   return yards(template.leash_override ?? DEFAULT_LEASH_YD);
 }
 
+/** Whether the creature may run from a fight now: it can move and flee, and its health is at or below its flee threshold (0 never flees). */
+export function lowEnoughToFlee(creature: CreatureInstance, template: CreatureTemplate): boolean {
+  if (template.flee_at_hp_pct <= 0 || !template.can_move) return false;
+  if ((template.flags & CreatureFlags.NEVER_FLEE) !== 0) return false;
+  return (creature.health / creature.maxHealth) * 100 <= template.flee_at_hp_pct;
+}
+
 const sameLayer = (c: CreatureInstance, p: PlayerUnit) => c.layerId === null || c.layerId === p.layerId;
 
 /** Engine-facing creature combat: threat, aggro, melee both ways, leash/evade, flee, death. */
@@ -408,9 +415,7 @@ export class CreatureCombatSystem {
   }
 
   private shouldFleeLowHealth(creature: CreatureInstance, template: CreatureTemplate): boolean {
-    if (template.flee_at_hp_pct <= 0 || creature.combat.fledThisCombat || !template.can_move) return false;
-    if ((template.flags & CreatureFlags.NEVER_FLEE) !== 0) return false;
-    return (creature.health / creature.maxHealth) * 100 <= template.flee_at_hp_pct;
+    return !creature.combat.fledThisCombat && lowEnoughToFlee(creature, template);
   }
 
   // ------------------------------------------------------------ flee/evade
@@ -429,7 +434,8 @@ export class CreatureCombatSystem {
 
   private pickFleeDestination(creature: CreatureInstance, template: CreatureTemplate, speedMult: number): void {
     const grid = this.world.grid(creature.map);
-    if (!grid || !template.can_move) return;
+    // A passive creature that is hit stays out of the fight, but runs only once it is low enough to flee.
+    if (!grid || !lowEnoughToFlee(creature, template)) return;
     const from = creature.combat.fleeFromId ? this.world.getPlayer(creature.combat.fleeFromId) : null;
     const r = this.world.rng;
     const baseAngle = from ? Math.atan2(creature.y - from.y, creature.x - from.x) : r() * Math.PI * 2;
@@ -1121,6 +1127,9 @@ export class CreatureCombatSystem {
             .filter((p) => p.alive && !p.gmHidden && !p.stealthed && sameLayer(creature, p))
         : [primary];
       for (const v of victims) {
+        // Anyone the spell lands on, splashed or resisted, is in the fight with the creature.
+        this.addThreat(creature, v.id, 0, now);
+        this.world.markPlayerInCombat(v.id);
         if (r() * 100 < spellMissChance(creature.level, v.level)) {
           this.world.onCombatText({ creatureId: creature.id, targetId: v.id, sourceId: source, kind: "resist", amount: 0 });
           continue;

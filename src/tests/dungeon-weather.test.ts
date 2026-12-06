@@ -51,13 +51,13 @@ describe("a world's players", () => {
 describe("a dungeon level's weather is its map's world weather", () => {
   test("a weather shown for the world is shown in its copies too", async () => {
     const showWeatherHere = withNames(
-      ["resolvedWeatherCache", "weatherShown", "mapIndex", "playerCache", "sendPacket", "packetManager"],
+      ["resolvedWeatherCache", "shownWithSnow", "mapIndex", "playerCache", "sendPacket", "packetManager"],
       fn("async function showWeatherHere(") + "\nreturn showWeatherHere;",
     );
     const sent: string[] = [];
     const run = showWeatherHere({
       resolvedWeatherCache: new Map(),
-      weatherShown: async (weather: string) => ({ weather }),
+      shownWithSnow: async (_world: string, weather: string) => ({ weather }),
       mapIndex: index(),
       playerCache: { get: (id: string) => ({ id, wt: { readyState: 1, id } }) },
       sendPacket: (wt: any) => sent.push(wt.id),

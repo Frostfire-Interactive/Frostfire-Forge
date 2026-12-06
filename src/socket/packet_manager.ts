@@ -443,6 +443,8 @@ export const packetManager = {
             isDead: data.isDead || false,
             isGhost: data.isGhost || false,
             ghostTeleportPending: data.ghostTeleportPending || false,
+            // In combat: other players' clients show the health and mana bars over the head.
+            ...(data.combat ? { combat: true } : {}),
             ...(data.arrived ? { arrived: true } : {}),
             corpse: corpseForClient(data.corpse || null),
             stats: shownStats(data.stats),
@@ -714,6 +716,19 @@ export const packetManager = {
   tileWaves: (data: { tilesets: Record<string, Record<string, { style: string; strength: number }>> }) => {
     return [
       packet.encode(JSON.stringify({ type: "TILE_WAVES", data })),
+    ] as any[];
+  },
+  /** The tiles the map editor has set for snow to settle on, all of them, and the footstep sound on snow ("": none)
+   *  (systems/tilesnow.ts): sent at login and after a save. */
+  tileSnow: (data: { tilesets: Record<string, number[]>; footstep: string }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "TILE_SNOW", data })),
+    ] as any[];
+  },
+  /** The tiles the map editor has set to reflect, all of them (systems/tilereflect.ts): sent at login and after a save. */
+  tileReflect: (data: { tilesets: Record<string, number[]> }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "TILE_REFLECT", data })),
     ] as any[];
   },
   editorSyncReady: (data: any) => {
@@ -1260,6 +1275,12 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "CREATURE_HEALTH", data })),
     ] as any[];
   },
+  /** A player went into or out of combat: viewers show or hide the bars over the head. */
+  playerCombat: (data: { id: string; combat: boolean }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "PLAYER_COMBAT", data: { id: data.id, combat: !!data.combat } })),
+    ] as any[];
+  },
   creatureCombatText: (data: any) => {
     return [
       packet.encode(JSON.stringify({ type: "CREATURE_COMBAT_TEXT", data })),
@@ -1688,11 +1709,14 @@ export function observerStats(stats: any): Record<string, number> {
   return out;
 }
 
-export function regenStatsFrames(player: { id: string; username?: string }, stats: any): { full: Uint8Array; frameFor: (viewer: { party?: string[] }) => Uint8Array } {
+export function regenStatsFrames(player: { id: string; username?: string }, stats: any): { full: Uint8Array; forParty: () => Uint8Array; frameFor: (viewer: { party?: string[] }) => Uint8Array } {
   const full = packetManager.updateStats({ id: player.id, target: player.id, stats })[0];
   let trimmed: Uint8Array | null = null;
+  let party: Uint8Array | null = null;
   return {
     full,
+    // A party member out of view has no player to match the target with: the party frame finds the member by name.
+    forParty: () => (party ??= packetManager.updateStats({ target: player.id, username: player.username, stats })[0]),
     frameFor: (viewer) =>
       viewer.party?.includes(player.username as string)
         ? full

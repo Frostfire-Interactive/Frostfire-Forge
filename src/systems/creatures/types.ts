@@ -99,6 +99,10 @@ export interface CreatureSpawn {
   patrol_path_id: number | null;
   link_group_id: number | null;
   pool_id: number | null;
+  /** Set on a pool's extra slot only (never stored): the real spawn point it copies. */
+  pool_copy_of?: number;
+  /** Set on a pool's extra slot only: which copy of its spawn point it is, from 1. */
+  pool_copy_index?: number;
 }
 
 export interface CreaturePatrolPoint {

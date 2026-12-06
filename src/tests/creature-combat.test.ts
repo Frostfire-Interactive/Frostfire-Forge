@@ -295,7 +295,7 @@ describe("creature combat engine", () => {
   });
 
   test("passive creatures flee when hit and never attack", () => {
-    const { registry, system, addPlayer, events } = setup({ stance: "passive" });
+    const { registry, system, addPlayer, events } = setup({ stance: "passive", flee_at_hp_pct: 100 });
     const c = makeCreature(1, tile(10, 10).x, tile(10, 10).y);
     registry.add(c);
     addPlayer("p", { x: c.x - 20, y: c.y });
@@ -458,6 +458,48 @@ describe("creature combat engine", () => {
     expect(c.state).toBe("combat");
     system.tick(c, 1400);
     expect(c.state).not.toBe("fleeing");
+  });
+
+  test("a hit above the flee threshold never makes it flee", () => {
+    const { registry, system, addPlayer } = setup({ flee_at_hp_pct: 10, ranged: 1 });
+    const c = makeCreature(1, tile(10, 10).x, tile(10, 10).y);
+    registry.add(c);
+    addPlayer("p", tile(14, 10));
+    system.damageCreature(c, "p", 30, 0);
+    for (let now = 100; now <= 5000; now += 100) {
+      system.tick(c, now, 100);
+      expect(c.state).toBe("combat");
+    }
+  });
+
+  test("passive creatures run only once at or below their flee threshold", () => {
+    const { registry, system, addPlayer } = setup({ stance: "passive", flee_at_hp_pct: 50 });
+    const c = makeCreature(1, tile(10, 10).x, tile(10, 10).y);
+    const startX = c.x;
+    registry.add(c);
+    addPlayer("p", { x: c.x - 20, y: c.y });
+    system.damageCreature(c, "p", 20, 0);
+    run(system, c, 100, 2000);
+    expect(c.x).toBe(startX);
+    system.damageCreature(c, "p", 40, 2100);
+    run(system, c, 2200, 4000);
+    expect(c.x).toBeGreaterThan(startX);
+  });
+
+  test("passive creatures that never flee, or whose threshold is 0, stand their ground when hit", () => {
+    for (const over of [{ flee_at_hp_pct: 0 }, { flee_at_hp_pct: 100, flags: CreatureFlags.NEVER_FLEE }]) {
+      const { registry, system, addPlayer, events } = setup({ stance: "passive", ...over });
+      const c = makeCreature(1, tile(10, 10).x, tile(10, 10).y);
+      const startX = c.x;
+      registry.add(c);
+      addPlayer("p", { x: c.x - 20, y: c.y });
+      system.damageCreature(c, "p", 90, 0);
+      run(system, c, 100, 3000);
+      expect(c.x).toBe(startX);
+      expect(events.damage.length).toBe(0);
+      run(system, c, 3100, 5000);
+      expect(c.state).toBe("idle");
+    }
   });
 
   test("NEVER_FLEE and NO_LEASH flags", () => {
@@ -794,6 +836,21 @@ describe("creature casting", () => {
     expect(c.casting).toBeNull();
     expect(events.casts.at(-1)).toMatchObject({ phase: "end", result: "success" });
     expect(events.damage.some((d: any) => d.playerId === "p")).toBe(true);
+  });
+
+  test("an AoE puts every player it lands on in combat, bystanders and resists too", () => {
+    const { system, c, events, addPlayer, setRoll } = caster({}, { cast_time: 0, damage: 30, aoe_radius: 200 });
+    addPlayer("q", tile(15, 10));
+    addPlayer("far", tile(40, 10));
+    setRoll(0.5);
+    system.damageCreature(c, "p", 1, 0);
+    events.combatMarks.clear();
+    system.tick(c, 100);
+    expect(events.damage.some((d: any) => d.playerId === "q")).toBe(true);
+    expect(events.combatMarks.has("q")).toBe(true);
+    expect(c.combat.threat.has("q")).toBe(true);
+    expect(system.isInCombatWith("q")).toBe(true);
+    expect(events.combatMarks.has("far")).toBe(false);
   });
 
   test("a copy creature's spell hits for its damage multiplier", () => {

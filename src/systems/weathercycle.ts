@@ -48,6 +48,13 @@ function stretchAt(at: number): { stretch: number; until: number } {
   return { stretch, until };
 }
 
+/** When the stretch `at` falls in began and ends. */
+export function stretchBounds(at: number = Date.now()): { from: number; until: number } {
+  if (lastCycle === undefined) lastCycle = weatherCycleMs();
+  const { from, until } = stretchUnder(at, weatherCycleMs());
+  return { from, until };
+}
+
 /** How long from `at` until the next stretch begins. */
 export const nextCycleIn = (at: number = Date.now()): number => stretchAt(at).until - at;
 

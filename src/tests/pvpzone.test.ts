@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { areaCastRefusal, areaSpellHarms, pvpEnabled, targetedCastRefused } from "../systems/pvpzone";
+import { areaCastRefusal, areaSpellHarms, fightablePlayers, pvpEnabled, targetedCastRefused } from "../systems/pvpzone";
 
 const environmentPvp = process.env.PVP;
 afterEach(() => {
@@ -94,5 +94,21 @@ describe("PVP in the environment", () => {
     process.env.PVP = "false";
     expect(await areaCastRefusal(field, null, allowed)).toBe(null);
     expect(await areaCastRefusal(field, { x: 300, y: 200 }, allowed)).toBe(null);
+  });
+});
+
+describe("who Tab may pick among players", () => {
+  const at = (name: string, position: { x: number; y: number }) => ({ name, location: { position } });
+  const players = [at("near", { x: 140, y: 120 }), at("inTown", town), at("lost", { x: 0, y: 0 }), { name: "nowhere" }];
+
+  test("only players outside no-PvP zones, while the picker is outside one too", async () => {
+    process.env.PVP = "true";
+    expect((await fightablePlayers(field, players as any[], allowed)).map((p: any) => p.name)).toEqual(["near", "lost"]);
+    expect(await fightablePlayers(town, players as any[], allowed)).toEqual([]);
+  });
+
+  test("nobody with PvP off", async () => {
+    process.env.PVP = "false";
+    expect(await fightablePlayers(field, players as any[], allowed)).toEqual([]);
   });
 });

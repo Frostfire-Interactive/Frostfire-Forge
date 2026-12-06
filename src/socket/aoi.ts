@@ -358,6 +358,7 @@ export function queueSpawnPlayerPacket(
       isDead: spawnedPlayer.isDead || false,
       isGhost: spawnedPlayer.isGhost || false,
       ghostTeleportPending: spawnedPlayer.ghostTeleportPending || false,
+      combat: !!spawnedPlayer.combat,
       // a portal just put them here: the client walks them out of it
       arrived: cameThroughPortal(spawnedPlayer, Date.now()) || undefined,
       stats: spawnedPlayer.stats,
@@ -374,6 +375,16 @@ export function queueSpawnPlayerPacket(
   } catch (error) {
     return null;
   }
+}
+
+/** Tells everyone who sees the player (here and on other nodes) that it went into or out of combat. */
+export function broadcastCombatState(player: any): void {
+  if (!player?.id) return;
+  const frames = packetManager.playerCombat({ id: String(player.id), combat: !!player.combat });
+  for (const viewer of findPlayersWithTargetInAOI(player.id)) {
+    if (viewer.wt) sendPacket(viewer.wt, frames);
+  }
+  relayToMirrorViewers(player, frames, false);
 }
 
 export function broadcastPlayerUpdate(player: any): void {

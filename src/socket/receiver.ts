@@ -173,6 +173,8 @@ registerPlayerAction("party-update", async (p, { members, notice, leader, raid }
       playerCache.set(p.id, p);
     }
   });
+  // A party frame starts full for a member out of view: each member tells the others where its bars are now.
+  if (p.stats) await sendStatsToPartyMembers(p.username, p.id, p.stats);
 });
 /** An admin disconnected (/kick) or banned (/ban) the player: their session ends and their connection is closed. */
 registerPlayerAction("admin-kick", (p) => player.kick(p.username, p.wt));
@@ -945,6 +947,9 @@ function endTradeOfLeaver(event: { player?: any }): void {
   endTradeOf(String(username));
 }
 listener.on(Events.PLAYER_DISCONNECT, endTradeOfLeaver);
+// Viewers show other players' bars while they fight.
+listener.on(Events.PLAYER_ENTERED_COMBAT, (event: any) => broadcastCombatState(event?.player));
+listener.on(Events.PLAYER_LEFT_COMBAT, (event: any) => broadcastCombatState(event?.player));
 listener.on(Events.PLAYER_LOGOUT, endTradeOfLeaver);
 
 /** Where the world's players start: the spawn the settings name, else the default map's own, else its middle. */
@@ -1618,6 +1623,8 @@ import { REASONS as GATHER_REASONS } from "../systems/gathering/service";
 import fishing from "../systems/fishing";
 import footprints from "../systems/footprints";
 import tileWaves from "../systems/tilewaves";
+import tileSnow from "../systems/tilesnow";
+import tileReflect from "../systems/tilereflect";
 import { facingToward, fishingTool, rollCatch, toolsWords } from "../systems/fishing/catches";
 import achievements from "../systems/achievements";
 import collectables from "../systems/collectables";
@@ -1627,7 +1634,9 @@ import "../systems/itemeditor";
 import "../systems/mounteditor";
 import "../systems/spelleditor";
 import * as weatherEditor from "../systems/weathereditor";
-import { TORNADO, nextCycleIn, settledPick } from "../systems/weathercycle";
+import { TORNADO, settledPick, stretchBounds } from "../systems/weathercycle";
+import { STEP_MS as WEATHER_STEP_MS, weatherAt } from "../systems/weathertransition";
+import { replaySnow, snowOn } from "../systems/snowsettle";
 import { onPeerNews, tellPeers } from "../cluster/peernews";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/classeditor";
@@ -1672,7 +1681,7 @@ import spatialGrid from "../services/spatialgrid";
 import { randomBytes } from "../modules/hash";
 import { equipmentSheetsToken, getPlayerSpriteSheetData, isSpriteSheetSystemAvailable, getIconUrl, getSpriteUrl, getMountSpriteUrl, getNpcSpriteLayers } from "../modules/spriteSheetManager";
 import { notePoseCall, notePoseSelf } from "./posestats";
-import { setLayerChangeHandler, initializePlayerAOI, updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastPoseToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastToAOIBestEffortAtPosition, broadcastCastToAOI, clearGroundPreviewForAOI, getPlayersNearPoint, handleMapChangeAOI, syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate, sendLoadPlayersChunked, cleanupKickedSession, findPlayersWithTargetInAOI, aoiProf, updateMirrorViewers, relayToMirrorViewers, canSee } from "./aoi";
+import { setLayerChangeHandler, initializePlayerAOI, updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastPoseToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastToAOIBestEffortAtPosition, broadcastCastToAOI, clearGroundPreviewForAOI, getPlayersNearPoint, handleMapChangeAOI, syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate, broadcastCombatState, sendLoadPlayersChunked, cleanupKickedSession, findPlayersWithTargetInAOI, aoiProf, updateMirrorViewers, relayToMirrorViewers, canSee } from "./aoi";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import { leaveKickedPlayer, saveKickedPlayer } from "./server.ts";
 import { realmWhitelist, isWhitelistEnabled } from "../services/whitelist";
@@ -1748,8 +1757,9 @@ async function resolveWorldWeather(worldName: string): Promise<{ weather: string
     const cached = resolvedWeatherCache.get(normalized);
     if (cached) return cached;
 
-    // The weather of the stretch (systems/weathercycle.ts): the one every node holding part of the world settles on.
-    const randomWeather = settledPick(await assetCache.get("weather") as WeatherData[], normalized);
+    // The weather of the stretch (systems/weathercycle.ts), the one every node holding part of the world settles on,
+    // as far as it has turned from the last one or toward the next (systems/weathertransition.ts).
+    const randomWeather = randomWeatherAt(await assetCache.get("weather") as WeatherData[], normalized);
     if (randomWeather) {
       const resolved = { weather: randomWeather.name, weatherData: randomWeather };
       resolvedWeatherCache.set(normalized, resolved);
@@ -1765,6 +1775,14 @@ async function resolveWorldWeather(worldName: string): Promise<{ weather: string
   const allWeathers = await assetCache.get("weather") as WeatherData[];
   const weatherData = rowOf(allWeathers, weatherName);
   return { weather: weatherName, weatherData };
+}
+
+/** What a "random" world shows at `at`: its stretch's weather, turning from the stretch before or toward the next. */
+function randomWeatherAt(all: WeatherData[] | null | undefined, world: string, at: number = Date.now()): WeatherData | null {
+  const current = settledPick(all, world, at);
+  if (!current) return null;
+  const { from, until } = stretchBounds(at);
+  return weatherAt(settledPick(all, world, from - 1), current, settledPick(all, world, until), at, from, until);
 }
 
 // "tornado" is a thunderstorm with tornadoes, a word of /weather that needs no row of the table (systems/weathercycle.ts).
@@ -1783,11 +1801,31 @@ export const weatherShown = async (weather: string, weatherData: WeatherData | n
   return { weather: look, weatherData: data };
 };
 
+/**
+ * The weather to send a world's players, with the snow settled on the world now (systems/snowsettle.ts). Called at each
+ * change of the world's weather, so its snow is moved on by the weather it had until then. A world seen for the first
+ * time (since this node started) works its snow out from the weather of the last stretches: a "random" world's from the
+ * weather it picked then, any other's from the weather it has now, as if it had had it all along (a world set to snowy
+ * is covered, a warm one bare). So the snow is the same on every node and after a restart, with no one online to see
+ * it build up.
+ */
+async function shownWithSnow(world: string, weather: string, weatherData: WeatherData | null) {
+  const shown = await weatherShown(weather, weatherData);
+  const random = (await getLiveWorlds()).some((w) => w.name === world && w.weather === "random");
+  const all = random ? await assetCache.get("weather") as WeatherData[] : null;
+  const now = Date.now();
+  const snow = snowOn(world, shown.weather, shown.weatherData, now, () => replaySnow(random ? (at) => {
+    const row = randomWeatherAt(all, world, at);
+    return row ? { look: lookOf(row.name), data: row } : null;
+  } : () => ({ look: shown.weather, data: shown.weatherData }), now, WEATHER_STEP_MS));
+  return { ...shown, snow: Math.round(snow * 1000) / 1000 };
+}
+
 /** Shows a world's players on this node the weather it shows now. A "random" world has settled on it. */
 async function showWeatherHere(worldName: string, weatherName: string, weatherData: WeatherData | null): Promise<void> {
   // Only a "random" world has settled on a weather: it has settled on this one now.
   if (resolvedWeatherCache.has(worldName)) resolvedWeatherCache.set(worldName, { weather: weatherName, weatherData });
-  const shown = await weatherShown(weatherName, weatherData);
+  const shown = await shownWithSnow(worldName, weatherName, weatherData);
   for (const playerId of mapIndex.playersInWorld(worldName)) {
     const player = playerCache.get(playerId);
     if (player?.wt && player.wt.readyState === 1) {
@@ -2865,7 +2903,7 @@ export async function transitionPlayerToMap(
       if ((await getLiveWorlds()).some((w) => w.name === weatherWorld)) {
         const resolved = await resolveWorldWeather(weatherWorld);
         if (resolved.weather) {
-          sendPacket(wt, packetManager.weather(await weatherShown(resolved.weather, resolved.weatherData)));
+          sendPacket(wt, packetManager.weather(await shownWithSnow(weatherWorld, resolved.weather, resolved.weatherData)));
         }
       }
     } catch (e) {
@@ -3521,7 +3559,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     if (weatherWorld) {
       const resolved = await resolveWorldWeather(weatherWorld.name);
       if (resolved.weather) {
-        sendPacket(wt, packetManager.weather(await weatherShown(resolved.weather, resolved.weatherData)));
+        sendPacket(wt, packetManager.weather(await shownWithSnow(weatherWorld.name, resolved.weather, resolved.weatherData)));
       }
     }
 
@@ -4140,6 +4178,18 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       sendPacket(wt, packetManager.tileWaves({ tilesets: await tileWaves.getTileWaves() }));
     } catch (error) {
       log.warn(`The waving tiles could not be sent to ${playerData.username}: ${error}`);
+    }
+    // and the tiles snow settles on (systems/tilesnow)
+    try {
+      sendPacket(wt, packetManager.tileSnow({ tilesets: await tileSnow.getTileSnow(), footstep: await tileSnow.getSnowFootstep() }));
+    } catch (error) {
+      log.warn(`The snow tiles could not be sent to ${playerData.username}: ${error}`);
+    }
+    // and the tiles that reflect (systems/tilereflect)
+    try {
+      sendPacket(wt, packetManager.tileReflect({ tilesets: await tileReflect.getTileReflect() }));
+    } catch (error) {
+      log.warn(`The reflective tiles could not be sent to ${playerData.username}: ${error}`);
     }
     try {
       const self = playerCache.getByUsername(playerData.username);
@@ -5939,6 +5989,11 @@ scheduleLightning();
 /** How far past the turn of a stretch the cycle runs: a timer that fires a little early still settles on the new one. */
 const WEATHER_CYCLE_SLACK_MS = 1000;
 
+/** What each "random" world was last moved on to by the cycle: it is shown again only when the cycle moves it on. */
+const cycledWeather = new Map<string, string>();
+
+// Every step (systems/weathertransition.ts): a "random" world turns toward its next weather in steps, and settles on
+// it at the turn of the stretch. A weather the Weather Editor shows on it stays until the cycle next moves it on.
 function scheduleWeatherCycle() {
   setTimeout(async () => {
     try {
@@ -5946,11 +6001,14 @@ function scheduleWeatherCycle() {
       for (const world of worldsCache) {
         if (world.weather !== "random") continue;
 
-        const settled = settledPick(all, world.name);
+        const settled = randomWeatherAt(all, world.name);
         if (!settled) continue;
+        const key = JSON.stringify(settled);
+        if (cycledWeather.get(world.name) === key) continue;
+        cycledWeather.set(world.name, key);
         resolvedWeatherCache.set(world.name, { weather: settled.name, weatherData: settled });
 
-        const shown = await weatherShown(settled.name, settled);
+        const shown = await shownWithSnow(world.name, settled.name, settled);
         for (const playerId of mapIndex.playersInWorld(world.name)) {
           const player = playerCache.get(playerId);
           if (player?.wt && player.wt.readyState === 1) {
@@ -5962,7 +6020,7 @@ function scheduleWeatherCycle() {
       // silently ignore
     }
     scheduleWeatherCycle();
-  }, nextCycleIn() + WEATHER_CYCLE_SLACK_MS);
+  }, WEATHER_STEP_MS - (Date.now() % WEATHER_STEP_MS) + WEATHER_CYCLE_SLACK_MS);
 }
 
 // What the tornadoes (systems/tornadoes.ts) need from the socket layer, and their tick.

@@ -1940,7 +1940,7 @@ const player = {
 
     // Find current target index
     const currentIndex = playersInCone.findIndex(
-      (p) => p.id === currentTargetId
+      (p) => String(p.id) === currentTargetId
     );
 
     // If current target not in cone or is last in list, return first

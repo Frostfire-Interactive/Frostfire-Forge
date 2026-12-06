@@ -48,6 +48,8 @@ export interface SpawnerHooks {
   onForeignGone?(instance: CreatureInstance, home: string, opts: { respawn: boolean; delayMs: number | null }): void;
   playersInBlock?(layerId: string, x: number, y: number): number;
   spawnsHere?(map: string, x: number, y: number): boolean;
+  /** Whether a creature can stand at `to` and walk there from `from` (spreads a pool's extra creatures). */
+  canStand?(map: string, from: { x: number; y: number }, to: { x: number; y: number }): boolean;
 }
 
 /** How long an overflow-layer block stands empty before its per-layer creatures are removed. */
@@ -87,6 +89,64 @@ export function pickTemplateId(
 }
 
 const MAX_SPAWNS_PER_TICK = 100;
+
+/** Ids of the extra slots pools add: above any real spawn id, positive (cluster parts refuse others), the same on every node. */
+export const POOL_COPY_ID_BASE = 1_000_000_000;
+/** Most slots one pool adds beyond its own spawn points. */
+export const MAX_POOL_COPIES = 999;
+
+/**
+ * The data with each pool's spawn points given extra slots, so the pool can keep `max_active` creatures alive
+ * when it has fewer spawn points than that. Extra slots copy the points in turn (lowest id first).
+ */
+export function withPoolCopies(data: SpawnerData): SpawnerData {
+  const byPool = new Map<number, CreatureSpawn[]>();
+  for (const spawn of data.spawns.values()) {
+    if (spawn.pool_copy_of !== undefined || spawn.pool_id === null || !data.pools.has(spawn.pool_id)) continue;
+    const points = byPool.get(spawn.pool_id) ?? [];
+    points.push(spawn);
+    byPool.set(spawn.pool_id, points);
+  }
+  let spawns: Map<number, CreatureSpawn> | null = null;
+  for (const [poolId, points] of byPool) {
+    const extra = Math.min(MAX_POOL_COPIES, data.pools.get(poolId)!.max_active - points.length);
+    if (extra <= 0) continue;
+    spawns ??= new Map([...data.spawns].filter(([, spawn]) => spawn.pool_copy_of === undefined));
+    points.sort((a, b) => a.id - b.id);
+    for (let j = 0; j < extra; j++) {
+      const of = points[j % points.length];
+      const id = POOL_COPY_ID_BASE + poolId * (MAX_POOL_COPIES + 1) + j;
+      spawns.set(id, { ...of, id, pool_copy_of: of.id, pool_copy_index: Math.floor(j / points.length) + 1 });
+    }
+  }
+  return spawns ? { ...data, spawns } : data;
+}
+
+/** How far apart the creatures of one spawn point's extra slots stand. */
+const SPREAD_STEP = 24;
+const SPREAD_DIRS: ReadonlyArray<readonly [number, number]> = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]];
+
+/**
+ * Where the creature of a spawn point's nth extra slot stands: a free spot in a ring around the point, the same
+ * every time. Falls back to the point itself when no nearby spot can be stood on.
+ */
+export function spreadPoint(
+  home: { x: number; y: number },
+  index: number,
+  canStand?: (to: { x: number; y: number }) => boolean
+): { x: number; y: number } {
+  if (index <= 0 || !canStand) return home;
+  const start = (index - 1) % SPREAD_DIRS.length;
+  const firstRing = 1 + Math.floor((index - 1) / SPREAD_DIRS.length);
+  for (let ring = firstRing; ring < firstRing + 3; ring++) {
+    for (let d = 0; d < SPREAD_DIRS.length; d++) {
+      const [dx, dy] = SPREAD_DIRS[(start + d) % SPREAD_DIRS.length];
+      const to = { x: home.x + dx * ring * SPREAD_STEP, y: home.y + dy * ring * SPREAD_STEP };
+      if (canStand(to)) return to;
+    }
+  }
+  return home;
+}
 
 /** Whether two map -> layer-id sets hold exactly the same layers. */
 function sameLayers(a: Map<string, Set<string>>, b: Map<string, Set<string>>): boolean {
@@ -157,9 +217,9 @@ export class CreatureSpawner {
     // A foreign creature is gone here for good; its home is told to respawn it, which its own slot check may refuse.
     for (const id of [...this.foreign.keys()]) this.despawn(id, now);
     this.liveByLayer.clear();
-    this.data = data;
+    this.data = withPoolCopies(data);
     this.perLayerSpawnsByMap.clear();
-    for (const spawn of data.spawns.values()) {
+    for (const spawn of this.data.spawns.values()) {
       if (spawn.layer_policy === "shared") {
         this.schedule(spawn.id, null, now);
       } else {
@@ -173,9 +233,9 @@ export class CreatureSpawner {
   }
 
   updateData(data: SpawnerData, now: number): void {
-    this.data = data;
+    this.data = withPoolCopies(data);
     this.perLayerSpawnsByMap.clear();
-    for (const spawn of data.spawns.values()) {
+    for (const spawn of this.data.spawns.values()) {
       if (spawn.layer_policy === "shared") {
         if (!this.isKnown(slotKey(spawn.id, null))) this.schedule(spawn.id, null, now);
       } else {
@@ -187,7 +247,7 @@ export class CreatureSpawner {
     this.reconcileLayers(now);
     // A deleted spawn point's creature is gone for good, also one that is away.
     for (const slot of this.awaySlots()) {
-      if (!data.spawns.has(slot.spawnId)) this.releaseAway(slot.instanceId, now, { respawn: false });
+      if (!this.data.spawns.has(slot.spawnId)) this.releaseAway(slot.instanceId, now, { respawn: false });
     }
     // A skipped spawn point may have been moved into a block this node spawns in.
     this.reviewOwnership(now);
@@ -349,6 +409,14 @@ export class CreatureSpawner {
       if (first) return { x: first.x, y: first.y };
     }
     return { x: spawn.x, y: spawn.y };
+  }
+
+  /** Where a slot's creature starts and calls home: a pool's extra slot stands a little away from its spawn point. */
+  private startOf(spawn: CreatureSpawn): { x: number; y: number } {
+    const home = this.homeOf(spawn);
+    const canStand = this.hooks.canStand;
+    if (!spawn.pool_copy_index || !canStand) return home;
+    return spreadPoint(home, spawn.pool_copy_index, (to) => canStand(spawn.map, home, to));
   }
 
   getLiveInstanceId(spawnId: number, layerId: string | null = null): number | undefined {
@@ -818,7 +886,7 @@ export class CreatureSpawner {
 
     const level = rollLevel(template, this.r);
     const maxHealth = computeMaxHealth(template, level);
-    const { x: homeX, y: homeY } = this.homeOf(spawn);
+    const { x: homeX, y: homeY } = this.startOf(spawn);
     const instance: CreatureInstance = {
       id,
       templateId: template.id,

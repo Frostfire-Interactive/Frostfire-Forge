@@ -46,7 +46,7 @@ import { COMBAT_TEXT_KINDS, CreatureCombatSystem, type CombatText, type Forwarde
 import { NavGridCache } from "./navgrid";
 import registry from "./registry";
 import repository, { CACHE_KEYS } from "./repository";
-import { CreatureSpawner, isOutOfCombat, type SpawnerData } from "./spawner";
+import { CreatureSpawner, isOutOfCombat, withPoolCopies, type SpawnerData } from "./spawner";
 import { bossCount, copyInstances, scaleSpellDamage } from "./copyspawn";
 import { nextEntityId } from "../../cluster/entityids";
 import { isCopyKey } from "../dungeons/copykey";
@@ -376,6 +376,10 @@ export const spawner = new CreatureSpawner(registry, {
   onForeignGone: (instance, home, opts) => creatureHandoff.died(instance.id, instance.templateId, home, opts),
   playersInBlock: (layerId, x, y) => layerManager.countInBlock(layerId, blockOf(x, y)),
   spawnsHere,
+  canStand: (map, from, to) => {
+    const grid = navGrids.get(map);
+    return !!grid && grid.isWalkable(to.x, to.y) && grid.canTraverse(from, to);
+  },
 });
 
 onBlocksChanged(() => spawner.reviewOwnership(Date.now()));
@@ -493,19 +497,21 @@ async function buildSpawnerData(): Promise<SpawnerData> {
   patrolPaths = new Map(ppList.map((p) => [p.id, p]));
   await refreshAbilities();
   await refreshSpells();
-  linkGroups = new Map();
-  for (const s of sList) {
-    if (s.link_group_id == null) continue;
-    const list = linkGroups.get(s.link_group_id) ?? [];
-    list.push(s.id);
-    linkGroups.set(s.link_group_id, list);
-  }
-  return {
+  const data: SpawnerData = {
     templates,
     spawns: new Map(sList.map((s) => [s.id, s])),
     pools: new Map(pList.map((p) => [p.id, p])),
     patrolPaths,
   };
+  // A pool's extra slots (the spawner adds the same ones) pull and are pulled with their spawn point's link group.
+  linkGroups = new Map();
+  for (const s of withPoolCopies(data).spawns.values()) {
+    if (s.link_group_id == null) continue;
+    const list = linkGroups.get(s.link_group_id) ?? [];
+    list.push(s.id);
+    linkGroups.set(s.link_group_id, list);
+  }
+  return data;
 }
 
 /** Maps another system (gathering) needs a nav grid for, besides those with creature spawns. */
@@ -612,6 +618,8 @@ export async function applyDataChange(change: CreatureDataChange): Promise<void>
     const affected =
       templateIds.has(creature.templateId) ||
       spawnIds.has(creature.spawnId) ||
+      // A pool's extra slot follows its spawn point.
+      (spawn?.pool_copy_of !== undefined && spawnIds.has(spawn.pool_copy_of)) ||
       (spawn?.patrol_path_id != null && pathIds.has(spawn.patrol_path_id));
     if (!affected || creature.state === AIState.DEAD) continue;
     refreshed++;

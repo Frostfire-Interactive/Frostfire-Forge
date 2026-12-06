@@ -28,6 +28,8 @@ function here() {
       tileSounds: (data: any) => ({ sounds: data.tilesets }),
       tileFootprints: (data: any) => ({ footprints: data.tilesets }),
       tileWaves: (data: any) => ({ waves: data.tilesets }),
+      tileSnow: (data: any) => ({ snow: data.tilesets }),
+      tileReflect: (data: any) => ({ reflect: data.tilesets }),
       fishingTiles: (data: any) => ({ fishing: data.tilesets }),
     },
     fishing: {
@@ -97,7 +99,7 @@ describe("news from another node", () => {
 
 test("each save sends the tiles to the region", () => {
   expect(fn("async function tileDataChanged(")).toContain(`tellPeers("tile-data", change)`);
-  for (const [start, kind] of [['case "SAVE_TILE_SOUNDS": {', "sounds"], ['case "SAVE_TILE_FOOTPRINTS": {', "footprints"], ['case "SAVE_TILE_WAVES": {', "waves"], ['case "FISHING_EDITOR_SAVE": {', "fishing"]]) {
+  for (const [start, kind] of [['case "SAVE_TILE_SOUNDS": {', "sounds"], ['case "SAVE_TILE_FOOTPRINTS": {', "footprints"], ['case "SAVE_TILE_WAVES": {', "waves"], ['case "SAVE_TILE_SNOW": {', "snow"], ['case "SAVE_TILE_REFLECT": {', "reflect"], ['case "FISHING_EDITOR_SAVE": {', "fishing"]]) {
     const body = cut(receiver, start, /\n {8}break;\r?\n {6}\}/);
     expect(body).toContain(`tileDataChanged({ kind: "${kind}"`);
     expect(body).not.toContain("playerCache.list()");

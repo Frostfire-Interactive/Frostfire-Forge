@@ -643,6 +643,9 @@ describe("observer stats", () => {
     expect(none).toBe(stranger);
     expect(parse(stranger)).toEqual({ target: "7", stats: observerStats(stats) });
     expect("xp" in parse(stranger).stats).toBe(false);
+    // A party member out of view finds the player by name.
+    expect(parse(frames.forParty())).toEqual(parse(packetManager.updateStats({ target: "7", username: "ann", stats })[0]));
+    expect(frames.forParty()).toBe(frames.forParty());
   });
 
   test("the inspect window's fields stay, so a window open on the player shows the same numbers", () => {
@@ -674,5 +677,23 @@ describe("observer stats", () => {
   test("a field the player lacks is not invented", () => {
     const out = observerStats({ health: 1, stamina: 2, total_max_health: 3, total_max_stamina: 4 });
     expect(Object.keys(out)).toEqual(["health", "stamina", "total_max_health", "total_max_stamina"]);
+  });
+});
+
+describe("players' combat state for viewers", () => {
+  const parse = (b: Uint8Array) => JSON.parse(dec.decode(b));
+  const spawn = (over: any = {}) => ({
+    id: "7", userid: 1, username: "ann", location: { map: "main", x: 1, y: 2, direction: "down" },
+    stats: { health: 10, total_max_health: 10, stamina: 5, total_max_stamina: 5 }, ...over,
+  });
+
+  test("a spawn says when the player is in combat, and says nothing otherwise", () => {
+    expect(parse(packetManager.spawnPlayer(spawn({ combat: true }))[0]).data.combat).toBe(true);
+    expect("combat" in parse(packetManager.spawnPlayer(spawn({ combat: false }))[0]).data).toBe(false);
+  });
+
+  test("PLAYER_COMBAT carries the id and the flag", () => {
+    expect(parse(packetManager.playerCombat({ id: "7", combat: true })[0])).toEqual({ type: "PLAYER_COMBAT", data: { id: "7", combat: true } });
+    expect(parse(packetManager.playerCombat({ id: "7", combat: false })[0]).data.combat).toBe(false);
   });
 });

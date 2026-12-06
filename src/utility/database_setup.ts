@@ -556,7 +556,8 @@ const createParticleTable = async () => {
       affected_by_time INT DEFAULT 0,
       time_on VARCHAR(5) DEFAULT NULL,
       time_off VARCHAR(5) DEFAULT NULL,
-      image VARCHAR(255) DEFAULT NULL
+      image VARCHAR(255) DEFAULT NULL,
+      blend VARCHAR(16) NOT NULL DEFAULT 'light'
     )
   `;
   await query(sql);
@@ -1340,6 +1341,20 @@ const createCreatureTables = async () => {
     tile_id INT NOT NULL,
     style VARCHAR(16) NOT NULL,
     strength INT NOT NULL,
+    PRIMARY KEY (tileset, tile_id)
+  )`);
+  await query(`CREATE TABLE IF NOT EXISTS tile_snow (
+    tileset VARCHAR(64) NOT NULL,
+    tile_id INT NOT NULL,
+    PRIMARY KEY (tileset, tile_id)
+  )`);
+  await query(`CREATE TABLE IF NOT EXISTS tile_snow_options (
+    option_key VARCHAR(64) NOT NULL PRIMARY KEY,
+    value TEXT NOT NULL
+  )`);
+  await query(`CREATE TABLE IF NOT EXISTS tile_reflect (
+    tileset VARCHAR(64) NOT NULL,
+    tile_id INT NOT NULL,
     PRIMARY KEY (tileset, tile_id)
   )`);
   await query(`CREATE TABLE IF NOT EXISTS fishing_tiles (
