@@ -20,6 +20,7 @@ import { levelLimit as xpLevelLimit } from "./xpshown";
 import permissions from "./permissions";
 import { characterIdOf, needCharacterId, siblingNamesOf } from "./characterids";
 import { hasName, sameName } from "../modules/names";
+import { readSubscribedFlag } from "./subscriptions";
 const defaultMap = settings.default_map?.replace(".json", "") || "main";
 
 interface AccountRow {
@@ -182,8 +183,8 @@ let subscribedWarnedAt = 0;
 
 async function readSubscribed(username: string): Promise<boolean> {
   try {
-    const rows = (await query("SELECT subscribed FROM accounts WHERE username = ?", [username])) as { subscribed: unknown }[];
-    return Number(rows?.[0]?.subscribed) === 1;
+    // (a subscription granted from the control panel ends on its date, and is not counted past it)
+    return await readSubscribedFlag(username);
   } catch (error) {
     if (Date.now() - subscribedWarnedAt > 60_000) {
       subscribedWarnedAt = Date.now();

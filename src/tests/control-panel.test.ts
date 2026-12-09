@@ -216,6 +216,8 @@ afterAll(() => {
 });
 
 type Needs = { command: string; groups?: string[][]; role?: boolean; confirm?: boolean };
+/** The actions that run no chat command: each does its own work. */
+const PANEL_ONLY = ["auction_cancel", "player.subscription.grant", "player.subscription.revoke", "server.subscription.mode", "server.stripe.save", "server.stripe.clear"];
 const COMMAND_RULE = ["admin.permission", "admin.*"];
 const RULES: Record<string, Needs> = {
   "self.noclip": { command: "NOCLIP", role: true },
@@ -343,8 +345,8 @@ describe("who may use the control panel", () => {
 
 describe("each control keeps its command's permission rule", () => {
   test("the table covers every action, and every action names a command the receiver has", () => {
-    // (the auction cancel is no chat command: it is covered under "the auction house section")
-    expect(Object.keys(panel.ACTIONS).filter((action) => action !== "auction_cancel").sort()).toEqual(Object.keys(RULES).sort());
+    // (the panel's own actions are no chat command: covered under their own sections)
+    expect(Object.keys(panel.ACTIONS).filter((action) => !PANEL_ONLY.includes(action)).sort()).toEqual(Object.keys(RULES).sort());
     for (const [action, needs] of Object.entries(RULES)) {
       expect(panel.ACTIONS[action].command).toBe(needs.command);
       expect(!!panel.ACTIONS[action].confirm).toBe(!!needs.confirm);
@@ -401,7 +403,7 @@ describe("each control keeps its command's permission rule", () => {
 
   test("what the viewer may do is sent with the full panel, by action", async () => {
     const can = await panel.capabilities(mod);
-    expect(Object.keys(can).sort()).toEqual([...Object.keys(RULES), "auction_cancel", "auctions", "player.summon.admins", "query.auction_list", "query.lootTables", "query.moderation", "query.permissions", "query.reports", "query.trades"].sort());
+    expect(Object.keys(can).sort()).toEqual([...Object.keys(RULES), ...PANEL_ONLY, "auctions", "player.summon.admins", "query.auction_list", "query.lootTables", "query.moderation", "query.permissions", "query.reports", "query.stripe", "query.subscription", "query.trades"].sort());
     const yes = Object.keys(can).filter((name) => can[name]).sort();
     expect(yes).toEqual(["player.ban", "player.kick", "self.noclip", "self.stealth"]);
     expect((await panel.capabilities(boss))["player.summon.admins"]).toBe(true);
@@ -1356,6 +1358,47 @@ describe("the auction house section", () => {
 
   test("the cancel control names no chat command: it does its own work", () => {
     expect((panel.ACTIONS as Row).auction_cancel.command).toBeUndefined();
+  });
+});
+
+describe("the subscription and Stripe controls", () => {
+  const REFUSED = "You don't have permission to do that.";
+  const SUBSCRIPTION = ["player.subscription.grant", "player.subscription.revoke", "query.subscription", "server.subscription.mode"];
+  const STRIPE = ["server.stripe.save", "server.stripe.clear", "query.stripe"];
+
+  test("a player's subscription opens with admin.subscription, the Stripe keys with admin.stripe, both with admin.*", async () => {
+    const sees = async (actor: any, names: string[]) => { const can = await panel.capabilities(actor); return names.map((name) => can[name]); };
+    expect(await sees(holder(["admin.subscription"]), [...SUBSCRIPTION, ...STRIPE])).toEqual([true, true, true, true, false, false, false]);
+    expect(await sees(holder(["admin.stripe"]), [...SUBSCRIPTION, ...STRIPE])).toEqual([false, false, false, false, true, true, true]);
+    expect(await sees(boss, [...SUBSCRIPTION, ...STRIPE])).toEqual([true, true, true, true, true, true, true]);
+    expect(await sees(mod, [...SUBSCRIPTION, ...STRIPE])).toEqual([false, false, false, false, false, false, false]);
+  });
+
+  test("without the permission each is refused, and nothing is written", async () => {
+    const lacking = holder(["admin.whitelist", "admin.mute", "server.*", "tools.*"]);
+    for (const [action, data] of [
+      ["player.subscription.grant", { target: "cp_hero", ends: null }],
+      ["player.subscription.revoke", { target: "cp_hero" }],
+      ["server.subscription.mode", { on: false }],
+      ["server.stripe.save", { secretKey: "sk_test_51ExampleKey", webhookSecret: "whsec_Example", priceId: "price_1" }],
+      ["server.stripe.clear", {}],
+    ] as const) {
+      const refused = await act(lacking, action, { ...data, confirm: true });
+      expect(refused.errors).toEqual([REFUSED]);
+    }
+    expect((await act(holder(["admin.subscription"]), "server.stripe.clear", { confirm: true })).errors).toEqual([REFUSED]);
+    expect((await act(holder(["admin.stripe"]), "player.subscription.revoke", { target: "cp_hero", confirm: true })).errors).toEqual([REFUSED]);
+    expect(queries.filter((sql) => /subscri/i.test(sql))).toEqual([]);
+    expect(ran).toEqual([]);
+  });
+
+  test("taking a subscription away and removing the Stripe keys ask first", async () => {
+    expect((panel.ACTIONS as Row)["player.subscription.revoke"].confirm).toBe(true);
+    expect((panel.ACTIONS as Row)["server.stripe.clear"].confirm).toBe(true);
+    expect((panel.ACTIONS as Row)["player.subscription.grant"].confirm).toBeFalsy();
+    // (switching the mode is undone by switching it back: no dialog)
+    expect((panel.ACTIONS as Row)["server.subscription.mode"].confirm).toBeFalsy();
+    for (const action of PANEL_ONLY) expect((panel.ACTIONS as Row)[action].command).toBeUndefined();
   });
 
   test("an auction that is not a whole number is not looked up", async () => {

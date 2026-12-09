@@ -2862,6 +2862,10 @@ export async function transitionPlayerToMap(
     log.debug(`Warp of ${player.username} into ${owner}'s block: handoff ${result}, warped here instead`);
   }
 
+  // The client spawns the player standing on the map it loads: a walk still going (an admin warp clicked mid-walk)
+  // would step them on across it, shown idle. A portal has stopped it already.
+  if (player.moving || gameLoop.isPlayerMoving(player.id)) await forceStopPlayerMovement(player);
+
   loot.cancelCleanup(player.username);
   player._dungeonChoice = undefined;
 

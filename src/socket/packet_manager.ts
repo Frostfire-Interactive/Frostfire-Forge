@@ -502,6 +502,8 @@ export const packetManager = {
     view.setInt32(5, x, true);
     view.setInt32(9, y, true);
     packetData[13] = direction | (stealth << 4);
+    // A jump (a teleport) the mover walks on from: the client keeps them walking, not standing (1), else 0.
+    packetData[14] = data.w === 1 ? 1 : 0;
 
     const serverSendTime = Date.now();
     view.setUint32(15, Math.floor(serverSendTime / 1000), true);

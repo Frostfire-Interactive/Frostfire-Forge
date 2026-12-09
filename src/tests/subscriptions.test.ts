@@ -175,3 +175,142 @@ describe("the flag at login", () => {
     expect(((await loginOf("login_free")) as any).isSubscribed).toBe(false);
   });
 });
+
+describe("subscription mode, switched apart from the Stripe settings", () => {
+  test("a status table from before the switch gets it, switched on, so nothing changes until an admin turns it off", async () => {
+    db.run("CREATE TABLE subscription_status (id INTEGER NOT NULL PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)");
+    db.run("INSERT INTO subscription_status (id, enabled, updated_at) VALUES (1, 1, 5)");
+    expect(await subs.ensureSubscriptionSchema()).toBe(true);
+    expect(db.query("SELECT id, enabled, active FROM subscription_status").all()).toEqual([{ id: 1, enabled: 1, active: 1 }]);
+    // Run again: still the one column, and the row as it was.
+    expect(await subs.ensureSubscriptionSchema()).toBe(true);
+    expect(db.query("SELECT id, enabled, active FROM subscription_status").all()).toEqual([{ id: 1, enabled: 1, active: 1 }]);
+  });
+
+  test("a new status table has it, switched on", async () => {
+    await subs.ensureSubscriptionSchema();
+    expect(db.query("SELECT id, enabled, active FROM subscription_status").all()).toEqual([{ id: 1, enabled: 0, active: 1 }]);
+  });
+
+  test("switched off, nobody is locked though Stripe is set up; switched on again, the locks bite", async () => {
+    await subs.ensureSubscriptionSchema();
+    await subs.setLock("chat", true);
+    await tick(1);
+    expect(subs.refusal(unpaid, "chat")).not.toBeNull();
+    expect(subs.subscriptionState().active).toBe(true);
+
+    const off = await subs.setSubscriptionMode(false, "ann");
+    expect(off.success).toBe(true);
+    expect(off.message).toContain("off");
+    expect(subs.refusal(unpaid, "chat")).toBeNull();
+    // Stripe stays set up, and the locks stay ticked: only the switch moved.
+    expect(subs.subscriptionState()).toMatchObject({ enabled: true, active: false, locks: ["chat"] });
+    expect(db.query("SELECT enabled, active FROM subscription_status WHERE id = 1").get()).toEqual({ enabled: 1, active: 0 });
+
+    expect((await subs.setSubscriptionMode(true, "ann")).success).toBe(true);
+    expect(subs.refusal(unpaid, "chat")).not.toBeNull();
+    expect(db.query("SELECT enabled, active FROM subscription_status WHERE id = 1").get()).toEqual({ enabled: 1, active: 1 });
+  });
+
+  test("the Gateway turning Stripe off and on leaves the switch where an admin put it", async () => {
+    await subs.ensureSubscriptionSchema();
+    await subs.setLock("trade", true);
+    await tick(1);
+    await subs.setSubscriptionMode(false, "ann");
+    await tick(0);
+    await tick(1);
+    expect(subs.subscriptionState().active).toBe(false);
+    expect(subs.refusal(unpaid, "trade")).toBeNull();
+  });
+
+  test("switching to where it stands already says so and writes nothing", async () => {
+    await subs.ensureSubscriptionSchema();
+    await tick(1);
+    queries.length = 0;
+    const same = await subs.setSubscriptionMode(true, "ann");
+    expect(same.success).toBe(true);
+    expect(same.message).toContain("already on");
+    expect(queries.filter((sql) => /^\s*UPDATE/i.test(sql))).toEqual([]);
+  });
+
+  test("on a database without the subscription tables nothing is changed", async () => {
+    db.close();
+    await subs.ensureSubscriptionSchema();
+    expect((await subs.setSubscriptionMode(false, "ann")).success).toBe(false);
+    db = new Database(":memory:");
+  });
+});
+
+describe("a subscription changed at the Gateway reaches the players online at once", () => {
+  // A cancel in Stripe reached the account (the Gateway writes it), but a running engine read it only at its next
+  // save, and kept the player in meanwhile. The Gateway notes each change in subscription_changes; read every few
+  // seconds here, each is applied to the player online (applyLiveSubscription: told, and let go if Log In is locked).
+  test("the change list is made with the other subscription tables", async () => {
+    await subs.ensureSubscriptionSchema();
+    const made = db.query("SELECT sql FROM sqlite_master WHERE name = 'subscription_changes'").get() as { sql: string } | null;
+    expect(made?.sql).toContain("account_id");
+    expect(made?.sql).toContain("subscribed");
+  });
+
+  test("the first read only marks where to start; each change after it is read once, with the account's name", async () => {
+    await subs.ensureSubscriptionSchema();
+    db.run("INSERT INTO accounts (username) VALUES ('ann'), ('bo')");
+    db.run("INSERT INTO subscription_changes (account_id, subscribed, created_at) VALUES (1, 1, 0)");
+    subs.forgetSubscriptionChangesRead();
+    expect(await subs.readSubscriptionChanges()).toEqual([]);
+    db.run("INSERT INTO subscription_changes (account_id, subscribed, created_at) VALUES (1, 0, 0), (2, 1, 0)");
+    expect(await subs.readSubscriptionChanges()).toEqual([{ username: "ann", subscribed: false }, { username: "bo", subscribed: true }]);
+    expect(await subs.readSubscriptionChanges()).toEqual([]);
+  });
+
+  test("they are read every five seconds, and applied to the player online", () => {
+    const { readFileSync } = require("node:fs") as typeof import("node:fs");
+    const { join } = require("node:path") as typeof import("node:path");
+    const source = (file: string) => readFileSync(join(import.meta.dir, file), "utf8").replace(/\r\n/g, "\n");
+    expect(source("../systems/subscriptions.ts")).toContain("export const SUBSCRIPTION_CHANGES_EVERY_MS = 5000;");
+    expect(source("../socket/handlers/commands.ts")).toContain("followSubscriptionChanges((username, subscribed) => applyLiveSubscription(username, subscribed));");
+    for (const setup of ["../utility/database_setup.ts", "../utility/database_setup_sqlite.ts"]) expect(source(setup)).toContain("CREATE TABLE IF NOT EXISTS subscription_changes (");
+  });
+});
+
+describe("a subscription that ends logs the player out", () => {
+  // Told it had ended, the player stayed in: only a locked Log In let them go, and never an admin. Now an end while
+  // subscriptions are on (Stripe set up, mode on) logs anyone out, whatever the locks.
+  test("an end logs out while subscriptions are on, admin or not, Log In locked or not", async () => {
+    await subs.ensureSubscriptionSchema();
+    await tick(1);
+    expect(subs.subscriptionEndLogsOut(true, false)).toBe(true);
+    // (a player whose flag was never read is taken as subscribed until told)
+    expect(subs.subscriptionEndLogsOut(undefined, false)).toBe(true);
+  });
+
+  test("not when nothing ended: still subscribed, or already not", async () => {
+    await subs.ensureSubscriptionSchema();
+    await tick(1);
+    expect(subs.subscriptionEndLogsOut(true, true)).toBe(false);
+    expect(subs.subscriptionEndLogsOut(false, true)).toBe(false);
+    expect(subs.subscriptionEndLogsOut(false, false)).toBe(false);
+  });
+
+  test("not while subscriptions are off: Stripe not set up, or mode switched off", async () => {
+    await subs.ensureSubscriptionSchema();
+    await tick(0);
+    expect(subs.subscriptionEndLogsOut(true, false)).toBe(false);
+    await tick(1);
+    expect((await subs.setSubscriptionMode(false, "ann")).success).toBe(true);
+    await subs.refreshSubscriptions();
+    expect(subs.subscriptionEndLogsOut(true, false)).toBe(false);
+  });
+
+  test("the live change and the save both go by it", () => {
+    const { readFileSync } = require("node:fs") as typeof import("node:fs");
+    const { join } = require("node:path") as typeof import("node:path");
+    const source = (file: string) => readFileSync(join(import.meta.dir, file), "utf8").replace(/\r\n/g, "\n");
+    const live = source("../socket/handlers/commands.ts");
+    const at = live.indexOf("export function applyLiveSubscription(");
+    const body = live.slice(at, live.indexOf("followServerOrders(", at));
+    expect(body).toContain("const logsOut = subscriptionEndLogsOut(online.isSubscribed, subscribed);");
+    expect(body).toContain("void player.kick(online.username, online.wt);");
+    expect(source("../socket/server.ts")).toContain("const logsOut = subscribed !== undefined && subscriptionEndLogsOut(row.isSubscribed, subscribed);");
+  });
+});

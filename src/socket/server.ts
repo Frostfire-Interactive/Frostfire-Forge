@@ -90,7 +90,7 @@ import { saveLeavingEffects, saveLeavingState } from "./leavesave.ts";
 import effectManager from "../services/effectmanager";
 import { GatewayClient, resolveUseSSL } from "../modules/gateway-client.ts";
 import { isWhitelistEnabled, loadRealmWhitelist, onWhitelistSwitch, whitelistRealm } from "../services/whitelist.ts";
-import { ensureSubscriptionSchema, refreshSubscriptions, subscriptionsReady, refusal as subscriptionRefusal } from "../systems/subscriptions.ts";
+import { countsAsSubscribed, ensureSubscriptionSchema, refreshSubscriptions, subscriptionEndLogsOut, subscriptionsReady, refusal as subscriptionRefusal } from "../systems/subscriptions.ts";
 import loot from "../systems/loot";
 import creatures from "../systems/creatures";
 import gathering from "../systems/gathering";
@@ -1625,7 +1625,7 @@ listener.on(Events.SAVE, async () => {
       const withSubscribed = subscriptionsReady();
       const dbResults = await query(
         withSubscribed
-          ? "SELECT id, session_id, subscribed FROM accounts WHERE id IN (?)"
+          ? "SELECT id, session_id, subscribed, subscription_ends, stripe_customer_id FROM accounts WHERE id IN (?)"
           : "SELECT id, session_id FROM accounts WHERE id IN (?)",
         [userIds]
       ) as any[];
@@ -1634,7 +1634,8 @@ listener.on(Events.SAVE, async () => {
       const dbSubscribedMap = new Map<string, boolean>();
       for (const r of dbResults) {
         dbSessionMap.set(String(r.id ?? ""), String(r.session_id ?? ""));
-        if (withSubscribed) dbSubscribedMap.set(String(r.id ?? ""), Number(r.subscribed) === 1);
+        // (a subscription granted from the control panel stops counting once its end date has passed)
+        if (withSubscribed) dbSubscribedMap.set(String(r.id ?? ""), countsAsSubscribed(r));
       }
 
       for (const [playerId, row] of nonGuestPlayers) {
@@ -1649,12 +1650,14 @@ listener.on(Events.SAVE, async () => {
         }
         // A subscription paid for (or ended) while the player is online: the Gateway wrote the account, so take it from there.
         const subscribed = dbSubscribedMap.get(String(row.userid));
+        // (an end the change list did not bring: it logs out here, as applyLiveSubscription does)
+        const logsOut = subscribed !== undefined && subscriptionEndLogsOut(row.isSubscribed, subscribed);
         if (subscribed !== undefined) row.isSubscribed = subscribed;
-        // Ended while online, and logging in is locked: the same as being refused at the login.
-        if (subscribed === false && subscriptionRefusal(row, "login")) {
-          log.info(`[Subscriptions] Disconnecting ${row.username} - not subscribed, and logging in is locked`);
+        // Ended while online, or not subscribed while logging in is locked: the same as being refused at the login.
+        if (subscribed === false && (logsOut || subscriptionRefusal(row, "login"))) {
+          log.info(`[Subscriptions] Disconnecting ${row.username} - ${logsOut ? "their subscription ended" : "not subscribed, and logging in is locked"}`);
           try {
-            if (row.wt?.readyState === 1) sendPacket(row.wt, packetManager.notify({ message: subscriptionRefusal(row, "login") ?? "" }));
+            if (row.wt?.readyState === 1) sendPacket(row.wt, packetManager.notify({ message: logsOut ? "Your subscription has ended." : subscriptionRefusal(row, "login") ?? "" }));
           } catch {
             // The connection is going anyway.
           }

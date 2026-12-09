@@ -25,6 +25,10 @@ export interface ServerOrderDeps {
   share(order: ServerOrder): void;
   /** Everyone is out: ends this node. */
   finish(reason: string): Promise<void>;
+  /** A player's subscription changed elsewhere: they have it (or not) now, if they are on this node. */
+  subscription?(username: string, subscribed: boolean): void;
+  /** The Stripe settings changed elsewhere: whether the locks bite is read again. */
+  subscriptionsChanged?(): void;
 }
 
 function tellAll(message: string, deps: ServerOrderDeps): void {
@@ -120,6 +124,12 @@ export function followServerOrder(order: ServerOrder, deps: ServerOrderDeps): vo
       return;
     case "whitelist":
       void followWhitelist(order);
+      return;
+    case "subscription":
+      if (typeof order.username === "string" && typeof order.subscribed === "boolean") deps.subscription?.(order.username, order.subscribed);
+      return;
+    case "subscriptions":
+      deps.subscriptionsChanged?.();
       return;
   }
 }

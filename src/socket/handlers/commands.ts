@@ -56,7 +56,7 @@ import { packetManager } from "../packet_manager";
 import { randomBytes } from "../../modules/hash";
 import { reloadMap } from "../../modules/assetloader";
 import { resetCooldowns } from "../../systems/cooldowns";
-import { setLock as setSubscriptionLock, isLockId as isSubscriptionLock, subscriptionState } from "../../systems/subscriptions";
+import { setLock as setSubscriptionLock, isLockId as isSubscriptionLock, subscriptionState, onSubscriptionChanged, onSubscriptionSettingsChanged, followSubscriptionChanges, subscriptionEndLogsOut, refreshSubscriptions } from "../../systems/subscriptions";
 import { forgetLook } from "../looks";
 import { summonMove } from "../summonmove";
 import { maxCommandLength, TORNADO, bumpStateRevision, busyNote, channelLineOk, chatHearing, chatLinksOf, chatRateOk, defaultMap, despawnBatchQueue, destinationLayerFor, draggedPlayersMap, filterPlayersByMap, getAnimationNameForDirection, guardedAction, guildDone, guildEditOk, handlePlayerDeath, isCiphertext, kickedFromGuild, mapPropertiesCache, maps, noticeRegion, offerInvitation, officerChat, panelCommands, panelHears, pushGuild, queueSpawnForReceivers, resolvedWeatherCache, reviveDeps, resyncNpcChunks, rowOf, sendAnimationTo, sendIgnoreAnswer, sendPacket, sendReport, sendToWholeMap, spawnBatchQueue, stateRevision, subscriptionLocked, takeInMapChange, transitionPlayerToMap, weatherShown, withSender, worldsCache } from "../receiver";
@@ -95,11 +95,39 @@ function serverOrderDeps(): ServerOrderDeps {
       await drainQueries();
       await gracefulShutdown(reason);
     },
+    subscription: (username, subscribed) => applyLiveSubscription(username, subscribed),
+    subscriptionsChanged: () => void refreshSubscriptions(),
   };
+}
+
+/**
+ * A subscription given or taken away from the control panel, for a player on this node: the locks follow it at once.
+ * One taken away while logging in is locked is let go, as the save does for one whose subscription ran out.
+ */
+export function applyLiveSubscription(username: string, subscribed: boolean): void {
+  const online = playerCache.getByUsername(username);
+  if (!online || online.isGuest) return;
+  const changed = online.isSubscribed !== subscribed;
+  // An end logs anyone out while subscriptions are on, admins too (subscriptionEndLogsOut).
+  const logsOut = subscriptionEndLogsOut(online.isSubscribed, subscribed);
+  online.isSubscribed = subscribed;
+  if (!changed || online.wt?.readyState !== 1) return;
+  sendPacket(online.wt, packetManager.notify({ message: subscribed ? "You are now subscribed." : "Your subscription has ended." }));
+  if (logsOut) {
+    log.info(`[Subscriptions] Disconnecting ${online.username} - their subscription ended`);
+    void player.kick(online.username, online.wt);
+  }
 }
 
 followServerOrders((order) => followServerOrder(order, serverOrderDeps()));
 shareWhitelistChanges((change) => void sendServerOrder({ what: "whitelist", ...change }));
+onSubscriptionChanged((username, subscribed) => {
+  applyLiveSubscription(username, subscribed);
+  void sendServerOrder({ what: "subscription", username, subscribed });
+});
+onSubscriptionSettingsChanged(() => void sendServerOrder({ what: "subscriptions" }));
+// A subscription paid or ended at the Gateway (Stripe): the player online has it, or not, within seconds.
+followSubscriptionChanges((username, subscribed) => applyLiveSubscription(username, subscribed));
 
 /** Joins what an admin ordered of the region before this node started. */
 export async function catchUpServerOrders(): Promise<void> {
@@ -1998,7 +2026,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             if (subscriptionMode === "list") {
               const state = subscriptionState();
               sendPacket(wt, packetManager.notify({
-                message: `Subscriptions are ${state.enabled ? "on" : "off (the Gateway has no Stripe settings, so nothing is locked)"}. Locked for players who are not subscribed: ${state.locks.length ? state.locks.join(", ") : "nothing"}`,
+                message: `Subscriptions are ${!state.enabled ? "off (the Gateway has no Stripe settings, so nothing is locked)" : !state.active ? "off (subscription mode is switched off in the control panel, so nothing is locked)" : "on"}. Locked for players who are not subscribed: ${state.locks.length ? state.locks.join(", ") : "nothing"}`,
               }));
               sendPacket(wt, packetManager.notify({
                 message: `Locks: ${state.options.map((option) => option.id).join(", ")}`,

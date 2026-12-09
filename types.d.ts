@@ -957,6 +957,9 @@ declare type ControlPanelResults =
   | { kind: "moderation"; target: string; mute: Nullable<import("./src/systems/mutes").Mute>; openReports: number }
   | { kind: "reports"; open: import("./src/systems/reports").Report[]; resolved: import("./src/systems/reports").Report[] }
   | { kind: "trades"; target: string; trades: import("./src/systems/tradelog").TradeRecord[] }
+  /** Null when there is no such account or subscriptions are not set up on the database. */
+  | { kind: "subscription"; target: string; subscription: Nullable<import("./src/systems/subscriptions").AccountSubscription> }
+  | { kind: "stripe"; settings: import("./src/systems/subscriptions").StripeSettingsView }
   | { kind: "auction_list"; text: string; seller: string; state: string; page: number; pages: number; rows: import("./src/systems/auctions").AuctionRow[] }
   | { kind: "lootTables"; tables: Array<{ id: number; name: string; items: Array<{ id: number; item_name: string; min_quantity: number; max_quantity: number; drop_chance: number; quality: string }> }> };
 

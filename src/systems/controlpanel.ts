@@ -10,7 +10,7 @@ import reports from "./reports";
 import tradeLog from "./tradelog";
 import auctions from "./auctions";
 import { findOnline, freshOrNull, NOT_READ, oneAtATime, search as searchEditor } from "./playereditor";
-import { subscriptionState, isLockId } from "./subscriptions";
+import { subscriptionState, isLockId, readAccountSubscription, grantSubscription, revokeSubscription, stripeSettingsView, saveStripeSettings, clearStripeSettings, setSubscriptionMode } from "./subscriptions";
 import { clusterSelf, peerReports, peerRoster, peersOnline, servePanelFrom, sharePanelActivity } from "../cluster/index";
 import type { NodeAnswer } from "../cluster/census";
 
@@ -44,6 +44,9 @@ const AUDIENCES = ["ALL", "MAP", "ADMINS"];
 /** Everything the server does at once: restart, shutdown, whitelist, broadcast, weather. */
 const SERVER_KEY = "@server";
 const LOOT_KEY = "@loot";
+const STRIPE_KEY = "@stripe";
+/** What a request may carry that is never written to the log or the activity list: the Stripe secrets. */
+const SECRET_FIELDS = ["secretKey", "webhookSecret"];
 const REPORTS_KEY = "@reports";
 
 const lower = (s: unknown): string => String(s ?? "").toLowerCase();
@@ -128,6 +131,10 @@ const isAdmin = (actor: any): boolean => !!actor?.isAdmin;
 const handlesReports = holds("admin.reports", "admin.*");
 /** The auction house listings and cancelling one: the admin.auction permission. */
 const canAuctions = holds("admin.auction", "admin.*");
+/** A player's subscription, read and changed: the permission of the lock switches. */
+const canSubscriptions = holds("admin.subscription", "admin.*");
+/** The Stripe keys: a permission of their own, as they control payments. */
+const canStripe = holds("admin.stripe", "admin.*");
 /** /permission asks for the command itself, then for the permission of the mode. */
 const permissionMode = (...names: string[]): ((actor: any) => boolean) => (actor) =>
   holds("admin.permission", "admin.*")(actor) && holds(...names)(actor);
@@ -553,6 +560,10 @@ const QUERY_RULES: Record<string, (actor: any) => boolean> = {
   trades: holds("admin.trades", "admin.*"),
   // The auction house listings
   auction_list: canAuctions,
+  // A player's subscription
+  subscription: canSubscriptions,
+  // The Stripe settings, never their secrets
+  stripe: canStripe,
 };
 
 async function lookUp(viewer: any, data: any): Promise<ControlPanelResults | string[]> {
@@ -590,6 +601,8 @@ async function lookUp(viewer: any, data: any): Promise<ControlPanelResults | str
 
   if (kind === "reports") return { kind, open: await reports.open(), resolved: await reports.resolved() };
 
+  if (kind === "stripe") return { kind, settings: await stripeSettingsView() };
+
   if (kind === "auction_list") {
     const text = typeof data?.text === "string" ? data.text.trim().slice(0, 64) : "";
     const seller = typeof data?.seller === "string" ? data.seller.trim().slice(0, 64) : "";
@@ -605,6 +618,7 @@ async function lookUp(viewer: any, data: any): Promise<ControlPanelResults | str
 
   if (kind === "moderation") return { kind, target, mute: await mutes.get(target), openReports: await reports.openAgainst(target) };
   if (kind === "trades") return { kind, target, trades: await tradeLog.of(target) };
+  if (kind === "subscription") return { kind, target, subscription: await readAccountSubscription(target) };
 
   const [held, types] = await Promise.all([permissions.get(target), permissions.list()]);
   return {
@@ -881,6 +895,46 @@ export const ACTIONS: Record<string, PanelAction> = {
   "server.whitelist.remove": whitelist("remove"),
   "server.subscription.lock": subscriptionLock(true),
   "server.subscription.unlock": subscriptionLock(false),
+  // On or off as a whole, apart from the keys: off, nobody is locked and no new subscription is taken.
+  "server.subscription.mode": {
+    allowed: canSubscriptions,
+    plan: ({ actor, data }) => {
+      if (data?.on !== true && data?.on !== false) return ["Pick on or off."];
+      return { key: SERVER_KEY, direct: () => setSubscriptionMode(data.on === true, lower(actor.username)).then((r) => ({ ok: r.success, message: r.message })) };
+    },
+  },
+  "player.subscription.grant": {
+    allowed: canSubscriptions,
+    plan: ({ data }) => {
+      const target = targetOf(data);
+      if (!target) return [NO_TARGET];
+      // ms since the epoch, or null for one with no end date
+      const ends = data?.ends === null ? null : wholeNumber(data?.ends, 1, Number.MAX_SAFE_INTEGER);
+      if (ends === null && data?.ends !== null) return ["Pick an end date, or no end date."];
+      return { key: target, target, direct: () => grantSubscription(target, ends).then((r) => ({ ok: r.success, message: r.message })) };
+    },
+  },
+  "player.subscription.revoke": {
+    allowed: canSubscriptions,
+    confirm: true,
+    plan: ({ data }) => {
+      const target = targetOf(data);
+      return target ? { key: target, target, direct: () => revokeSubscription(target).then((r) => ({ ok: r.success, message: r.message })) } : [NO_TARGET];
+    },
+  },
+  "server.stripe.save": {
+    allowed: canStripe,
+    plan: ({ actor, data }) => ({
+      key: STRIPE_KEY,
+      direct: () => saveStripeSettings({ secretKey: data?.secretKey, webhookSecret: data?.webhookSecret, priceId: data?.priceId }, lower(actor.username))
+        .then((r) => ({ ok: r.success, message: r.message })),
+    }),
+  },
+  "server.stripe.clear": {
+    allowed: canStripe,
+    confirm: true,
+    plan: ({ actor }) => ({ key: STRIPE_KEY, direct: () => clearStripeSettings(lower(actor.username)).then((r) => ({ ok: r.success, message: r.message })) }),
+  },
   "server.restart": {
     command: "RESTART",
     allowed: holds("server.restart", "server.*"),
@@ -1142,6 +1196,8 @@ export async function handlePanelPacket(actor: any, type: string, data: any, run
       delete details.action;
       delete details.requestId;
       delete details.confirm;
+      // (a secret is never logged, only that one was sent)
+      for (const field of SECRET_FIELDS) if (field in details) details[field] = details[field] ? "(hidden)" : "";
       log.info(`[CONTROL_PANEL] ${actor.username} (${actor.id}) ran ${action}: ${JSON.stringify(details).slice(0, 300)}`);
       noteActivity(actor, action, plan.target, details, said);
       return result(true, said, await fresh());

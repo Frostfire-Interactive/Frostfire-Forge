@@ -108,10 +108,22 @@ const createSubscriptionTables = async () => {
     CREATE TABLE IF NOT EXISTS subscription_status (
         id INTEGER NOT NULL PRIMARY KEY,
         enabled INTEGER NOT NULL DEFAULT 0,
+        active INTEGER NOT NULL DEFAULT 1,
         updated_at INTEGER NOT NULL DEFAULT 0
     );
   `);
   await query(`INSERT OR IGNORE INTO subscription_status (id, enabled, updated_at) VALUES (1, 0, 0)`);
+  // Each change of an account's subscription the Gateway writes, for the realms to apply to the player online
+  await query(`
+    CREATE TABLE IF NOT EXISTS subscription_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL,
+        subscribed INTEGER NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  // The Stripe settings saved from the control panel, as systems/subscriptions.ts SETTINGS_TABLE declares it
+  await query("CREATE TABLE IF NOT EXISTS subscription_settings (id INTEGER NOT NULL PRIMARY KEY, secret_key TEXT NOT NULL, webhook_secret TEXT NOT NULL, price_id TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0, updated_by TEXT DEFAULT NULL)");
 };
 
 // Create allowed_ips table if it doesn't exist
@@ -396,7 +408,8 @@ const createPermissionTypesTable = async () => {
       ('admin.cooldowns'),
       ('admin.subscription'),
       ('admin.auction'),
-      ('admin.speed');
+      ('admin.speed'),
+      ('admin.stripe');
   `;
   await query(sql);
 };

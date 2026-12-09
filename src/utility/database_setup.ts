@@ -127,10 +127,23 @@ const createSubscriptionTables = async () => {
     CREATE TABLE IF NOT EXISTS subscription_status (
       id INT NOT NULL PRIMARY KEY,
       enabled INT NOT NULL DEFAULT 0,
+      active INT NOT NULL DEFAULT 1,
       updated_at BIGINT NOT NULL DEFAULT 0
     )
   `);
   await query(`INSERT IGNORE INTO subscription_status (id, enabled, updated_at) VALUES (1, 0, 0)`);
+  // Each change of an account's subscription the Gateway writes, for the realms to apply to the player online
+  await query(`
+    CREATE TABLE IF NOT EXISTS subscription_changes (
+      id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      account_id INT NOT NULL,
+      subscribed INT NOT NULL,
+      created_at BIGINT NOT NULL DEFAULT 0,
+      INDEX (created_at)
+    )
+  `);
+  // The Stripe settings saved from the control panel, as systems/subscriptions.ts SETTINGS_TABLE declares it
+  await query("CREATE TABLE IF NOT EXISTS subscription_settings (id INT NOT NULL PRIMARY KEY, secret_key TEXT NOT NULL, webhook_secret TEXT NOT NULL, price_id VARCHAR(255) NOT NULL, updated_at BIGINT NOT NULL DEFAULT 0, updated_by VARCHAR(255) DEFAULT NULL)");
 };
 
 const createInventoryTable = async () => {
@@ -464,6 +477,8 @@ const createPermissionTypesTable = async () => {
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('tools.portal_editor')`);
   // Choosing what a player who has not subscribed may not do.
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('admin.subscription')`);
+  // Saving the Stripe keys from the control panel.
+  await query(`INSERT IGNORE INTO permission_types (name) VALUES ('admin.stripe')`);
   // /speed
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('admin.speed')`);
   // The mailbox editor (/mailbox).

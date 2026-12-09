@@ -720,6 +720,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
       case "TELEPORTXY": {
         if (!currentPlayer?.isAdmin) return;
+        // A walk under way goes on from the new spot (the key is still held): the position says so (w), or the client
+        // would face the admin standing, as off a teleport portal, and slide them on idle.
+        const walksOn = !!currentPlayer.moving || gameLoop.isPlayerMoving(currentPlayer.id);
         const prevDirection = currentPlayer.location.position?.direction;
         currentPlayer.location.position = data;
         currentPlayer.location.position.direction =
@@ -746,7 +749,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             dr: currentPlayer.location.position.direction
           },
           r: stateRevision(),
-          s: currentPlayer.isStealth ? 1 : 0
+          s: currentPlayer.isStealth ? 1 : 0,
+          w: walksOn ? 1 : 0
         };
         broadcastToAOI(currentPlayer, packetManager.moveXY(movementData), true);
         // a teleport skips the walk that would stream in the NPCs round the new spot (npcStreaming)

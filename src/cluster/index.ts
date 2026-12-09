@@ -214,7 +214,11 @@ export type ServerOrder =
   | { what: "restart"; endsAt: number }
   | { what: "restart-off" }
   | { what: "shutdown" }
-  | { what: "whitelist"; enabled?: boolean; add?: string; remove?: string };
+  | { what: "whitelist"; enabled?: boolean; add?: string; remove?: string }
+  /** A player's subscription was given or taken away from the control panel: the node they are on applies it at once. */
+  | { what: "subscription"; username: string; subscribed: boolean }
+  /** The Stripe settings were saved: each node reads whether the locks bite again. */
+  | { what: "subscriptions" };
 
 let serverOrders: ((order: ServerOrder) => void) | null = null;
 

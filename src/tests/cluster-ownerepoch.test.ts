@@ -79,6 +79,7 @@ const { PlayerDirectory } = await import("../cluster/directory");
 const { MemoryStore } = await import("../cluster/memorystore");
 const { trackPresence } = await import("../cluster/presence");
 const { default: playerCache } = await import("../services/playermanager");
+const { countsAsSubscribed } = await import("../systems/subscriptions");
 const { default: log } = await import("../modules/logger");
 
 const account = (username: string, owner_epoch = 0): Row => {
@@ -498,7 +499,7 @@ describe("the disconnect save", () => {
 
 describe("the SAVE loop", () => {
   const make = withNames(
-    ["playerCache", "log", "subscriptionsReady", "query", "subscriptionRefusal", "packetManager", "player", "cleanupPlayerState", "forgetNpcStream", "fencedSaves"],
+    ["playerCache", "log", "subscriptionsReady", "countsAsSubscribed", "query", "subscriptionRefusal", "subscriptionEndLogsOut", "packetManager", "player", "cleanupPlayerState", "forgetNpcStream", "fencedSaves"],
     `return ${cut(serverSource, "listener.on(Events.SAVE, ", /\r?\n}\);\r?\n/).replace("listener.on(Events.SAVE, ", "")}\n};`,
   );
   let online: Record<string, any> = {};
@@ -515,8 +516,11 @@ describe("the SAVE loop", () => {
     playerCache: { list: () => online, remove: (id: string) => { delete online[id]; } },
     log: quiet,
     subscriptionsReady: () => true,
+    countsAsSubscribed,
     query: async (sql: string) => (sql.startsWith("SELECT id, session_id") ? accounts : []),
     subscriptionRefusal: (row: any) => (row.locked ? "Not subscribed" : null),
+    // (subscriptions on: an end logs out, as systems/subscriptions.ts subscriptionEndLogsOut says)
+    subscriptionEndLogsOut: (was: boolean | undefined, now: boolean) => was !== false && !now,
     packetManager: { notify: () => [{}] },
     player: {
       saveFenced: failing(player.saveFenced),
@@ -558,6 +562,14 @@ describe("the SAVE loop", () => {
     expect(rows.get("alice")!.position).toBe("10,20");
     expect(unfencedWrites()).toEqual([]);
     expect(kicked).toEqual([]);
+  });
+
+  test("a subscription that ended while online logs the player out, Log In locked or not", async () => {
+    account("alice", 4);
+    accounts = [{ id: 1, session_id: "p1", subscribed: 0 }];
+    const alice: any = { id: "p1", userid: 1, username: "alice", ownerEpoch: 4, isSubscribed: true, locked: false, stats: { ...stats }, location: here, wt: {} };
+    await runSave({ p1: alice });
+    expect(kicked).toEqual(["alice"]);
   });
 
   test("a fenced player still has the subscription refreshed, and is kicked when it ended", async () => {

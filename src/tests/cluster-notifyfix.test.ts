@@ -40,7 +40,7 @@ test("the duplicate-login kick and the session-stolen notices go through sendPac
     const close = server.indexOf('.close(1000, "Logged in from another location", { drain: true })', m.index!);
     expect(close).toBeGreaterThan(m.index!);
   }
-  expect(server).toMatch(/sendPacket\(row\.wt, packetManager\.notify\(\{ message: subscriptionRefusal/);
+  expect(server).toMatch(/sendPacket\(row\.wt, packetManager\.notify\(\{ message: logsOut \? "Your subscription has ended\." : subscriptionRefusal/);
   // The save of a session another node owns now: only this connection is closed, and it drains too.
   expect(server).toContain('row.wt?.close?.(1000, "Logged in from another location", { drain: true });');
   expect(server).not.toContain('row.wt?.close?.(1000, "Logged in from another location");');
