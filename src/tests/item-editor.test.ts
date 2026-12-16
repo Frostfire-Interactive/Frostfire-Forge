@@ -477,3 +477,35 @@ describe("the sprite sheet an item is drawn with", () => {
     expect((await getPlayerSpriteSheetData("player_idle_down", { weapon: "Wooden Staff" })).armorWeaponSprite?.name).toBe("birch_staff");
   });
 });
+
+describe("the crafting options of an item", () => {
+  const potion = (over: Record<string, any> = {}) => ({ name: "Health Potion", quality: "common", type: "consumable", description: "", restore_health: 50, ...over });
+  test("binding is kept as given, and soulbound follows it", () => {
+    expect(editor.normalizeItem(weapon({ binding: "equip" }))).toMatchObject({ binding: "equip", soulbound: false });
+    expect(editor.normalizeItem(weapon({ binding: "soulbound" }))).toMatchObject({ binding: "soulbound", soulbound: true });
+    // (an item saved before binding existed, marked soulbound)
+    expect(editor.normalizeItem(weapon({ soulbound: true }))).toMatchObject({ binding: "soulbound", soulbound: true });
+    expect(editor.normalizeItem(weapon({}))).toMatchObject({ binding: "none", soulbound: false });
+  });
+
+  test("a binding that is not one of the three is refused", () => {
+    expect(editor.validateItem(weapon({ binding: "always" as any }), names(), null)).toContain("Binding is not valid.");
+    expect(editor.validateItem(weapon({ binding: "equip" }), names(), null)).toEqual([]);
+  });
+
+  test("sellable is on unless turned off", () => {
+    expect(editor.normalizeItem(weapon({}))).toMatchObject({ sellable: true });
+    expect(editor.normalizeItem(weapon({ sellable: false }))).toMatchObject({ sellable: false });
+    expect(editor.normalizeItem(weapon({ sellable: 0 }))).toMatchObject({ sellable: false });
+  });
+
+  test("only a consumable teaches a recipe", () => {
+    expect(editor.normalizeItem(potion({ teaches_recipe: "4" }))).toMatchObject({ teaches_recipe: 4 });
+    expect(editor.normalizeItem(weapon({ teaches_recipe: 4 }))).toMatchObject({ teaches_recipe: null });
+    expect(editor.normalizeItem(potion({}))).toMatchObject({ teaches_recipe: null });
+  });
+
+  test("a recipe item needs restore nothing", () => {
+    expect(editor.validateItem(potion({ restore_health: 0, restore_stamina: 0, teaches_recipe: 4 }), names(), null)).toEqual([]);
+  });
+});

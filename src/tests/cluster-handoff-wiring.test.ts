@@ -564,7 +564,7 @@ test("the release of a handed-off player does none of a disconnect's leaving", (
     "effectManager.saveDots(lower, [])", "effectManager.saveBarriers(lower, [])", "effectManager.saveStuns(lower, [])",
     "effectManager.saveSlows(lower, [])", "() => forgetSickness(p)", "() => setConsumableReadyIn(p.username, 0)",
     "() => creatures.closeEditorFor(id)", "() => creatures.sync.forget(id)", "() => gathering.sync.forget(id)",
-    "fishing.endSession(id);", "() => releaseDraggedBy(p.id)",
+    "() => forgetLine(id)", "() => releaseDraggedBy(p.id)",
     "if (p.wt?.data?.connectionToken) removeFromAuthenticationQueues(String(p.wt.data.id || p.id), p.wt.data.connectionToken);",
   ]) expect(`${call}: ${has(release, call)}`).toBe(`${call}: true`);
   for (const forbidden of ["PLAYER_DISCONNECT", "clearSessionId", "forgetPlayer", "scheduleCleanup", "updateOnlineStatus", "combat.removeUnit", "despawnPlayerFromAllAOI"]) {

@@ -21,6 +21,8 @@ import { packetManager } from "../packet_manager";
 import { NPC_INTERACT_RADIUS, getInventorySlots, isQuestRateLimited, npcChanged, patchInventoryBagSlots, resendMapMarkers, sendPacket, sendQuestMarkersFor, sendVendorAnswer, sendVendorStock, subscriptionLocked, vendorFor, vendorStockFrom } from "../receiver";
 import type { PacketContext } from "./context";
 import { isAuctioneer, openAuctionFor } from "./auctions";
+import { trainerOf } from "../../modules/mapnpc";
+import { professionChoices, professionTaughtBy } from "../../systems/trainers";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
@@ -79,19 +81,21 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const sells = vendors.isVendor(npc);
         // An innkeeper's inn can be made the player's home: a line of its own, so talking to one always lists what it offers.
         const keepsInn = isInnkeeper(npc);
+        // A trainer's window is a line of its own too.
+        const trains = (await professionTaughtBy(npc)) !== null;
         if (visibleOffers.length === 0) {
-          if (sells && !keepsInn) {
+          if (sells && !keepsInn && !trains) {
             const vendor = await vendorFor(wt, currentPlayer, npcId);
             if (vendor) await sendVendorStock(wt, currentPlayer, vendor);
             break;
           }
           sendPacket(
             wt,
-            packetManager.npcGossip({ npcId, name: npc.name || null, gossipText: npc.dialog || null, quests: [], vendor: sells, innkeeper: keepsInn })
+            packetManager.npcGossip({ npcId, name: npc.name || null, gossipText: npc.dialog || null, quests: [], vendor: sells, innkeeper: keepsInn, trainer: trains })
           );
           break;
         }
-        if (visibleOffers.length === 1 && !sells && !keepsInn) {
+        if (visibleOffers.length === 1 && !sells && !keepsInn && !trains) {
           const offer = visibleOffers[0]!;
           const quest = questDefinitions.find(offer.questId);
           if (!quest) break;
@@ -121,7 +125,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
         sendPacket(
           wt,
-          packetManager.npcGossip({ npcId, name: npc.name || null, gossipText: npc.dialog || null, quests: offers, vendor: sells, innkeeper: keepsInn })
+          packetManager.npcGossip({ npcId, name: npc.name || null, gossipText: npc.dialog || null, quests: offers, vendor: sells, innkeeper: keepsInn, trainer: trains })
         );
         break;
       }
@@ -416,7 +420,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const items = (((await assetCache.get("items")) || []) as Item[])
             .map((item) => ({ name: item.name, icon: item.icon ?? null, quality: item.quality, sell_price: item.sell_price ?? 1, buy_price: item.buy_price ?? 0 }));
 
-          sendPacket(wt, packetManager.npcList(resolvedNpcs, questCatalog, { spriteSheets, icons, items }));
+          sendPacket(wt, packetManager.npcList(resolvedNpcs, questCatalog, { spriteSheets, icons, items, professions: await professionChoices() }));
         } catch (error: any) {
           log.error(`Error listing NPCs: ${error.message}`);
           sendPacket(wt, packetManager.notify({ message: "Error loading NPCs." }));
@@ -444,6 +448,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             last_updated: null,
             map: mapName,
             name: clientData?.name ?? null,
+            subname: clientData?.subname ?? null,
             position: {
               x: clientData?.position?.x ?? currentPlayer.location.position.x,
               y: clientData?.position?.y ?? currentPlayer.location.position.y,
@@ -469,6 +474,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             vendor_items: await vendorStockFrom(wt, clientData?.vendor_items),
             innkeeper: clientData?.innkeeper === true || clientData?.innkeeper === 1,
             auctioneer: clientData?.auctioneer === true || clientData?.auctioneer === 1,
+            ...trainerOf(clientData),
             sound_npc: clientData?.sound_npc === true || clientData?.sound_npc === 1,
             sound: typeof clientData?.sound === "string" ? clientData.sound : null,
             sound_radius: Number(clientData?.sound_radius) || 0,
@@ -546,6 +552,14 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           npcData.auctioneer = npcData.auctioneer === undefined
             ? (((await assetCache.get("npcs")) || []) as Npc[]).find((held) => Number(held.id) === Number(npcData.id))?.auctioneer === true
             : npcData.auctioneer === true || (npcData.auctioneer as unknown) === 1;
+          // The title under its name, the same way.
+          if (npcData.subname === undefined) {
+            npcData.subname = (((await assetCache.get("npcs")) || []) as Npc[]).find((held) => Number(held.id) === Number(npcData.id))?.subname ?? null;
+          }
+          // What it trains, the same way.
+          if (npcData.trainer_profession === undefined) {
+            Object.assign(npcData, trainerOf((((await assetCache.get("npcs")) || []) as Npc[]).find((held) => Number(held.id) === Number(npcData.id))));
+          }
           // Its sound, the same way: an editor from before sound NPCs leaves what the NPC plays.
           if (npcData.sound_npc === undefined) {
             const held = (((await assetCache.get("npcs")) || []) as Npc[]).find((n) => Number(n.id) === Number(npcData.id));

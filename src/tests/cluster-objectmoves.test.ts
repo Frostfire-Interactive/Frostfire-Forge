@@ -128,14 +128,14 @@ test("a chest moves with each player's roll and what they took of it", async () 
   made.chests.push(id);
   const opened = await lootChest.open(id, "p1");
   const gem = opened!.items.find((i: any) => i.itemName === "Gem");
-  expect(await lootChest.takeItems(id, "p1", "alice", [gem.index], false)).not.toBeNull();
+  expect(await lootChest.takeItems(id, "p1", "alice", [gem.index], { free: 99, held: [] }, false)).not.toBeNull();
   const data = await part.collect(move);
   expect(data.chests.map((c) => c.id)).toEqual([id]);
   expect(lootChest.getChest(id)).toBeUndefined();
   expect(await lootChest.open(id, "p1")).toBeNull();
   await part.accept(move, roundTrip(data), "f");
   // Guard: the taken indices travel with the chest. Without them alice takes the gem a second time.
-  const rest = await lootChest.takeAllItems(id, "p1", "alice", false);
+  const rest = await lootChest.takeAllItems(id, "p1", "alice", { free: 99, held: [] }, false);
   expect(rest!.taken.map((i: any) => i.itemName)).toEqual(["Opal"]);
   expect((await lootChest.open(id, "p2"))!.firstOpen).toBe(true);
 });
@@ -153,7 +153,7 @@ test("a take under way when its chest moves away travels as taken; a failed writ
     made.chests.push(id);
     const opened = await lootChest.open(id, "p1");
     const gem = opened!.items.find((i: any) => i.itemName === "Gem");
-    const taking = lootChest.takeItems(id, "p1", "alice", [gem.index]);
+    const taking = lootChest.takeItems(id, "p1", "alice", [gem.index], { free: 99, held: [] });
     const data = await part.collect(move);
     release();
     expect(await taking).toBeNull();
@@ -162,7 +162,7 @@ test("a take under way when its chest moves away travels as taken; a failed writ
     await part.accept(move, roundTrip(data), "f");
     // At most once: the gem left marked taken, so it is not given again on the new owner.
     addSpy.mockRestore();
-    const rest = await lootChest.takeAllItems(id, "p1", "alice", false);
+    const rest = await lootChest.takeAllItems(id, "p1", "alice", { free: 99, held: [] }, false);
     expect(rest!.taken.map((i: any) => i.itemName)).toEqual(["Opal"]);
   } finally {
     addSpy.mockRestore();
@@ -179,7 +179,7 @@ test("a failed write on a chest that stayed puts the items back and logs no loss
     const id = lootChest.spawn(`${MAP}.json`, 100, 100, undefined, [always("Gem", 1)]);
     made.chests.push(id);
     await lootChest.open(id, "p1");
-    expect(await lootChest.takeAllItems(id, "p1", "alice")).toBeNull();
+    expect(await lootChest.takeAllItems(id, "p1", "alice", { free: 99, held: [] })).toBeNull();
     expect(errors.some((e) => e.includes("lost"))).toBe(false);
     expect((await lootChest.open(id, "p1"))!.items.map((i: any) => i.itemName)).toEqual(["Gem"]);
   } finally {
@@ -200,7 +200,7 @@ test("a take under way when its chest moves away and back: a failed write keeps 
     const id = lootChest.spawn(`${MAP}.json`, 100, 100, undefined, [always("Gem", 1), always("Opal", 1)]);
     made.chests.push(id);
     const gem = (await lootChest.open(id, "p1"))!.items.find((i: any) => i.itemName === "Gem");
-    const taking = lootChest.takeItems(id, "p1", "alice", [gem.index]);
+    const taking = lootChest.takeItems(id, "p1", "alice", [gem.index], { free: 99, held: [] });
     const data = await part.collect(move);
     await part.restore(move, data);
     release();
@@ -231,14 +231,14 @@ test("a take whose write lands but reports failure, on a chest moved away and ba
     const id = lootChest.spawn(`${MAP}.json`, 100, 100, undefined, [always("Gem", 1), always("Opal", 1)]);
     made.chests.push(id);
     const gem = (await lootChest.open(id, "p1"))!.items.find((i: any) => i.itemName === "Gem");
-    const taking = lootChest.takeItems(id, "p1", "alice", [gem.index]);
+    const taking = lootChest.takeItems(id, "p1", "alice", [gem.index], { free: 99, held: [] });
     const data = await part.collect(move);
     await part.restore(move, data);
     release();
     expect(await taking).toBeNull();
     // Every later take writes what it is given.
     addSpy.mockImplementation(async (_name: string, item: any) => { granted.push(item.name); });
-    await lootChest.takeAllItems(id, "p1", "alice");
+    await lootChest.takeAllItems(id, "p1", "alice", { free: 99, held: [] });
     // Guard: at most once. Unmarked after the failure, the gem would be granted a second time here.
     expect(granted.filter((name) => name === "Gem")).toEqual(["Gem"]);
     expect(granted).toEqual(["Gem", "Opal"]);
@@ -257,7 +257,7 @@ test("collect names every object it takes under the move's id: loot by item, che
     const id = lootChest.spawn(`${MAP}.json`, 100, 100, undefined, [always("Gem", 1), always("Opal", 3)]);
     made.chests.push(id);
     const gem = (await lootChest.open(id, "p1"))!.items.find((i: any) => i.itemName === "Gem");
-    await lootChest.takeItems(id, "p1", "alice", [gem.index], false);
+    await lootChest.takeItems(id, "p1", "alice", [gem.index], { free: 99, held: [] }, false);
     const s = skeletons.spawn(MAP, 30, 30, "alice")!;
     made.skeletons.push(s.id);
     infos.length = 0;
@@ -346,7 +346,7 @@ test("a move that did not happen puts every kind back as this node's own", async
   expect(shown).toEqual([]);
   expect(calls.filter((c) => c.startsWith("dropMirror"))).toHaveLength(4);
   const gem = (await lootChest.open(chest, "p1"))!.items.find((i: any) => i.itemName === "Gem");
-  expect(await lootChest.takeItems(chest, "p1", "alice", [gem.index], false)).not.toBeNull();
+  expect(await lootChest.takeItems(chest, "p1", "alice", [gem.index], { free: 99, held: [] }, false)).not.toBeNull();
   const skeletonHere = skeletons.get(s.id);
   warnings.length = 0;
   await part.restore(move, data);

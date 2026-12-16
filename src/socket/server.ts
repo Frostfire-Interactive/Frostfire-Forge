@@ -3,6 +3,7 @@ let lastSessionValidationTime = 0;
 const MAX_BUFFER_SIZE = 1024 * 1024 * 1024;
 const packetQueue = new Map<string, (() => void)[]>();
 import { forgetNpcStream, warmStreamDataWithin } from "../systems/npcStreaming";
+import { ensureNpcTitleColumn } from "../systems/npcs";
 import "../utility/validate_config.ts";
 import crypto from "crypto";
 import { packetManager, regenStatsFrames } from "./packet_manager.ts";
@@ -21,14 +22,16 @@ import { ensureClassSchema } from "../systems/classes.ts";
 import { ensureMailSchema } from "../systems/mail.ts";
 import auctions, { ensureAuctionPermission, ensureAuctionSchema } from "../systems/auctions.ts";
 import { ensureMailboxSchema } from "../systems/mailboxeditor.ts";
-import { ensureGatheringSchema } from "../systems/gathering/editor.ts";
-import fishing, { ensureFishingSchema } from "../systems/fishing";
+import { ensureGatheringSchema } from "../systems/gathering/areas.ts";
+import { initTiles } from "../systems/activities/tiles";
+import { forgetLine } from "./linecast";
+import { forgetBar } from "./timingcast";
 import { ensureFootprintsSchema } from "../systems/footprints";
 import { ensureTileWavesSchema } from "../systems/tilewaves";
 import { ensureTileSnowSchema } from "../systems/tilesnow";
 import { ensureTileReflectSchema } from "../systems/tilereflect";
 import { changedOf, clearChanged, ensureAchievementSchema, forgetRows, markChanged } from "../systems/achievements/store.ts";
-import { ensureBuyPriceColumn, ensureHomeItemIcon, ensureSoulboundColumn, ensureSpriteSheetColumn } from "../systems/items.ts";
+import { ensureBuyPriceColumn, ensureHomeItemIcon, ensureItemOptionColumns, ensureSoulboundColumn, ensureSpriteSheetColumn } from "../systems/items.ts";
 import { ensureMountEditorPermission } from "../systems/mounteditor.ts";
 import { ensureGameSettingsPermission } from "../systems/gamesettingseditor.ts";
 import { ensureCutsceneEditorPermission, ensureCutsceneSchema } from "../systems/cutscenes.ts";
@@ -37,6 +40,9 @@ import worlds from "../systems/worlds.ts";
 import playerCache from "../services/playermanager.ts";
 import { hiddenCount } from "./stealthoffline.ts";
 import { loadTables, forgetPlayer } from "../services/datacache.ts";
+import { ensureInventoryBoundColumn, splitEquipmentStacks } from "../systems/inventory.ts";
+import { ensureCraftingSchema } from "../systems/crafting.ts";
+import { ensureActivitySchema } from "../systems/activities/store.ts";
 import mapIndex from "../services/mapindex";
 import spatialGrid from "../services/spatialgrid.ts";
 import layerManager from "../services/layermanager.ts";
@@ -218,10 +224,10 @@ setInterval(() => {
 }, 60_000).unref();
 // The mailboxes placed by hand (/mailbox), the same way.
 await ensureMailboxSchema();
-// The gathering areas (/gathering), the same way.
+// npcs.subname (an NPC's title), the same way.
+await ensureNpcTitleColumn();
+// The gathering areas (/professions), the same way.
 await ensureGatheringSchema();
-// The fishable tiles (the map editor's Fishing tab), the same way.
-await ensureFishingSchema();
 // The footprints set on tiles (the map editor's Footprints tab), the same way.
 await ensureFootprintsSchema();
 // The tiles set to wave in the wind (the map editor's Wave tab), the same way.
@@ -234,8 +240,16 @@ await ensureTileReflectSchema();
 await ensureAchievementSchema();
 // items.soulbound, the same way: before the items are read.
 await ensureSoulboundColumn();
+// items.binding, sellable and teaches_recipe (crafting), the same way.
+await ensureItemOptionColumns();
 // items.buy_price, the same way.
 await ensureBuyPriceColumn();
+// inventory.bound (a copy bound to its owner), the same way: before any inventory is read.
+await ensureInventoryBoundColumn();
+// The crafting recipes, what each character has learned, and where the stations stand.
+await ensureCraftingSchema();
+// The activities professions are practiced by and their rule sets: after the gathering areas and recipes they are first made from.
+await ensureActivitySchema();
 // items.sprite_sheet, the same way.
 await ensureSpriteSheetColumn();
 // The mount editor's permission, so it can be granted from the list of permissions.
@@ -246,6 +260,8 @@ await ensureCutsceneEditorPermission();
 // The home item's icon, when it has none: before the items are read.
 await ensureHomeItemIcon();
 await loadTables();
+// Worn equipment no longer stacks: a stack made before is split into a row per copy (none on later starts).
+await splitEquipmentStacks();
 await refreshSubscriptions();
 
 const realmId = whitelistRealm();
@@ -825,7 +841,8 @@ function releaseHandedOff(p: any): void {
     ["close its creature editor", () => creatures.closeEditorFor(id)],
     ["forget its creatures", () => creatures.sync.forget(id)],
     ["forget its gathering nodes", () => gathering.sync.forget(id)],
-    ["end its fishing", () => { fishing.endSession(id); }],
+    ["take in its line", () => forgetLine(id)],
+    ["end its timing bar", () => forgetBar(id)],
     ["release whom it drags", () => releaseDraggedBy(p.id)],
     ["clear its login queues", () => {
       if (p.wt?.data?.connectionToken) removeFromAuthenticationQueues(String(p.wt.data.id || p.id), p.wt.data.connectionToken);
@@ -1186,7 +1203,7 @@ gameLoop.start();
 await creatures.init();
 await gathering.init();
 await startPlacedChests();
-await fishing.init();
+await initTiles();
 await achievements.init();
 await cutscenePlayer.init();
 startAutoPartyLayerSync(sendAnimationTo);

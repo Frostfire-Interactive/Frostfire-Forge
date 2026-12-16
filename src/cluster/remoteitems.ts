@@ -12,12 +12,20 @@ export interface BagRoom {
 }
 
 /** The items `room` has space for, in order, as kill.ts fitsInBags counts it. */
-export function fitsInRoom<T extends { itemName: string }>(room: BagRoom, items: T[]): T[] {
+export function fitsInRoom<T extends { itemName: string; quantity?: number }>(room: BagRoom, items: T[], perCopy: (name: string) => boolean = () => false): T[] {
   const held = new Set(room.held.map((name) => String(name).toLowerCase()));
   let free = room.free;
   const fits: T[] = [];
   for (const item of items) {
     const key = String(item.itemName).toLowerCase();
+    // Worn equipment does not stack: each copy takes a slot of its own, held already or not.
+    if (perCopy(item.itemName)) {
+      const need = Math.max(1, Math.trunc(Number(item.quantity) || 1));
+      if (free < need) continue;
+      free -= need;
+      fits.push(item);
+      continue;
+    }
     if (!held.has(key)) {
       if (free <= 0) continue;
       free--;

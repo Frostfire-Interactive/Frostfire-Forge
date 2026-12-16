@@ -494,7 +494,7 @@ return leaveKickedPlayer;`);
     const byId = new Map<string, Set<string>>();
     const byName = new Map<string, Set<string>>();
     const hold = (map: Map<string, Set<string>>, key: string, what: string) => (map.get(key) ?? map.set(key, new Set()).get(key)!).add(what);
-    const idListeners = ["creatures", "fishing", "gathering", "cutscene inside"];
+    const idListeners = ["creatures", "line", "gathering", "cutscene inside"];
     const nameListeners = ["vendor buyback", "trade", "cutscene views", "achievements"];
     const emit = (event: string, payload: any) => {
       if (event !== PLAYER_DISCONNECT) return;

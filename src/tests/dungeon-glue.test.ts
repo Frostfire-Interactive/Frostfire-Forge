@@ -454,7 +454,7 @@ describe("dungeonTick and the dead", () => {
 
 describe("editorRefusedInCopy", () => {
     test("map editor actions are refused while the player stands in a copy", () => {
-        for (const type of ["EDITOR_TILE_EDIT", "EDITOR_LAYER_LOCK", "EDITOR_OPEN", "SAVE_MAP", "MAILBOX_EDITOR_SAVE", "GATHERING_EDITOR_SAVE", "FISHING_EDITOR_SAVE", "CREATURE_EDITOR_SAVE_SPAWN", "CREATURE_EDITOR_SAVE_PATH"]) {
+        for (const type of ["EDITOR_TILE_EDIT", "EDITOR_LAYER_LOCK", "EDITOR_OPEN", "SAVE_MAP", "MAILBOX_EDITOR_SAVE", "PROFESSION_EDITOR_SAVE_AREA", "PROFESSION_EDITOR_DELETE_AREA", "TILE_ACTIVITY_SAVE", "CREATURE_EDITOR_SAVE_SPAWN", "CREATURE_EDITOR_SAVE_PATH"]) {
             expect(editorRefusedInCopy(type, "crypt~a")).toBe(true);
             expect(editorRefusedInCopy(type, "crypt~a.json")).toBe(true);
             expect(editorRefusedInCopy(type, "crypt")).toBe(false);

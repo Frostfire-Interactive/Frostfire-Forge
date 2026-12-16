@@ -1,3 +1,4 @@
+import { poseOf } from "../../systems/activities/animations";
 import * as classEditor from "../../systems/classeditor";
 import * as dungeonEditor from "../../systems/dungeoneditor";
 import * as controlPanel from "../../systems/controlpanel";
@@ -5,6 +6,7 @@ import * as cutsceneEditor from "../../systems/cutscenes";
 import * as cutscenePlayer from "../../systems/cutsceneplayer";
 import * as itemEditor from "../../systems/itemeditor";
 import * as mailboxEditor from "../../systems/mailboxeditor";
+import * as professionEditor from "../../systems/professioneditor";
 import * as moderation from "../../systems/moderation";
 import * as mountEditor from "../../systems/mounteditor";
 import * as gameSettingsEditor from "../../systems/gamesettingseditor";
@@ -17,7 +19,6 @@ import * as weatherEditor from "../../systems/weathereditor";
 import achievements from "../../systems/achievements";
 import assetCache from "../../services/assetCache";
 import creatures from "../../systems/creatures";
-import gathering from "../../systems/gathering";
 import guilds from "../../systems/guild.ts";
 import inventory from "../../systems/inventory";
 import layerManager from "../../services/layermanager";
@@ -438,7 +439,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             !!currentPlayer.moving,
             !!currentPlayer.mounted,
             currentPlayer.mount_type,
-            !!currentPlayer.casting
+            poseOf(currentPlayer)
           );
           const playerSpriteData = await getPlayerSpriteSheetData(animationName, currentPlayer.equipment || null);
           const mountSpriteForBatch = currentPlayer.mount_type ? getMountSpriteUrl(currentPlayer.mount_type) : null;
@@ -1372,7 +1373,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
                 !!targetPlayer.moving,
                 !!targetPlayer.mounted,
                 targetPlayer.mount_type,
-                !!targetPlayer.casting
+                poseOf(targetPlayer)
               );
               const targetSpriteDataTeleport = await getPlayerSpriteSheetData(targetAnimationNameForSpriteTeleport, targetPlayer.equipment || null);
 
@@ -1428,7 +1429,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
                 !!targetPlayer.moving,
                 !!targetPlayer.mounted,
                 targetPlayer.mount_type || undefined,
-                !!targetPlayer.casting
+                poseOf(targetPlayer)
               );
               await sendAnimationTo(wt, targetAnimationNameTeleport, targetPlayer.id);
 
@@ -2193,12 +2194,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             break;
           }
 
-          case "GATHERING": {
-            if (!(await gathering.canUseEditor(currentPlayer))) {
+          case "PROFESSIONS": {
+            if (!(await professionEditor.canUseEditor(currentPlayer))) {
               sendPacket(wt, packetManager.notify({ message: "You don't have permission to use this command" }));
               break;
             }
-            sendPacket(wt, packetManager.toggleGatheringEditor());
+            sendPacket(wt, packetManager.toggleProfessionEditor());
             break;
           }
 

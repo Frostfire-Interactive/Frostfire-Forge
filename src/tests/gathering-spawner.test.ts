@@ -2,13 +2,13 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { resetEntityIds, useWorldIds } from "../cluster/entityids";
 import { GatherSpawner, RETRY_MS } from "../systems/gathering/spawner";
 import type { GatherArea, GatherNode } from "../systems/gathering/types";
-import { openGrid, seeded } from "./gathering-helpers";
+import { closedGrid, openGrid, seeded } from "./gathering-helpers";
 import { apart } from "../systems/gathering/placement";
 const { default: log } = await import("../modules/logger");
 
 const area = (overrides: Partial<GatherArea> = {}): GatherArea => ({
   id: 1, map: "main", x: 500, y: 500, radius: 160, size: 32, item: "Copper Ore",
-  quantity_min: 1, quantity_max: 1, max_nodes: 5, respawn_min_s: 10, respawn_max_s: 20, enabled: true, ...overrides,
+  rule_id: 1, max_nodes: 5, respawn_min_s: 10, respawn_max_s: 20, enabled: true, stays: false, ...overrides,
 });
 const layers = (...ids: string[]) => new Map([["main", ids]]);
 
@@ -394,5 +394,46 @@ describe("cluster: areas in blocks other nodes own", () => {
     spawner.tick(300 + 20_000);
     expect(asked).toBe(1);
     expect(spawner.countOn(1, "main:layer_1")).toBe(5);
+  });
+});
+
+describe("an object: an area with no radius", () => {
+  const chest = (over: Partial<GatherArea> = {}) => area({ x: 517, y: 483, radius: 0, max_nodes: 1, item: "Chest", ...over });
+  const at = (spawner: GatherSpawner, layer = "L1") => spawner.nodesOn("main", layer).map(({ x, y, item }) => [x, y, item]);
+
+  test("stands exactly where it was put, on every layer, also where nobody can walk and with no collision data", () => {
+    expect(at(started([chest()], ["L1"], closedGrid()).spawner)).toEqual([[517, 483, "Chest"]]);
+    const spawner = new GatherSpawner(() => undefined, {}, seeded(4));
+    spawner.setAreas([chest(), area({ id: 2 })], 0);
+    spawner.setLayers(layers("L1", "L2"), 0);
+    spawner.tick(0);
+    expect([at(spawner), at(spawner, "L2")]).toEqual([[[517, 483, "Chest"]], [[517, 483, "Chest"]]]);
+  });
+
+  test("comes back there after its time", () => {
+    const { spawner } = started([chest()]);
+    const [node] = spawner.nodesOn("main", "L1");
+    spawner.take(node!.id, 1000);
+    spawner.tick(1000 + 9999);
+    expect(at(spawner)).toEqual([]);
+    spawner.tick(1000 + 20_000);
+    expect(at(spawner)).toEqual([[517, 483, "Chest"]]);
+  });
+
+  test("waits for a node that stands there, and no node grows over it", () => {
+    const node = area({ id: 2, x: 517, y: 483, radius: 32, max_nodes: 1 });
+    const { spawner } = started([node]);
+    spawner.setAreas([node, chest()], 0);
+    spawner.tick(0);
+    expect(at(spawner).map(([, , item]) => item)).toEqual(["Copper Ore"]);
+    spawner.take(spawner.nodesOn("main", "L1")[0]!.id, 0);
+    spawner.tick(RETRY_MS);
+    expect(at(spawner).map(([, , item]) => item)).toEqual(["Chest"]);
+    spawner.tick(60_000);
+    expect(at(spawner).map(([, , item]) => item)).toEqual(["Chest"]);
+  });
+
+  test("stands right beside another one", () => {
+    expect(at(started([chest(), chest({ id: 2, x: 533 })]).spawner).length).toBe(2);
   });
 });

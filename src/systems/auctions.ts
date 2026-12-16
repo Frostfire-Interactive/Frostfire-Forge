@@ -319,7 +319,7 @@ const auctions = {
       if ((Number(counted?.[0]?.count) || 0) >= most) throw new Refused(`You already have ${most} auctions listed.`);
 
       const held = await inventory.heldIn(batch, name, listed.name);
-      if (!held || held.quantity - (await inUse(name, listed.name, held.equipped)) < listed.quantity) {
+      if (!held || (held.giveable ?? held.quantity - (await inUse(name, listed.name, held.equipped))) < listed.quantity) {
         throw new Refused(`You no longer have ${listed.quantity} ${listed.name}.`);
       }
       if (coinsWorth(await currency.heldIn(batch, name)) < deposit) throw new Refused("You cannot afford the deposit.");

@@ -51,7 +51,7 @@ mock.module("../services/assetCache", () => ({
     // The quest definitions call onChange as they load: a file loaded later is handed this stand-in (mock.module outlives its file).
     onChange: () => () => {},
     get: async (key: string) => {
-      if (key === "items") return [{ name: "Bread" }, { name: "Sword" }, { name: "Shield" }];
+      if (key === "items") return [{ name: "Bread" }, { name: "Sword", type: "equipment", equipment_slot: "weapon" }, { name: "Shield" }];
       return null;
     },
     set: async (_key: string, _value: any) => {},
@@ -155,6 +155,24 @@ describe("quest rewards", () => {
     const fitting: Quest = { ...quest, rewards: [{ id: 9, quest_id: 1, item_name: "Bread", quantity: 1, is_choice: false, sort_order: 0 }] };
     const result = await rewards.grant("hero", fitting, undefined);
     expect(result.ok).toBe(true);
+    expect(inventoryCalls).toHaveLength(1);
+  });
+
+  test("worn equipment, which does not stack, needs a free slot a copy even when one is held", async () => {
+    resetAll();
+    inventoryState = [
+      ...Array.from({ length: 23 }, (_, i) => ({ item: `Junk${i}`, quantity: 1 })),
+      { item: "Sword", quantity: 1 },
+    ];
+    const two: Quest = { ...quest, rewards: [{ id: 9, quest_id: 1, item_name: "Sword", quantity: 2, is_choice: false, sort_order: 0 }] };
+    const refused = await rewards.grant("hero", two, undefined);
+    expect(refused.ok).toBe(false);
+    expect(refused.code).toBe("bag_full");
+    expect(inventoryCalls).toHaveLength(0);
+
+    const one: Quest = { ...quest, rewards: [{ id: 9, quest_id: 1, item_name: "Sword", quantity: 1, is_choice: false, sort_order: 0 }] };
+    const granted = await rewards.grant("hero", one, undefined);
+    expect(granted.ok).toBe(true);
     expect(inventoryCalls).toHaveLength(1);
   });
 });

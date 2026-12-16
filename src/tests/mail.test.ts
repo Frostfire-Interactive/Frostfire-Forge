@@ -486,6 +486,19 @@ describe("taking what is attached", () => {
     expect(await mail.inbox("ally", NOW)).toEqual([]);
   });
 
+  test("worn equipment takes a slot a copy, even with one held", async () => {
+    const before = assets.get("items");
+    assets.set("items", [...before, { ...item("Steel Helmet", "equipment"), equipment_slot: "helmet" }]);
+    try {
+      tables.inventory.push({ id: 49, username: "ally", item: "Steel Helmet", quantity: 1, equipped: 0, slot: 0, bag_slot: 0 });
+      tables.inventory.push(...Array.from({ length: 23 }, (_, index) => ({ id: 50 + index, username: "ally", item: `Junk ${index}`, quantity: 1, equipped: 0, slot: index + 1, bag_slot: 0 })));
+      const row = stored({ items: JSON.stringify([{ name: "Steel Helmet", quantity: 2 }]) });
+      expect(await mail.take("ally", row.id, "all")).toEqual({ ok: false, message: "Your bags are full." });
+    } finally {
+      assets.set("items", before);
+    }
+  });
+
   test("full bags take no new items", async () => {
     tables.inventory.push(...Array.from({ length: 24 }, (_, index) => ({ id: 50 + index, username: "ally", item: `Junk ${index}`, quantity: 1, equipped: 0, slot: index + 1, bag_slot: 0 })));
     const row = stored({ items: JSON.stringify([{ name: "Iron Ore", quantity: 3 }]) });

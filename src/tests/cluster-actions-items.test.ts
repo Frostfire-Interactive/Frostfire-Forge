@@ -100,6 +100,20 @@ afterEach(() => {
 
 // ------------------------------------------------------------------ the calls
 
+test("fitsInRoom gives worn equipment, which does not stack, a slot a copy, even with one held", () => {
+  const items = [{ itemName: "Iron Sword", quantity: 2 }, { itemName: "Bone", quantity: 1 }, { itemName: "Iron Sword", quantity: 1 }];
+  const perCopy = (name: string) => name.toLowerCase() === "iron sword";
+  expect(fitsInRoom({ free: 2, held: ["bone", "iron sword"] }, items, perCopy).map((item) => item.itemName)).toEqual(["Iron Sword", "Bone"]);
+  expect(fitsInRoom({ free: 1, held: [] }, items, perCopy).map((item) => item.itemName)).toEqual(["Bone"]);
+  expect(fitsInRoom({ free: 4, held: ["bone"] }, items, perCopy).map((item) => item.itemName)).toEqual(["Iron Sword", "Bone", "Iron Sword"]);
+});
+
+test("corpse loot counts worn equipment a slot a copy", () => {
+  const kill = readFileSync(join(import.meta.dir, "../systems/creatures/kill.ts"), "utf8");
+  expect(kill).toContain("fitsInRoom(room ?? { free: 0, held: [] }, wanted, perCopy)");
+  expect(kill).toContain("fitsInRoom(await bagRoom(username), items, perCopy)");
+});
+
 test("fitsInRoom takes more of a held item freely, and a new item only into a free slot", () => {
   const items = [{ itemName: "Bone" }, { itemName: "Fang" }, { itemName: "Pelt" }, { itemName: "fang" }];
   expect(fitsInRoom({ free: 1, held: ["bone"] }, items).map((item) => item.itemName)).toEqual(["Bone", "Fang", "fang"]);
@@ -569,13 +583,13 @@ async function chestFor(player: string) {
 test("a take with write off only marks the items taken: nothing is written, and a second take finds none of them", async () => {
   const id = await chestFor("m9");
   try {
-    const first = await lootChest.takeItems(id, "m9", "zed", [0, 1], false);
+    const first = await lootChest.takeItems(id, "m9", "zed", [0, 1], { free: 99, held: [] }, false);
     expect(first!.taken.map((item: any) => item.itemName)).toEqual(["Gem", "Ruby"]);
     expect(first).toMatchObject({ allTaken: false, remaining: [expect.objectContaining({ itemName: "Opal" })] });
     expect(writes).toEqual([]);
-    const again = await lootChest.takeItems(id, "m9", "zed", [0, 1], false);
+    const again = await lootChest.takeItems(id, "m9", "zed", [0, 1], { free: 99, held: [] }, false);
     expect(again!.taken).toEqual([]);
-    const rest = await lootChest.takeAllItems(id, "m9", "zed", false);
+    const rest = await lootChest.takeAllItems(id, "m9", "zed", { free: 99, held: [] }, false);
     expect(rest).toMatchObject({ allTaken: true, taken: [expect.objectContaining({ itemName: "Opal" })] });
     expect(writes).toEqual([]);
   } finally {
@@ -586,8 +600,8 @@ test("a take with write off only marks the items taken: nothing is written, and 
 test("a take for a player of this node still writes the items to them", async () => {
   const id = await chestFor("1");
   try {
-    expect((await lootChest.takeItems(id, "1", "ann", [1]))!.taken.length).toBe(1);
-    expect((await lootChest.takeAllItems(id, "1", "ann"))!.taken.length).toBe(2);
+    expect((await lootChest.takeItems(id, "1", "ann", [1], { free: 99, held: [] }))!.taken.length).toBe(1);
+    expect((await lootChest.takeAllItems(id, "1", "ann", { free: 99, held: [] }))!.taken.length).toBe(2);
     expect(writes).toEqual(["ann+Rubyx2", "ann+Gemx1", "ann+Opalx1"]);
   } finally {
     lootChest.despawn(id);
@@ -606,7 +620,7 @@ const compile = (parameters: string, body: string, returns: string): ((given: Re
   new Function(`"use strict";\n${receiverTranspiler.transformSync(`function make({ ${parameters} }: any) { ${body.replace(/^export /gm, "")}\nreturn ${returns}; }`)}\nreturn make;`)();
 
 const serving = compile(
-  "serveItems, creatures, loot, lootChest, bareMap",
+  "serveItems, creatures, loot, lootChest, bareMap, takesSlotPerCopy",
   sliceOf('serveItems("LOOT_OPEN"', "/** The player logged in on another node"),
   "undefined",
 );
@@ -618,6 +632,7 @@ function owner(systems: Record<string, any>) {
     serveItems: (name: string, fn: any) => { handlers[name] = fn; },
     bareMap: (map: unknown) => String(map ?? "").replace(/\.json$/, ""),
     creatures: {}, loot: {}, lootChest: {},
+    takesSlotPerCopy: async () => () => false,
     ...systems,
   });
   return handlers;
@@ -687,15 +702,19 @@ test("the owner takes chest items for a mirror without writing them: some by ind
     },
   });
   const zed = { id: 9, username: "zed" };
-  expect(await handlers.CHEST_TAKE!(zed, { chestId: "c1", indices: ["0", 3] })).toEqual({ ok: true, items: [{ itemName: "Gem" }], remaining: [{ itemName: "Opal" }], allTaken: false });
-  expect(await handlers.CHEST_TAKE!(zed, { chestId: "c1", indices: null })).toEqual({ ok: true, items: [{ itemName: "Gem" }, { itemName: "Opal" }], remaining: [], allTaken: true });
-  expect(await handlers.CHEST_TAKE!(zed, { chestId: "gone", indices: [0] })).toEqual({ ok: false, reason: "Could not take items." });
-  // write = false on every one: the items are written on the player's node.
-  expect(asked).toEqual([["some", "c1", "9", "zed", [0, 3], false], ["all", "c1", "9", "zed", false], ["some", "gone", "9", "zed", [0], false]]);
+  const room = { free: 2, held: ["gem"] };
+  expect(await handlers.CHEST_TAKE!(zed, { chestId: "c1", indices: ["0", 3], room })).toEqual({ ok: true, items: [{ itemName: "Gem" }], remaining: [{ itemName: "Opal" }], allTaken: false, full: false });
+  expect(await handlers.CHEST_TAKE!(zed, { chestId: "c1", indices: null, room })).toEqual({ ok: true, items: [{ itemName: "Gem" }, { itemName: "Opal" }], remaining: [], allTaken: true, full: false });
+  expect(await handlers.CHEST_TAKE!(zed, { chestId: "gone", indices: [0], room })).toEqual({ ok: false, reason: "Could not take items." });
+  // No room in the bags sent: nothing is taken, as a corpse take.
+  expect(await handlers.CHEST_TAKE!(zed, { chestId: "c1", indices: [0] })).toEqual({ ok: false, reason: "failed" });
+  // write = false on every one: the items are written on the player's node, into the room it sent.
+  const perCopy = expect.any(Function);
+  expect(asked).toEqual([["some", "c1", "9", "zed", [0, 3], room, false, perCopy], ["all", "c1", "9", "zed", room, false, perCopy], ["some", "gone", "9", "zed", [0], room, false, perCopy]]);
 });
 
 const helping = compile(
-  "atomically, nothingWritten, inventory, currencySystem, sendPacket, packetManager, formatMoney, log, itemOwner, askOwner, bagRoom, creatures, listener, Events, bareMap, lootChest, loot, playerCache",
+  "atomically, nothingWritten, inventory, currencySystem, sendPacket, packetManager, formatMoney, log, itemOwner, askOwner, bagRoom, takesSlotPerCopy, creatures, listener, Events, bareMap, lootChest, loot, playerCache",
   sliceOf("function stillHere(", "/** getPlayersNearPoint, and the mirrored players"),
   "{ receiveHanded, takeCorpseLootHere, takeChestItems, openCorpseHere, pickupLootHere, openChestOnOwner, stillHere }",
 );
@@ -727,6 +746,7 @@ function player(over: Record<string, any> = {}) {
     itemOwner: () => owned,
     askOwner: async (...args: any[]) => { calls.push(["ask", ...args]); return answer; },
     bagRoom: async () => ({ free: 3, held: ["bone"] }),
+    takesSlotPerCopy: async () => () => false,
     creatures: {
       takeCorpseLootFor: async (...args: any[]) => { calls.push(["local", ...args]); return "local-result"; },
       openCorpseFor: (...args: any[]) => { calls.push(["openLocal", ...args]); return "local-open"; },
@@ -815,13 +835,15 @@ test("chest items are taken from this node's chest as before, or by a call to th
   const t = player();
   t.answerWith(null);
   await t.helpers.takeChestItems(t.me, "c1", [0]);
-  expect(await t.helpers.takeChestItems(t.me, "c1", null)).toEqual({ taken: [], allTaken: true, remaining: [] });
-  expect(t.calls.filter((call) => call[0].startsWith("chest"))).toEqual([["chestSome", "c1", "7", "Zed", [0]], ["chestAll", "c1", "7", "Zed"]]);
+  expect(await t.helpers.takeChestItems(t.me, "c1", null)).toEqual({ taken: [], allTaken: true });
+  // Only what fits in the bags is taken: the room is read here and handed to the chest.
+  const room = { free: 3, held: ["bone"] };
+  expect(t.calls.filter((call) => call[0].startsWith("chest"))).toEqual([["chestSome", "c1", "7", "Zed", [0], room, true, expect.any(Function)], ["chestAll", "c1", "7", "Zed", room, true, expect.any(Function)]]);
 
   const remote = player();
-  remote.answerWith({ ok: true, items: [{ itemName: "Gem", quantity: 1 }], remaining: [{ itemName: "Opal" }], allTaken: false });
-  expect(await remote.helpers.takeChestItems(remote.me, "c1", [0])).toEqual({ taken: [{ itemName: "Gem", quantity: 1 }], remaining: [{ itemName: "Opal" }], allTaken: false });
-  expect(remote.calls).toEqual([["ask", "CHEST_TAKE", "c1", remote.me, { chestId: "c1", indices: [0] }], ["add", "Zed", { name: "Gem", quantity: 1 }]]);
+  remote.answerWith({ ok: true, items: [{ itemName: "Gem", quantity: 1 }], remaining: [{ itemName: "Opal" }], allTaken: false, full: true });
+  expect(await remote.helpers.takeChestItems(remote.me, "c1", [0])).toEqual({ taken: [{ itemName: "Gem", quantity: 1 }], remaining: [{ itemName: "Opal" }], allTaken: false, full: true });
+  expect(remote.calls).toEqual([["ask", "CHEST_TAKE", "c1", remote.me, { chestId: "c1", indices: [0], room: { free: 3, held: ["bone"] } }], ["add", "Zed", { name: "Gem", quantity: 1 }]]);
 
   const refused = player();
   refused.answerWith({ ok: false, reason: "failed" });
@@ -841,6 +863,11 @@ test("the packet cases hand over to the helpers, and the batch pickup stays on t
   once("const openedRemote = await openChestOnOwner(currentPlayer, String(chestId));");
   once("const result = await takeChestItems(currentPlayer, String(chestId), indices);");
   once("const result = await takeChestItems(currentPlayer, String(chestId), null);");
+  // Bags too full for some of it: the window shows what is left again (a click took its row away), and the chest stays.
+  expect(receiverSource.split("sendPacket(wt, packetManager.lootChestContents({ chestId, items: result.remaining }));").length - 1).toBe(2);
+  expect(receiverSource.split('result.taken.length > 0 ? `Took ${result.taken.length} item(s). Your bags are full.` : "Your bags are full."').length - 1).toBe(2);
+  expect(receiverSource).not.toContain(`sendPacket(wt, packetManager.lootChestDespawn(chestId));
+        sendPacket(wt, packetManager.notify({ message: \`Took all`);
   // A chest another node owns is answered there and the case ends: it does not go on to look in this node's chests.
   once(`if (openedRemote) {
           sendPacket(wt, openedRemote);

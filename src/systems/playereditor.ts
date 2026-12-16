@@ -642,7 +642,8 @@ async function setItemQuantity({ username, data }: ActionContext): Promise<strin
 // --------------------------------------------------------------- equipment
 
 /** A worn item changed: the live copy, its stat totals, both lists and the sprite. */
-async function pushEquipment(live: any, slot: string, item: string | null): Promise<void> {
+/** Shows a player, and everyone near, what a slot holds now. */
+export async function pushEquipment(live: any, slot: string, item: string | null): Promise<void> {
   if (!live.equipment) live.equipment = {};
   live.equipment[slot] = item;
   // The inventory first: stat totals are worked out from its rows.

@@ -5,6 +5,7 @@ import lootTable from "./lootTable";
 import log from "../modules/logger";
 import { nextEntityId } from "../cluster/entityids";
 import { RemoteObjects } from "../cluster/mirrors";
+import { fitsInRoom, type BagRoom } from "../cluster/remoteitems";
 
 /** Cluster mode: a chest as it travels with its block, each player's roll and the indices they took of it. */
 export interface MovedChest {
@@ -30,6 +31,7 @@ const chests = new Map<string, any>();
 const remoteChests = new RemoteObjects<any>();
 const movedAway = new WeakSet<object>();
 function nextId() { return `chest_${nextEntityId()}`; }
+
 
 async function give(chest: any, pd: any, playerName: string, items: any[], write = true): Promise<boolean> {
   for (const i of items) pd.taken.add(i.index);
@@ -70,22 +72,31 @@ export const lootChest = {
     const remaining = pd.rolled.filter((i: any) => !pd.taken.has(i.index));
     return { items: remaining, firstOpen: first };
   },
-  async takeItems(chestId: string, playerId: string, playerName: string, indices: number[], write = true) {
+  /**
+   * Takes the items at `indices` that fit in `room`, the taker's bags; `perCopy` names the items that take a slot a copy
+   * (worn equipment). `full` when some did not fit and stay in the chest.
+   */
+  async takeItems(chestId: string, playerId: string, playerName: string, indices: number[], room: BagRoom, write = true, perCopy: (name: string) => boolean = () => false) {
     const chest = chests.get(chestId); if (!chest) return null;
     const pd = chest.playerLoot.get(playerId); if (!pd) return null;
     // A set, so a long list of indices costs one look-up per item, not one scan of the list.
-    const wanted = new Set(indices);
-    const taken = pd.rolled.filter((i: any) => wanted.has(i.index) && !pd.taken.has(i.index));
+    const asked = new Set(indices);
+    const wanted = pd.rolled.filter((i: any) => asked.has(i.index) && !pd.taken.has(i.index));
+    // Nothing is awaited before give marks them taken: a second take meanwhile finds them gone.
+    const taken = fitsInRoom(room, wanted, perCopy);
     if (!(await give(chest, pd, playerName, taken, write))) return null;
     const remaining = pd.rolled.filter((i: any) => !pd.taken.has(i.index));
-    return { taken, remaining, allTaken: pd.rolled.every((i: any) => pd.taken.has(i.index)) };
+    return { taken, remaining, allTaken: remaining.length === 0, full: taken.length < wanted.length };
   },
-  async takeAllItems(chestId: string, playerId: string, playerName: string, write = true) {
+  /** Takes every item left that fits in `room`, the taker's bags, as takeItems. */
+  async takeAllItems(chestId: string, playerId: string, playerName: string, room: BagRoom, write = true, perCopy: (name: string) => boolean = () => false) {
     const chest = chests.get(chestId); if (!chest) return null;
     const pd = chest.playerLoot.get(playerId); if (!pd) return null;
-    const taken = pd.rolled.filter((i: any) => !pd.taken.has(i.index));
+    const wanted = pd.rolled.filter((i: any) => !pd.taken.has(i.index));
+    const taken = fitsInRoom(room, wanted, perCopy);
     if (!(await give(chest, pd, playerName, taken, write))) return null;
-    return { taken, allTaken: true };
+    const remaining = pd.rolled.filter((i: any) => !pd.taken.has(i.index));
+    return { taken, remaining, allTaken: remaining.length === 0, full: taken.length < wanted.length };
   },
   getOnMap(mapName: string) { return [...chests.values()].filter(c => c.map === mapName).concat(remoteChests.onMap(mapName, (c) => c.map)); },
   getChest(id: string) { return chests.get(id); },

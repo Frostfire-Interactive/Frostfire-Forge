@@ -1,3 +1,4 @@
+import { bindingOf, isSellable } from "./itembinding";
 /** The most links one chat line carries. */
 export const MAX_ITEM_LINKS = 5;
 
@@ -6,7 +7,7 @@ export const LINK_FIELDS = [
   "name", "quality", "type", "equipment_slot", "level_requirement",
   "stat_damage", "stat_armor", "stat_health", "stat_stamina",
   "stat_critical_chance", "stat_critical_damage", "stat_avoidance",
-  "description", "soulbound", "no_combat", "sell_price", "icon",
+  "description", "soulbound", "no_combat", "sell_price", "icon", "binding", "sellable",
 ] as const;
 
 export interface ItemLink {
@@ -25,6 +26,8 @@ export interface ItemLink {
   stat_avoidance: number | null;
   description: string;
   soulbound: boolean;
+  binding: "none" | "soulbound" | "equip";
+  sellable: boolean;
   no_combat: boolean;
   sell_price: number | null;
   icon: string | null;
@@ -84,7 +87,9 @@ function namesOf(items: Array<Record<string, any>>): Map<string, Record<string, 
 function linkOf(item: any, iconUrl: (icon: string | null) => string | null): ItemLink {
   const link: any = { kind: "item" };
   for (const field of LINK_FIELDS) link[field] = item[field] ?? null;
-  link.soulbound = !!item.soulbound;
+  link.binding = bindingOf(item);
+  link.soulbound = link.binding === "soulbound";
+  link.sellable = isSellable(item);
   link.no_combat = !!item.no_combat;
   link.description = item.description ?? "";
   link.iconUrl = iconUrl(item.icon ?? null);

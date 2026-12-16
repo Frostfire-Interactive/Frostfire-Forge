@@ -4,9 +4,9 @@ import * as controlPanel from "./controlpanel";
 import * as creatureEditor from "./creatures/editor";
 import * as cutsceneEditor from "./cutscenes";
 import * as dungeonEditor from "./dungeoneditor";
-import * as gatheringEditor from "./gathering/editor";
 import * as itemEditor from "./itemeditor";
 import * as mailboxEditor from "./mailboxeditor";
+import * as professionEditor from "./professioneditor";
 import * as mountEditor from "./mounteditor";
 import * as gameSettingsEditor from "./gamesettingseditor";
 import * as playerEditor from "./playereditor";
@@ -30,8 +30,8 @@ const TOOLS: Array<[string, (player: any) => boolean | Promise<boolean>]> = [
   ["tile_editor", (p) => holds(p, "tools.tile_editor", "tools.*")],
   ["dungeon_editor", (p) => dungeonEditor.canUseEditor(p)],
   ["weather_editor", (p) => weatherEditor.canUseEditor(p)],
-  ["gathering_editor", (p) => gatheringEditor.canUseEditor(p)],
   ["mailbox_editor", (p) => mailboxEditor.canUseEditor(p)],
+  ["profession_editor", (p) => professionEditor.canUseEditor(p)],
   ["npc_editor", (p) => holds(p, "tools.npc_editor", "tools.*")],
   ["creature_editor", (p) => creatureEditor.canUseEditor(p)],
   ["item_editor", (p) => itemEditor.canUseEditor(p)],

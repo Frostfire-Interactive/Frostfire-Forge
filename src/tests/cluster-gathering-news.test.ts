@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("../systems/gathering/index.ts", import.meta.url), "utf8");
@@ -16,75 +16,32 @@ const fn = (header: string) => cut(header, /\n}\r?\n/) + "\n}";
 const withNames = (names: string[], code: string): ((given: Record<string, any>) => any) =>
   new Function(`"use strict";\n${transpiler.transformSync(`function make({ ${names.join(", ")} }: any) { ${code} }`)}\nreturn make;`)();
 
-function world(reloadFails = false) {
-  const sent: Record<string, any[]> = { boss: [], builder: [], player: [] };
-  const players = {
-    boss: { id: "boss", wt: { id: "boss" }, isAdmin: true },
-    builder: { id: "builder", wt: { id: "builder" }, permissions: ["tools.gathering_editor"] },
-    player: { id: "player", wt: { id: "player" } },
-  };
-  let reloads = 0;
-  const errors: string[] = [];
-  return {
-    sent,
-    reloads: () => reloads,
-    errors,
-    reloadAreas: async () => {
-      reloads++;
-      if (reloadFails) throw new Error("no database");
-    },
-    playerCache: { list: () => players },
-    packetManager: { gatheringEditorUpdated: (data: any) => ({ updated: data.by }) },
-    send: (wt: any, packet: any) => sent[wt.id].push(packet),
-    editor: { mayHaveEditorOpen: (p: any) => !!p.isAdmin || (p.permissions ?? []).length > 0 },
-    log: { error: (message: string) => errors.push(message) },
-  };
-}
-
-describe("the areas changed", () => {
-  const make = withNames(["reloadAreas", "playerCache", "packetManager", "send", "editor", "log"], fn("async function areasChangedHere(") + "\nreturn areasChangedHere;");
-
-  test("the spawner is given the areas again, and the open editors but the saver's are told", async () => {
-    const here = world();
-    await make(here)("boss", "boss");
-    expect(here.reloads()).toBe(1);
-    expect(here.sent).toEqual({ boss: [], builder: [{ updated: "boss" }], player: [] });
-  });
-
-  test("from another node, every open editor here is told", async () => {
-    const here = world();
-    await make(here)("boss");
-    expect(here.sent).toEqual({ boss: [{ updated: "boss" }], builder: [{ updated: "boss" }], player: [] });
-  });
-
-  test("a reload that fails is logged, and the editors are told all the same", async () => {
-    const here = world(true);
-    await make(here)("boss");
-    expect(here.errors).toHaveLength(1);
-    expect(here.sent.builder).toEqual([{ updated: "boss" }]);
-  });
+test("a change in the editor here is carried out here and told to the region, and a reload that fails is logged", async () => {
+  const make = withNames(["reloadAreas", "tellPeers", "log"], `${fn("async function areasChangedHere(")}\n${fn("export async function areasChanged(").replace("export ", "")}\nreturn areasChanged;`);
+  for (const fails of [false, true]) {
+    const told: any[] = [], errors: string[] = [];
+    let reloads = 0;
+    await make({
+      reloadAreas: async () => { reloads++; if (fails) throw new Error("no database"); },
+      tellPeers: (...news: any[]) => { told.push(news); },
+      log: { error: (message: string) => errors.push(message) },
+    })("boss");
+    expect(reloads).toBe(1);
+    expect(told).toEqual([["gathering-areas", { by: "boss" }]]);
+    expect(errors).toHaveLength(fails ? 1 : 0);
+  }
 });
 
-describe("news from another node", () => {
-  const install = withNames(["onPeerNews", "areasChangedHere"], cut(`onPeerNews("gathering-areas",`, /\n}\);\r?\n/) + "\n});");
-
-  test("gives the areas again here, saying who saved them", async () => {
-    let news: (data: any) => unknown = () => {};
-    const changed: any[] = [];
-    install({
-      onPeerNews: (name: string, run: any) => { if (name === "gathering-areas") news = run; },
-      areasChangedHere: async (...args: any[]) => { changed.push(args); },
-    });
-    await news({ by: "boss" });
-    await news({});
-    await news(null);
-    expect(changed).toEqual([["boss"], [""], [""]]);
+test("news from another node: the areas, rule sets and activities are read again, then given to the spawner", async () => {
+  const install = withNames(["onPeerNews", "areasChangedHere", "forgetActivities", "forgetAreas"], cut(`onPeerNews("gathering-areas",`, /\n}\);\r?\n/) + "\n});");
+  let news: () => unknown = () => {};
+  const done: string[] = [];
+  install({
+    onPeerNews: (name: string, run: any) => { if (name === "gathering-areas") news = run; },
+    forgetActivities: async () => { done.push("forget"); },
+    forgetAreas: async () => { done.push("forget"); },
+    areasChangedHere: async () => { done.push("reload"); },
   });
-});
-
-test("a change in the editor here is carried out here and told to the region", () => {
-  const body = fn("export async function handleEditorPacket(");
-  expect(body).toContain("await areasChangedHere(admin.username, admin.id);");
-  expect(body).toContain(`void tellPeers("gathering-areas", { by: admin.username });`);
-  expect(body).not.toContain("playerCache.list()");
+  await news();
+  expect(done).toEqual(["forget", "forget", "reload"]);
 });

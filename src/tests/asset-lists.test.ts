@@ -173,24 +173,24 @@ const sent = (over: Row = {}) => ({
 } as unknown as Particle);
 
 const GUARD = {
-  id: 5, last_updated: "2026-01-01 09:00:00", map: "overworld", name: "Guard", position: { x: 120, y: 80, direction: "left" }, hidden: false, script: null,
+  id: 5, last_updated: "2026-01-01 09:00:00", map: "overworld", name: "Guard", subname: null, position: { x: 120, y: 80, direction: "left" }, hidden: false, script: null,
   dialog: "Halt.", gossip: null, particles: "ember", quest_giver: true, sprite_type: "animated", sprite_body: "guard", sprite_head: null, sprite_helmet: null,
   sprite_shoulderguards: null, sprite_neck: null, sprite_hands: null, sprite_chest: null, sprite_feet: null, sprite_legs: null, sprite_weapon: null,
-  vendor_items: [{ item: "Bread", price: 25 }, { item: "Rope", price: 0 }], innkeeper: true, auctioneer: false, sound_npc: false, sound: null, sound_radius: 0,
+  vendor_items: [{ item: "Bread", price: 25 }, { item: "Rope", price: 0 }], innkeeper: true, auctioneer: false, trainer_profession: null, trainer_ranks: null, sound_npc: false, sound: null, sound_radius: 0,
 };
 const LURKER = {
-  id: 9, last_updated: "2026-01-02 09:00:00", map: "cave", name: null, position: { x: 10, y: 20, direction: "down" }, hidden: true, script: null,
+  id: 9, last_updated: "2026-01-02 09:00:00", map: "cave", name: null, subname: null, position: { x: 10, y: 20, direction: "down" }, hidden: true, script: null,
   dialog: null, gossip: null, particles: "smoke,ember", quest_giver: false, sprite_type: "none", sprite_body: null, sprite_head: null, sprite_helmet: null,
   sprite_shoulderguards: null, sprite_neck: null, sprite_hands: null, sprite_chest: null, sprite_feet: null, sprite_legs: null, sprite_weapon: null,
-  vendor_items: [], innkeeper: false, auctioneer: false, sound_npc: false, sound: null, sound_radius: 0,
+  vendor_items: [], innkeeper: false, auctioneer: false, trainer_profession: null, trainer_ranks: null, sound_npc: false, sound: null, sound_radius: 0,
 };
 /** A particle emitter a map places: never a database row. */
 const TORCH = { ...LURKER, id: -1, map: "overworld", particles: "ember", hidden: false } as unknown as Npc;
 const npc = (over: Row = {}) => ({
-  id: null, last_updated: null, map: "overworld", name: "Smith", position: { x: 300, y: 40, direction: "right" }, hidden: false, script: null, dialog: "Hot.",
+  id: null, last_updated: null, map: "overworld", name: "Smith", subname: null, position: { x: 300, y: 40, direction: "right" }, hidden: false, script: null, dialog: "Hot.",
   gossip: null, particles: "ember,smoke", quest_giver: false, sprite_type: "animated", sprite_body: "smith", sprite_head: null, sprite_helmet: null,
   sprite_shoulderguards: null, sprite_neck: null, sprite_hands: null, sprite_chest: null, sprite_feet: null, sprite_legs: null, sprite_weapon: null,
-  vendor_items: [], innkeeper: false, auctioneer: false, sound_npc: false, sound: null, sound_radius: 0, ...over,
+  vendor_items: [], innkeeper: false, auctioneer: false, trainer_profession: null, trainer_ranks: null, sound_npc: false, sound: null, sound_radius: 0, ...over,
 } as unknown as Npc);
 /** An NPC as held, but for when it was written. */
 const timeless = (list: any[]) => list.map((entry) => ({ ...entry, last_updated: null }));
@@ -533,6 +533,50 @@ describe("npcs", () => {
     expect(db.npcs[1].auctioneer).toBe(1);
     expect((await npcs.list())[1]!.auctioneer).toBe(true);
     expect(reads()).toEqual([]);
+  });
+
+  test("the profession an NPC trains, and how many ranks of it, are written and held as numbers", async () => {
+    const { npcForClient } = await import("../systems/npcStreaming");
+    await npcs.add(npc({ trainer_profession: 3, trainer_ranks: 2 }));
+    expect(db.npcs.at(-1)).toMatchObject({ trainer_profession: 3, trainer_ranks: 2 });
+    expect((await npcs.list()).at(-1)).toMatchObject({ trainer_profession: 3, trainer_ranks: 2 });
+    // every rank, and then no trainer at all
+    await npcs.update({ ...GUARD, trainer_profession: 3, trainer_ranks: null } as unknown as Npc);
+    expect((await npcs.list())[0]).toMatchObject({ trainer_profession: 3, trainer_ranks: null });
+    expect((await npcForClient((await npcs.list())[0]!)).trainer).toBe(true);
+    await npcs.update({ ...GUARD, trainer_profession: null, trainer_ranks: 2 } as unknown as Npc);
+    expect((await npcs.list())[0]).toMatchObject({ trainer_profession: null, trainer_ranks: null });
+    expect((await npcForClient((await npcs.list())[0]!)).trainer).toBe(false);
+  });
+
+  test("the title of an NPC is written, held and sent as creatures' are, and nothing typed is none", async () => {
+    const { npcForClient } = await import("../systems/npcStreaming");
+    await npcs.add(npc({ subname: "  Master Smith " }));
+    expect(db.npcs.at(-1)!.subname).toBe("Master Smith");
+    expect((await npcs.list()).at(-1)!.subname).toBe("Master Smith");
+    expect((await npcForClient((await npcs.list()).at(-1)!)).subname).toBe("Master Smith");
+
+    await npcs.update({ ...GUARD, subname: "City Watch" } as unknown as Npc);
+    expect((await npcs.list())[0]!.subname).toBe("City Watch");
+    await npcs.update({ ...GUARD, subname: "   " } as unknown as Npc);
+    expect(db.npcs[0].subname).toBeNull();
+    expect((await npcForClient((await npcs.list())[0]!)).subname).toBeNull();
+    // no longer than its column
+    await npcs.update({ ...GUARD, subname: "x".repeat(300) } as unknown as Npc);
+    expect((await npcs.list())[0]!.subname).toHaveLength(255);
+  });
+
+  test("a table made before titles gets their column, once", async () => {
+    const { ensureNpcTitleColumn } = await import("../systems/npcs");
+    const asked: string[] = [];
+    let there = 0;
+    const ask = async (sql: string) => {
+      asked.push(sql);
+      if (sql.startsWith("ALTER")) there = 1;
+      return [{ count: there }];
+    };
+    for (let i = 0; i < 2; i++) await ensureNpcTitleColumn(ask, "mysql");
+    expect(asked.filter((sql) => sql.startsWith("ALTER"))).toEqual(["ALTER TABLE npcs ADD COLUMN subname VARCHAR(255) DEFAULT NULL"]);
   });
 
   test("a row's auctioneer flag of 1 is read as true and 0 as false", async () => {

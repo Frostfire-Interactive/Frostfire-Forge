@@ -488,7 +488,8 @@ describe("inventory", () => {
     const { live, types } = login("hero", "7001");
     expect((await act("inventory.add", { item: "Wooden Staff", quantity: 2 })).ok).toBe(true);
     expect(bridged).toEqual(["syncInventory"]);
-    expect(live.inventory.map((i: any) => i.name)).toEqual(["Health Potion", "Wooden Staff"]);
+    // (a worn item is a row per copy)
+    expect(live.inventory.map((i: any) => i.name)).toEqual(["Health Potion", "Wooden Staff", "Wooden Staff"]);
     expect(types()).toEqual(["QUEST_LOG", "QUEST_MARKERS"]);
   });
 });

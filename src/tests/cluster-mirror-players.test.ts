@@ -564,8 +564,8 @@ describe("relays to the neighbours", () => {
 
   test("the record carries the angler's line, and null without one", () => {
     const line = { x: 3, y: 4, bit: true, reeled: false };
-    expect(playerGhostRecord({ ...owner(), fishLine: line }).fishLine).toEqual(line);
-    expect(playerGhostRecord(owner()).fishLine).toBeNull();
+    expect(playerGhostRecord({ ...owner(), line }).line).toEqual(line);
+    expect(playerGhostRecord(owner()).line).toBeNull();
   });
 
   test("relayToMirrorViewers relays nothing for no player or no packets", () => {

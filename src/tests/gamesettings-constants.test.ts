@@ -21,6 +21,9 @@ const { castTimeCoefficient, rollHeal, gcdSeconds } = await import("../systems/s
 const { nextCycleIn, weatherCycleMs } = await import("../systems/weathercycle");
 const { postageFor, mailRange, mailDays } = await import("../systems/mail");
 const { tradeRange, tradeItemsMax, acceptDelayMs } = await import("../systems/trades");
+const { stationRange } = await import("../systems/crafting");
+const { primaryMax } = await import("../systems/professions");
+const { trainerRange } = await import("../systems/trainers");
 const { default: loot } = await import("../systems/loot");
 
 const row = (setting_key: string, value: string) => ({ setting_key, value, updated_by: "tester", updated_at: 1 });
@@ -165,5 +168,28 @@ describe("the remaining constants follow the game settings", () => {
     expect(mailRange()).toBe(200);
     expect([tradeRange(), tradeItemsMax(), acceptDelayMs()]).toEqual([300, 4, 0]);
     expect(loot.PICKUP_RADIUS).toBe(250);
+  });
+
+  test("crafting station reach is its own setting, apart from the mailbox reach", async () => {
+    await load();
+    expect(stationRange()).toBe(120);
+    await load(["mailRange", "300"]);
+    expect(stationRange()).toBe(120);
+    await load(["craftStationRange", "64"]);
+    expect([stationRange(), mailRange()]).toEqual([64, 120]);
+  });
+
+  test("trainer reach is its own setting", async () => {
+    await load(["mailRange", "300"], ["craftStationRange", "64"]);
+    expect(trainerRange()).toBe(120);
+    await load(["trainerRange", "200"]);
+    expect(trainerRange()).toBe(200);
+  });
+
+  test("how many primary professions a player can have", async () => {
+    await load();
+    expect(primaryMax()).toBe(2);
+    await load(["professionPrimaryMax", "0"]);
+    expect(primaryMax()).toBe(0);
   });
 });

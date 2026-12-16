@@ -1,3 +1,4 @@
+import { poseOf } from "../systems/activities/animations";
 import log from "../modules/logger";
 import layerManager from "../services/layermanager";
 import player from "../systems/player.ts";
@@ -84,7 +85,7 @@ export async function summonMove(target: any, to: SummonSpot, by: any | null): P
       !!target.moving,
       !!target.mounted,
       target.mount_type,
-      !!target.casting
+      poseOf(target)
     );
     const targetSpriteData = await getPlayerSpriteSheetData(targetAnimationNameForSprite, target.equipment || null);
 
@@ -140,7 +141,7 @@ export async function summonMove(target: any, to: SummonSpot, by: any | null): P
       !!target.moving,
       !!target.mounted,
       target.mount_type || undefined,
-      !!target.casting
+      poseOf(target)
     );
     await sendAnimationTo(by.wt, targetAnimationName, target.id);
   }

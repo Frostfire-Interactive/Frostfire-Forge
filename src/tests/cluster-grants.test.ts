@@ -494,13 +494,15 @@ test("an answer whose hand-over is claimed is written; one not claimed is not", 
   }
 });
 
+const ore = [{ item: "Copper Ore", quantity: 3 }];
+
 test("a gather finish parks its item, and the gatherer's node claims it", async () => {
   const store = new MemoryStore();
   grants.attach(store, "b");
   const deps: any = {
     service: {
       start: async () => ({ ok: true, node: { id: 3 } }),
-      finish: async () => ({ ok: true, node: { id: 3 }, item: "Copper Ore", quantity: 3 }),
+      finish: async () => ({ ok: true, node: { id: 3 } }),
     },
     gatherers: new RemoteGatherers(),
     ownerOf: () => "a",
@@ -508,11 +510,11 @@ test("a gather finish parks its item, and the gatherer's node claims it", async 
     mirrorOf: () => ({ username: "ann", location: { map: "main", position: { x: 1, y: 1 } } }),
   };
   const gatherer: any = { id: "7", username: "ann", map: "main", layerId: null, x: 1, y: 1, dead: false, stunned: false, casting: false, moving: false, inCombat: false, hasRoom: true };
-  const answer = await answerGather({ phase: "finish", nodeId: 3, gatherer }, "a", deps);
+  const answer = await answerGather({ phase: "finish", nodeId: 3, gatherer, gives: ore }, "a", deps);
   // Guard: the park in answerGather.
   expect(typeof answer.grantId).toBe("string");
   expect(JSON.parse((await store.get(grantKey(answer.grantId!)))!)).toMatchObject({ username: "ann", items: [{ itemName: "Copper Ore", quantity: 3 }], call: "GATHER_REQUEST" });
-  expect((await answerGather({ phase: "start", nodeId: 3, gatherer }, "a", deps)).grantId).toBeUndefined();
+  expect((await answerGather({ phase: "start", nodeId: 3, gatherer, gives: ore }, "a", deps)).grantId).toBeUndefined();
 
   grants.detach();
   grants.attach(store, "a");
@@ -520,12 +522,12 @@ test("a gather finish parks its item, and the gatherer's node claims it", async 
   const owner = new LinkCalls();
   linkCalls.attach(a);
   owner.attach(b);
-  owner.handle("GATHER_REQUEST", () => ({ ok: true, item: "Copper Ore", quantity: 3, grantId: answer.grantId }));
+  owner.handle("GATHER_REQUEST", () => ({ ok: true, gives: ore, grantId: answer.grantId }));
   try {
-    const request: any = { phase: "finish", nodeId: 3, gatherer };
-    expect(await requestGather("b", request, "Copper Ore")).toMatchObject({ ok: true, item: "Copper Ore", quantity: 3 });
+    const request: any = { phase: "finish", nodeId: 3, gatherer, gives: ore };
+    expect(await requestGather("b", request)).toMatchObject({ ok: true, gives: ore });
     // Guard: the claim in requestGather.
-    expect(await requestGather("b", request, "Copper Ore")).toEqual({ ok: false, reason: REASONS.failed });
+    expect(await requestGather("b", request)).toEqual({ ok: false, reason: REASONS.failed });
   } finally {
     owner.detach();
   }
@@ -539,7 +541,7 @@ test("a take or a gather finish refused as busy is logged as not run, never as l
   (ghosts as any).mirrors.set({ kind: "chest", id: "chest_5", num: 5, from: "b", confirmedAt: 0 });
   const gatherer: any = { id: "7", username: "ann", map: "main", layerId: null, x: 1, y: 1, dead: false, stunned: false, casting: false, moving: false, inCombat: false, hasRoom: true };
   expect(await askOwner("CHEST_TAKE", "chest_5", { id: 7, username: "Alice" }, { chestId: "chest_5", indices: null })).toEqual({ ok: false, reason: "failed" });
-  expect(await requestGather("b", { phase: "finish", nodeId: 3, gatherer }, "Copper Ore")).toEqual({ ok: false, reason: REASONS.failed });
+  expect(await requestGather("b", { phase: "finish", nodeId: 3, gatherer, gives: ore })).toEqual({ ok: false, reason: REASONS.failed });
   // Guard: neverRan in askOwner and requestGather. A busy call took nothing, so nothing may be lost.
   expect(warned.length).toBe(2);
   expect(warned[0]).toContain("CHEST_TAKE");
@@ -664,7 +666,7 @@ test("with the store attached a take that may have run says the owner's recovery
   const gatherer: any = { id: "7", username: "ann", map: "main", layerId: null, x: 1, y: 1, dead: false, stunned: false, casting: false, moving: false, inCombat: false, hasRoom: true };
   try {
     expect(await askOwner("CHEST_TAKE", "chest_5", { id: 7, username: "Alice" }, { chestId: "chest_5", indices: null })).toEqual({ ok: false, reason: "failed" });
-    expect(await requestGather("b", { phase: "finish", nodeId: 3, gatherer }, "Copper Ore")).toEqual({ ok: false, reason: REASONS.failed });
+    expect(await requestGather("b", { phase: "finish", nodeId: 3, gatherer, gives: ore })).toEqual({ ok: false, reason: REASONS.failed });
     expect(warned.length).toBe(2);
     expect(warned.every((line) => line.includes("failed") && line.includes("recovery gives it"))).toBe(true);
     expect(warned.some((line) => line.includes("may be lost"))).toBe(false);

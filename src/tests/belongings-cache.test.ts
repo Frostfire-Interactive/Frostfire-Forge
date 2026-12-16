@@ -11,7 +11,7 @@ const EQUIPMENT_SLOTS = [
 
 /** Each table's columns, in order, with what an INSERT stores in the ones it leaves out. */
 const TABLES: Record<string, Row> = {
-  inventory: { id: null, username: null, item: null, quantity: null, equipped: 0, slot: null, bag_slot: null },
+  inventory: { id: null, username: null, item: null, quantity: null, equipped: 0, slot: null, bag_slot: null, bound: 0 },
   equipment: { id: null, username: null, head: "player_head_default", body: "player_body_default", ...Object.fromEntries(EQUIPMENT_SLOTS.map((slot) => [slot, null])) },
   bags: { id: null, username: null, slot_1: null, slot_2: null, slot_3: null, slot_4: null },
   currency: { username: null, copper: 0, silver: 0, gold: 0 },
@@ -303,7 +303,8 @@ describe("inventory", () => {
 
   test("the list has the columns it always had, and no others", async () => {
     const [first] = (await inventory.get("hero")) as Row[];
-    expect(first).toEqual({ ...item("Health Potion", { type: "consumable" }), item: "Health Potion", quantity: 3, equipped: 0, slot: 0, bag_slot: 0 });
+    // (and the row's id and whether it is bound: a worn item is a row per copy, told apart by its id)
+    expect(first).toEqual({ ...item("Health Potion", { type: "consumable" }), id: 1, item: "Health Potion", quantity: 3, equipped: 0, slot: 0, bag_slot: 0, bound: 0 });
   });
 
   test("an empty inventory is an answer too, and is not asked for again", async () => {
@@ -330,7 +331,7 @@ describe("inventory", () => {
 
     await inventory.add("hero", { name: "Rat Tail", quantity: 2 });
     // The id is the one the database answered the INSERT with; the rest is what was written and the table's defaults.
-    expect(stack("Rat Tail")).toEqual({ id: 100, username: "hero", item: "Rat Tail", quantity: 2, equipped: 0, slot: null, bag_slot: null });
+    expect(stack("Rat Tail")).toEqual({ id: 100, username: "hero", item: "Rat Tail", quantity: 2, equipped: 0, slot: null, bag_slot: null, bound: 0 });
     expect((await fromCache(() => inventory.find("hero", { name: "Rat Tail", quantity: 0 }))) as Row[]).toEqual([held(stack("Rat Tail"))]);
     await fromCache(() => inventoryIsDatabase("hero"));
 
@@ -424,11 +425,12 @@ describe("inventory", () => {
     expect(stack("Health Potion")).toBeUndefined();
     await fromCache(() => inventoryIsDatabase("hero"));
 
+    // (worn equipment is a row per copy: each is changed by its id)
     expect(queries).toEqual([
-      "UPDATE inventory SET equipped = 1 WHERE item = ? AND username = ?",
-      "UPDATE inventory SET equipped = 0, slot = ?, bag_slot = ? WHERE item = ? AND username = ?",
-      "UPDATE inventory SET equipped = 0, slot = ?, bag_slot = ? WHERE item = ? AND username = ?",
-      "UPDATE inventory SET equipped = 0, slot = ?, bag_slot = ? WHERE item = ? AND username = ?",
+      "UPDATE inventory SET equipped = 1 WHERE id = ? AND username = ?",
+      "UPDATE inventory SET equipped = 0, slot = ?, bag_slot = ? WHERE id = ? AND username = ?",
+      "UPDATE inventory SET equipped = 0, slot = ?, bag_slot = ? WHERE id = ? AND username = ?",
+      "UPDATE inventory SET equipped = 0, slot = ?, bag_slot = ? WHERE id = ? AND username = ?",
       "UPDATE inventory SET slot = ?, bag_slot = ? WHERE item = ? AND username = ?",
       "UPDATE inventory SET slot = ?, bag_slot = ? WHERE item = ? AND username = ?",
       "UPDATE inventory SET slot = NULL, bag_slot = NULL WHERE item = ? AND username = ?",
@@ -990,7 +992,7 @@ describe("a change made of several systems' writes", () => {
 
     expect(balance).toEqual({ copper: 30, silver: 2, gold: 1 });
     expect(tables.currency[0]).toEqual({ username: "hero", copper: 30, silver: 2, gold: 1 });
-    expect(stack("Rat Tail")).toEqual({ id: 100, username: "hero", item: "Rat Tail", quantity: 2, equipped: 0, slot: null, bag_slot: null });
+    expect(stack("Rat Tail")).toEqual({ id: 100, username: "hero", item: "Rat Tail", quantity: 2, equipped: 0, slot: null, bag_slot: null, bound: 0 });
     expect(transactions).toBe(1);
     expect(writes()).toHaveLength(2);
     await fromCache(() => everythingIsDatabase("hero"));
@@ -1021,7 +1023,7 @@ describe("a change made of several systems' writes", () => {
     });
 
     expect(of("inventory", "hero").filter((row) => row.item === "Rat Tail")).toEqual([
-      { id: 100, username: "hero", item: "Rat Tail", quantity: 5, equipped: 0, slot: null, bag_slot: null },
+      { id: 100, username: "hero", item: "Rat Tail", quantity: 5, equipped: 0, slot: null, bag_slot: null, bound: 0 },
     ]);
     expect(stack("Health Potion")!.quantity).toBe(4);
     expect(transactions).toBe(1);
@@ -1204,7 +1206,7 @@ describe("loot taken from a chest", () => {
     const id = await openedChest();
     await inventory.get("hero");
 
-    const result = await lootChest.takeAllItems(id, "7", "hero");
+    const result = await lootChest.takeAllItems(id, "7", "hero", { free: 99, held: [] });
 
     expect(result).toMatchObject({ allTaken: true });
     expect(result!.taken).toHaveLength(3);
@@ -1216,7 +1218,7 @@ describe("loot taken from a chest", () => {
   test("the items picked are taken and the rest stay in the chest", async () => {
     const id = await openedChest();
 
-    const result = await lootChest.takeItems(id, "7", "hero", [0, 2]);
+    const result = await lootChest.takeItems(id, "7", "hero", [0, 2], { free: 99, held: [] });
 
     expect(result!.taken.map((entry: Row) => entry.itemName)).toEqual(["Rat Tail", "Old Sack"]);
     expect(result!.remaining.map((entry: Row) => entry.itemName)).toEqual(["Health Potion"]);
@@ -1231,14 +1233,14 @@ describe("loot taken from a chest", () => {
     let written = 0;
     failing = (sql) => !sql.startsWith("SELECT") && ++written === 3;
 
-    expect(await lootChest.takeAllItems(id, "7", "hero")).toBeNull();
+    expect(await lootChest.takeAllItems(id, "7", "hero", { free: 99, held: [] })).toBeNull();
     failing = null;
 
     expect(held()).toEqual(BEFORE);
     await inventoryIsDatabase("hero");
     expect((await lootChest.open(id, "7"))!.items).toHaveLength(3);
 
-    expect((await lootChest.takeItems(id, "7", "hero", [0, 1, 2]))!.allTaken).toBe(true);
+    expect((await lootChest.takeItems(id, "7", "hero", [0, 1, 2], { free: 99, held: [] }))!.allTaken).toBe(true);
     expect(held()).toEqual([["Health Potion", 4], ["Iron Helmet", 1], ["Leather Cap", 1], ["Rat Tail", 2], ["Old Sack", 1]]);
     await fromCache(() => inventoryIsDatabase("hero"));
   });
@@ -1248,8 +1250,8 @@ describe("loot taken from a chest", () => {
     lag = [{ run: 5, answer: 5 }];
 
     const [first, second] = await Promise.all([
-      lootChest.takeItems(id, "7", "hero", [0, 1]),
-      lootChest.takeAllItems(id, "7", "hero"),
+      lootChest.takeItems(id, "7", "hero", [0, 1], { free: 99, held: [] }),
+      lootChest.takeAllItems(id, "7", "hero", { free: 99, held: [] }),
     ]);
 
     expect(first!.taken.map((entry: Row) => entry.itemName)).toEqual(["Rat Tail", "Health Potion"]);

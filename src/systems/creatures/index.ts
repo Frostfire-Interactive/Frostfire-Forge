@@ -10,7 +10,8 @@ import { ghosts, type GhostKind } from "../../cluster/ghosts";
 import { HANDOFFS_PER_TICK, handoffTarget } from "../../cluster/handoffwatch";
 import { onLinksAttached, type LinkContext } from "../../cluster/linkhooks";
 import { FLAG_MOVING, directionCode, directionName } from "../../cluster/linkproto";
-import { bareMap, entityById, mirrorOwner, mirrorsNearPoint, playerLayer } from "../../cluster/mirrors";
+import { bareMap, entityById, mirrorOwner, mirrorPlayers, mirrorsNearPoint, playerLayer } from "../../cluster/mirrors";
+import { linkCalls } from "../../cluster/linkcalls";
 import log from "../../modules/logger";
 import assetCache from "../../services/assetCache";
 import { getWorldMap } from "../../modules/worldmaps";
@@ -38,7 +39,11 @@ import {
   validateTemplate,
   type ValidationContext,
 } from "./editor";
-import { corpseLoot, handleKill, openCorpse, setKnownTemplates, takeCorpseLoot, tapStateFor } from "./kill";
+import { bodiesMatter, bodyGoes, bodyState, forgetBody, letGoAll, onBodyChanged, readBodyState, useActivities, usesOfBody, type BodyOf, type BodyState, type BodyUse } from "../activities/bodies";
+import { setting } from "../gamesettings/store";
+import { answerBody, type BodyHere } from "../activities/bodyremote";
+import { activities, ruleSets } from "../activities/store";
+import { bodyOf, corpseLoot, handleKill, openCorpse, setKnownTemplates, takeCorpseLoot, tapStateFor } from "./kill";
 import { setSpellLookup } from "../../cluster/playerhits";
 import type { BagRoom } from "../../cluster/remoteitems";
 import { DEBUG_EVERY_TICKS, LAYER_SYNC_EVERY_TICKS, SYNC_EVERY_TICKS, TICK_MS, rng } from "./constants";
@@ -159,8 +164,73 @@ export const sync = new CreatureSync({
     snapshot.lootable = creature.state === AIState.DEAD && !!username && (creature.remote
       ? (creature.mirrorLooters ?? []).includes(username.toLowerCase())
       : corpseLoot.canLoot(creature.id, username));
+    const uses = usesFor(creature, username);
+    if (uses.length > 0) snapshot.uses = uses;
+    noteUses(creature.id, playerId, uses);
   },
 });
+
+/** What was last sent to each player of what they can do on a body: creature id -> player id -> it. Only of those who can do something. */
+const usesSent = new Map<number, Map<string, string>>();
+
+/** What a player can do on a creature: nothing unless it is dead. */
+function usesFor(creature: CreatureInstance, username: string | undefined): BodyUse[] {
+  const state = username && creature.state === AIState.DEAD && bodiesMatter() ? stateOfBody(creature) : null;
+  return state ? usesOfBody(bodyOf(creature), state, username!) : [];
+}
+
+const stateOfBody = (creature: CreatureInstance): BodyState | null => (creature.remote ? creature.mirrorBody ?? null : bodyState(creature.id));
+
+/** Notes what a player is sent of a body. Whether that is something else than before. */
+function noteUses(creatureId: number, playerId: string, uses: readonly BodyUse[]): boolean {
+  const before = usesSent.get(creatureId)?.get(playerId) ?? "[]", now = JSON.stringify(uses);
+  if (before === now) return false;
+  const sent = usesSent.get(creatureId) ?? new Map<string, string>();
+  usesSent.set(creatureId, sent.set(playerId, now));
+  return true;
+}
+
+/** Tells those who see a body what they can do on it, where that changed. */
+function announceUses(creature: CreatureInstance): void {
+  if (creature.state !== AIState.DEAD || (!bodiesMatter() && !usesSent.has(creature.id))) return;
+  for (const playerId of sync.viewersOf(creature.id)) {
+    const player = playerCache.get(playerId), uses = usesFor(creature, player?.username);
+    if (player?.wt && noteUses(creature.id, playerId, uses)) send(player.wt, packetManager.creatureUses({ id: creature.id, uses }));
+  }
+}
+onBodyChanged((creatureId) => {
+  const creature = registry.get(creatureId);
+  if (creature) announceUses(creature);
+});
+
+/** Reads what can be done on dead creatures again: at the start, and once an activity or a rule set was saved or deleted. */
+export async function refreshBodyActivities(): Promise<void> {
+  useActivities(await activities(), await ruleSets());
+  for (const creature of registry.all()) announceUses(creature);
+}
+
+/** A dead creature as a player on its map and layer sees it, for what they do on it, or null. `owner`: the server it lies on, null for this one. */
+export function bodySeenBy(player: any, creatureId: number): { x: number; y: number; of: BodyOf; state: BodyState; owner: string | null } | null {
+  const creature = registry.get(creatureId), state = creature?.state === AIState.DEAD ? stateOfBody(creature) : null;
+  if (!creature || !state || normMap(player?.location?.map) !== creature.map) return null;
+  if (creature.layerId !== null && layerManager.getPlayerLayer(player.id) !== creature.layerId) return null;
+  const owner = creature.remote ? ghosts.ownerOf("creature", creatureId) : null;
+  return creature.remote && !owner ? null : { x: creature.x, y: creature.y, of: bodyOf(creature), state, owner };
+}
+
+/** Every creature there is, for the profession editor to pick from. */
+export const creatureChoices = () =>
+  [...templates.values()].map((one) => ({ id: one.id, name: one.name, type: one.creature_type.toLowerCase(), from: one.level_min, to: one.level_max }));
+
+/** A dead creature of this server's own, for a player of a neighboring one. */
+function ownBody(creatureId: number): BodyHere | null {
+  const creature = registry.get(creatureId), state = creature?.state === AIState.DEAD && !creature.remote ? bodyState(creatureId) : null;
+  return creature && state ? { map: creature.map, layerId: creature.layerId, x: creature.x, y: creature.y, of: bodyOf(creature), state } : null;
+}
+
+// Does nothing until startCluster attaches the links: no neighbor calls before then.
+linkCalls.handle("BODY_REQUEST", (request, from) =>
+  answerBody(request, from, { bodyOn: ownBody, ownerOf: mirrorOwner, mirrorOf: (id) => mirrorPlayers.get(String(id)), lag: () => setting("timingBarLagMs") }));
 
 /** link group id -> spawn ids */
 let linkGroups = new Map<number, number[]>();
@@ -370,6 +440,8 @@ export const spawner = new CreatureSpawner(registry, {
   onDespawn: (instance) => {
     combat.forget(instance);
     corpseLoot.remove(instance.id);
+    forgetBody(instance.id);
+    usesSent.delete(instance.id);
     healthDirty.delete(instance.id);
     sync.onDespawn(instance);
   },
@@ -753,7 +825,7 @@ export function tickCreatures(now: number): void {
     const creature = registry.get(id);
     if (!creature || creature.remote) continue;
     if (creature.state === AIState.DEAD) {
-      if (now >= creature.combat.corpseUntil) spawner.despawn(creature.id, now);
+      if (bodyGoes(creature.id, creature.combat.corpseUntil, now)) spawner.despawn(creature.id, now);
       continue;
     }
     if (creature.pendingRefresh && isOutOfCombat(creature)) {
@@ -799,7 +871,7 @@ function sweepForeign(now: number, ctx: LinkContext): void {
 function sweepUnobservedCorpses(now: number): void {
   for (const creature of registry.all()) {
     if (creature.remote) continue;
-    if (creature.state === AIState.DEAD && now >= creature.combat.corpseUntil && !sync.isObserved(creature.id)) {
+    if (creature.state === AIState.DEAD && bodyGoes(creature.id, creature.combat.corpseUntil, now) && !sync.isObserved(creature.id)) {
       spawner.despawn(creature.id, now);
     }
   }
@@ -1326,6 +1398,7 @@ export async function init(): Promise<void> {
     if (!id) return;
     closeEditorFor(id);
     combat.removeUnit(id, Date.now());
+    letGoAll(id);
     sync.forget(id);
   };
   listener.on(Events.PLAYER_LOGOUT, leaveWorld);
@@ -1356,6 +1429,9 @@ export { registry };
 
 export default {
   init,
+  refreshBodyActivities,
+  bodySeenBy,
+  creatureChoices,
   reload,
   copyCreatures,
   spawnCopyCreatures,
@@ -1420,6 +1496,8 @@ function creatureShown(c: CreatureInstance) {
     auras: aurasState(c.auras, Date.now()),
     // Who may loot the corpse (sorted: the field changes only when they do). A viewer on another node is shown it from this.
     looters: c.state === AIState.DEAD ? [...(corpseLoot.get(c.id)?.owners ?? [])].filter((name) => corpseLoot.canLoot(c.id, name)).sort() : [],
+    // What can be done on it is worked out from this by each server for its own viewers.
+    body: c.state === AIState.DEAD && bodiesMatter() ? bodyState(c.id) : null,
   };
 }
 
@@ -1432,6 +1510,7 @@ function applyMirror(c: CreatureInstance, r: any, whole: boolean): void {
   if (whole || "auras" in r) c.mirrorAuras = Array.isArray(r.auras) ? r.auras : [];
   if (whole || "victimId" in r) c.combat.threat.victimId = r.victimId ?? null;
   if (whole || "looters" in r) c.mirrorLooters = Array.isArray(r.looters) ? r.looters.map((name: unknown) => String(name).toLowerCase()) : [];
+  if (whole || "body" in r) c.mirrorBody = readBodyState(r.body);
 }
 
 /** Tells the viewers here whose lootable flag on a mirror's corpse changed from `before` (per viewer, not relayed). */
@@ -1505,6 +1584,7 @@ function newMirror(r: any): CreatureInstance {
 function removeMirror(c: CreatureInstance): void {
   movedMirrors.delete(c);
   if (registry.remove(c.id)) mirrorCount--;
+  usesSent.delete(c.id);
   sync.onDespawn(c);
 }
 
@@ -1767,6 +1847,7 @@ export const creatureGhostKind: GhostKind = {
         movedMirrors.add(existing);
         resendMirror(existing);
         sendLootableChanges(existing, looters);
+        announceUses(existing);
         return true;
       }
     }
@@ -1791,6 +1872,7 @@ export const creatureGhostKind: GhostKind = {
     const looters = c.state === AIState.DEAD ? (c.mirrorLooters ?? []) : [];
     applyMirror(c, changes, false);
     if ("looters" in changes || "state" in changes) sendLootableChanges(c, looters);
+    if ("body" in changes || "state" in changes) announceUses(c);
     // Tap packets are per viewer and not relayed, so each node tells its own viewers.
     if (c.combat.tapper?.playerId !== tapper?.playerId) sendTapStates(c);
   },

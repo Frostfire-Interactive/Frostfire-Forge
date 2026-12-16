@@ -1,11 +1,11 @@
-import fishing from "../../systems/fishing";
-import playerCache from "../../services/playermanager.ts";
-import { castFish, castGather, castingFish, fishReel, isGatherRateLimited, landFish, stopFishing, subscriptionLocked } from "../receiver";
+import { dropLine, landLine, reelLine } from "../linecast";
+import { pressBar } from "../timingcast";
+import { castGather, isGatherRateLimited, startActivity, subscriptionLocked, useBody, useTile } from "../receiver";
 import type { PacketContext } from "./context";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
-export const handles: ReadonlySet<string> = new Set(["GATHER", "FISH_CAST", "FISH_REEL", "FISH_LAND", "FISH_CANCEL"]);
+export const handles: ReadonlySet<string> = new Set(["GATHER", "TILE_USE", "BODY_USE", "ACTIVITY_START", "LINE_REEL", "LINE_LAND", "LINE_CANCEL", "TIMING_PRESS"]);
 
 export async function handle(ctx: PacketContext): Promise<unknown> {
   const { currentPlayer, data, type, wt } = ctx;
@@ -19,33 +19,57 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         break;
       }
 
-      case "FISH_CAST": {
-        // A click on a fishable tile (systems/fishing), under the same limit as gathering's presses
+      case "TILE_USE": {
+        // A click on a tile marked for an activity (systems/activities/tiles.ts), under the same limit as gathering's presses
         if (!currentPlayer) return;
         if (subscriptionLocked(wt, currentPlayer, "loot")) return;
         if (isGatherRateLimited(String(wt.data.id))) return;
-        await castFish(currentPlayer, data);
+        await useTile(currentPlayer, data);
         break;
       }
 
-      case "FISH_REEL": {
-        // the player began reeling in a fish that bit (systems/fishing BITE_ESCAPE_MS)
+      case "BODY_USE": {
+        // Something is done on a dead creature (systems/activities/bodies.ts), under the same limit
         if (!currentPlayer) return;
-        fishReel(currentPlayer.id);
+        if (subscriptionLocked(wt, currentPlayer, "loot")) return;
+        if (isGatherRateLimited(String(wt.data.id))) return;
+        await useBody(currentPlayer, data);
         break;
       }
 
-      case "FISH_LAND": {
+      case "ACTIVITY_START": {
+        // An activity that is done anywhere, from the professions window, under the same limit
+        if (!currentPlayer) return;
+        if (subscriptionLocked(wt, currentPlayer, "loot")) return;
+        if (isGatherRateLimited(String(wt.data.id))) return;
+        await startActivity(currentPlayer, data);
+        break;
+      }
+
+      case "LINE_REEL": {
+        // the player began reeling in what bit, before it got away
+        if (!currentPlayer) return;
+        reelLine(currentPlayer.id);
+        break;
+      }
+
+      case "LINE_LAND": {
         if (!currentPlayer) return;
         if (isGatherRateLimited(String(wt.data.id))) return;
-        await landFish(currentPlayer);
+        landLine(currentPlayer.id);
         break;
       }
 
-      case "FISH_CANCEL": {
+      case "TIMING_PRESS": {
+        // the player pressed while a timing bar was shown: one press counts for each round
+        if (currentPlayer) pressBar(currentPlayer.id, data);
+        break;
+      }
+
+      case "LINE_CANCEL": {
+        // the player reeled the line in with nothing on it: they stay as they are while it comes back
         if (!currentPlayer) return;
-        // the player reeled the line in with no fish on it: the staff stays out while the bobber comes back to it
-        if (castingFish(playerCache.get(currentPlayer.id) || currentPlayer)) await stopFishing(currentPlayer, fishing.LINE_IN_MS);
+        await dropLine(currentPlayer.id);
         break;
       }
   }

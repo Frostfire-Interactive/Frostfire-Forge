@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { packetTypes } from "../socket/types";
 import { packetManager } from "../socket/packet_manager";
-import { applyZones, cleanZones, cleanZonesLenient, fillHoles, separateZones, sizeAfterSave, zonesForSave, zonesOfKind, type MapZone } from "../modules/zones";
+import { applyZones, cleanZones, cleanZonesLenient, fillHoles, separateZones, sizeAfterSave, zonesForSave, zonesAt, zonesOfKind, type MapZone } from "../modules/zones";
 import { ringRelation } from "../modules/zoneoverlap";
 
 const square = (x: number, y: number, size: number) => [[x, y], [x + size, y], [x + size, y + size], [x, y + size]];
@@ -219,4 +219,31 @@ test("a map's zones are loaded with overlaps cut back to the smaller zone's edge
 test("cleanZones cuts overlapping zones of a save back to the smaller zone's edge", () => {
   const zones = ok(cleanZones([zone({ name: "Forest", outline: [square(0, 0, 30)] }), zone({ name: "Town", outline: [square(20, 20, 20)] })], 100, 100));
   expect(area(named(zones, "Forest").outline)).toBe(800);
+});
+
+test("the zones around a tile are found, the smallest first", () => {
+  const zones = [zone({ name: "Sea", outline: [square(0, 0, 40)] }), zone({ name: "Bay", outline: [square(10, 10, 10)] })] as any;
+  expect(zonesAt(zones, 15, 15).map((z) => z.name)).toEqual(["Bay", "Sea"]);
+  expect(zonesAt(zones, 19, 19).map((z) => z.name)).toEqual(["Bay", "Sea"]);
+  // the tile after the last one of a zone is out of it
+  expect(zonesAt(zones, 20, 20).map((z) => z.name)).toEqual(["Sea"]);
+  expect(zonesAt(undefined, 1, 1)).toEqual([]);
+});
+
+test("a zone keeps the rule sets it names, and the fishing ground it had goes once it is saved with them, or with none", () => {
+  const kept = (over: Record<string, unknown>) => {
+    const { rules, fishing } = ok(cleanZones([zone(over)], 100, 100))[0]!;
+    return { rules, fishing };
+  };
+  expect(kept({ rules: [4, 7, 4, 0, -1, "5", 1.5] })).toEqual({ rules: [4, 7], fishing: undefined });
+  expect(kept({ rules: [4], fishing: 3 })).toEqual({ rules: [4], fishing: undefined });
+  expect(kept({ rules: [], fishing: 3 })).toEqual({ rules: undefined, fishing: undefined });
+  expect(kept({ fishing: 3 })).toEqual({ rules: undefined, fishing: 3 });
+  expect(kept({ rules: Array.from({ length: 40 }, (_, at) => at + 1) }).rules!.length).toBe(32);
+});
+
+test("a zone keeps the fishing ground it names, and only an id", () => {
+  const kept = (fishing: unknown) => ok(cleanZones([zone({ fishing })], 100, 100))[0]!.fishing;
+  expect(kept(3)).toBe(3);
+  for (const bad of [0, -1, 1.5, "3", null]) expect(kept(bad)).toBeUndefined();
 });

@@ -15,7 +15,7 @@ expect(to).toBeGreaterThan(from);
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 const NAMES = [
   "spawnBatchQueue", "requeueSpawnBatch", "SPAWN_BACKPRESSURE_THRESHOLD",
-  "spawnsPerFlush", "spriteDataCache", "animationDataCache", "SPRITE_CACHE_MAX", "setBounded", "entityById", "getAnimationNameForDirection",
+  "spawnsPerFlush", "spriteDataCache", "animationDataCache", "SPRITE_CACHE_MAX", "setBounded", "entityById", "getAnimationNameForDirection", "poseOf",
   "getPlayerSpriteSheetData", "getMountSpriteUrl", "getAnimationData", "sendPacket", "sendPacketQueued", "packetManager", "globalStateRevision",
   "forgetLook", "noteLook", "lookSignature", "withShownStats",
 ];
@@ -78,6 +78,7 @@ function world(queue: Record<string, string[]>, opts: {
     spriteDataCache, animationDataCache, SPRITE_CACHE_MAX: opts.max ?? 5000,
     entityById: () => null,
     getAnimationNameForDirection: () => "walk_down",
+    poseOf: () => false,
     getMountSpriteUrl: () => null,
     getPlayerSpriteSheetData: async (_animation: string, equipment: any) => {
       lookups.push(equipment.tag);
@@ -325,7 +326,7 @@ expect(animFrom).toBeGreaterThan(0);
 expect(animTo).toBeGreaterThan(animFrom);
 const makeAnimTo = new Function(`"use strict";
 ${transpiler.transformSync(
-  `function make({ entityById, useSpriteSheets, isSpriteSheetSystemAvailable, log, drawnEquipment, getPlayerSpriteSheetData, getMountSpriteUrl, sendPacketQueued, packetManager, noteLook, lookSignature, castingFish, fishing }: any) {
+  `function make({ entityById, useSpriteSheets, isSpriteSheetSystemAvailable, log, drawnEquipment, getPlayerSpriteSheetData, getMountSpriteUrl, sendPacketQueued, packetManager, noteLook, lookSignature, castingLine }: any) {
 ${source.slice(animFrom, animTo).replace(/^export /gm, "")}
 return sendAnimationTo;
 }`,
@@ -369,10 +370,9 @@ function animationWorld(opts: { drop?: boolean; available?: boolean } = {}) {
     getPlayerSpriteSheetData: async (animation: string) => ({ bodySprite: sheetOf("body"), headSprite: sheetOf("head"), animationState: animation }),
     getMountSpriteUrl: (type: string) => sheetOf(`mount_${type}`),
     sendPacketQueued: (_wt: any, packets: any) => { sent.push(packets); return !opts.drop; },
-    packetManager: { spriteSheetAnimation: (data: any) => data, fishing: (data: any) => data },
+    packetManager: { spriteSheetAnimation: (data: any) => data, line: (data: any) => data },
     noteLook, lookSignature,
-    castingFish: () => false,
-    fishing: { session: () => undefined },
+    castingLine: () => false,
   });
   return { wt, player, sent, send };
 }

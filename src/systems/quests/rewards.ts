@@ -2,6 +2,7 @@ import assetCache from "../../services/assetCache";
 import log from "../../modules/logger";
 import { atomically, type Batch } from "../../services/batch";
 import inventory from "../inventory";
+import { wearable } from "../itembinding";
 import bags from "../bags";
 import currency from "../currency";
 import playerSystem from "../player";
@@ -69,13 +70,20 @@ async function hasBagSpace(username: string, rewards: QuestReward[]): Promise<bo
     // What the player holds is the inventory's to say, from the rows it holds.
     const rows = (await inventory.get(username.toLowerCase())) as any[];
     const owned = new Set((rows || []).map((r: any) => String(r.item ?? r.name ?? "").toLowerCase()));
+    const items = ((await assetCache.get("items")) || []) as Item[];
+    const worn = new Set(items.filter((item) => wearable(item)).map((item) => String(item.name).toLowerCase()));
     const needed = new Set<string>();
+    // Worn equipment does not stack: each copy takes a slot of its own, held already or not.
+    let copies = 0;
     for (const r of rewards) {
-      if (!owned.has(String(r.item_name).toLowerCase())) needed.add(String(r.item_name).toLowerCase());
+      const name = String(r.item_name).toLowerCase();
+      if (worn.has(name)) copies += Math.max(1, Math.trunc(Number(r.quantity) || 1));
+      else if (!owned.has(name)) needed.add(name);
     }
-    if (needed.size === 0) return true;
+    if (needed.size === 0 && copies === 0) return true;
     const maxSlots = await getMaxSlots(username);
-    return owned.size + needed.size <= maxSlots;
+    // Every row takes a slot: worn copies are a row each.
+    return (rows || []).length + needed.size + copies <= maxSlots;
   } catch {
     return true;
   }

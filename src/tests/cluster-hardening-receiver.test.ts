@@ -409,7 +409,7 @@ test("a chest take under way keeps its items when a second take is refused", asy
   await tick();
   expect(await t.helpers.takeChestItems(zed, "c1", [0])).toBeNull();
   t.holds[0]!.resolve({ ok: true, items: [{ itemName: "Gem", quantity: 1 }], remaining: [], allTaken: true });
-  expect(await first).toEqual({ taken: [{ itemName: "Gem", quantity: 1 }], remaining: [], allTaken: true });
+  expect(await first).toEqual({ taken: [{ itemName: "Gem", quantity: 1 }], remaining: [], allTaken: true, full: false });
   expect(t.written).toEqual([["add", "Zed", "Gem", 1]]);
 });
 
@@ -601,7 +601,7 @@ test("inspecting a player of this node, or an id nobody has, is not limited", as
 // ================================================================== S8: what a take is believed to carry
 
 const taking = compile(
-  "serveItems, creatures, loot, lootChest, bareMap",
+  "serveItems, creatures, loot, lootChest, bareMap, takesSlotPerCopy",
   sliceOf('serveItems("LOOT_OPEN"', "/** The player logged in on another node"),
   "{ takeIndices, bagRoomOf, MAX_TAKE_INDICES, MAX_HELD_NAMES, MAX_FREE_SLOTS }",
 );
@@ -611,6 +611,7 @@ function ownerHandlers(systems: Record<string, any>) {
     serveItems: (name: string, fn: any) => { handlers[name] = fn; },
     bareMap: (map: unknown) => String(map ?? "").replace(/\.json$/, ""),
     creatures: {}, loot: {}, lootChest: {},
+    takesSlotPerCopy: async () => () => false,
     ...systems,
   });
   return { handlers, ...exported };
@@ -679,25 +680,49 @@ test("a chest take hands the chest a clean list of places, and a take with no li
     },
   });
   const zed = { id: 9, username: "zed" };
-  await handlers.CHEST_TAKE!(zed, { chestId: "c1", indices: [0, 0, "0", 3, NaN, -1] });
-  await handlers.CHEST_TAKE!(zed, { chestId: "c1", indices: Array.from({ length: 50_000 }, (_unused, i) => i) });
-  await handlers.CHEST_TAKE!(zed, { chestId: "c1", indices: null });
-  await handlers.CHEST_TAKE!(zed, { chestId: "c1" });
-  expect(asked[0]).toEqual(["some", "c1", "9", "zed", [0, 3], false]);
+  const room = { free: 4, held: [] };
+  await handlers.CHEST_TAKE!(zed, { chestId: "c1", indices: [0, 0, "0", 3, NaN, -1], room: { free: -1, held: ["bone", 7] } });
+  await handlers.CHEST_TAKE!(zed, { chestId: "c1", indices: Array.from({ length: 50_000 }, (_unused, i) => i), room });
+  await handlers.CHEST_TAKE!(zed, { chestId: "c1", indices: null, room });
+  await handlers.CHEST_TAKE!(zed, { chestId: "c1", room });
+  const perCopy = expect.any(Function);
+  expect(asked[0]).toEqual(["some", "c1", "9", "zed", [0, 3], { free: 0, held: ["bone"] }, false, perCopy]);
   expect(asked[1]![4].length).toBe(MAX_TAKE_INDICES);
-  expect(asked[2]).toEqual(["all", "c1", "9", "zed", false]);
-  expect(asked[3]).toEqual(["all", "c1", "9", "zed", false]);
+  expect(asked[2]).toEqual(["all", "c1", "9", "zed", room, false, perCopy]);
+  expect(asked[3]).toEqual(["all", "c1", "9", "zed", room, false, perCopy]);
 });
 
 test("a chest gives each item once however often its place is asked for", async () => {
   const id = lootChest.spawn("main.json", 100, 100, undefined, [{ itemName: "Gem", quantity: 1, chance: 100 } as any, { itemName: "Opal", quantity: 1, chance: 100 } as any]);
   try {
     await lootChest.open(id, "m9");
-    const first = await lootChest.takeItems(id, "m9", "zed", [0, 0, 0, 0], false);
+    const room = { free: 4, held: [] };
+    const first = await lootChest.takeItems(id, "m9", "zed", [0, 0, 0, 0], room, false);
     expect(first!.taken.length).toBe(1);
-    const again = await lootChest.takeItems(id, "m9", "zed", [0, 0], false);
+    const again = await lootChest.takeItems(id, "m9", "zed", [0, 0], room, false);
     expect(again!.taken.length).toBe(0);
-    expect((await lootChest.takeItems(id, "m9", "zed", [1, 1], false))!.taken.length).toBe(1);
+    expect((await lootChest.takeItems(id, "m9", "zed", [1, 1], room, false))!.taken.length).toBe(1);
+  } finally {
+    lootChest.despawn(id);
+  }
+});
+
+test("a chest gives only what fits in the bags, and the rest stays in it", async () => {
+  const id = lootChest.spawn("main.json", 100, 100, undefined, [{ itemName: "Gem", quantity: 1, chance: 100 } as any, { itemName: "Opal", quantity: 1, chance: 100 } as any, { itemName: "Ruby", quantity: 1, chance: 100 } as any]);
+  try {
+    await lootChest.open(id, "m9");
+    // One free slot, and Opal held already: Gem takes the slot, Opal stacks, Ruby stays.
+    const all = await lootChest.takeAllItems(id, "m9", "zed", { free: 1, held: ["opal"] }, false);
+    expect(all!.taken.map((item: any) => item.itemName)).toEqual(["Gem", "Opal"]);
+    expect(all!.remaining.map((item: any) => item.itemName)).toEqual(["Ruby"]);
+    expect([all!.allTaken, all!.full]).toEqual([false, true]);
+    // Full bags: nothing is taken, and the chest still has Ruby.
+    const none = await lootChest.takeItems(id, "m9", "zed", [2], { free: 0, held: [] }, false);
+    expect(none!.taken).toEqual([]);
+    expect([none!.allTaken, none!.full]).toEqual([false, true]);
+    expect((await lootChest.open(id, "m9"))!.items.map((item: any) => item.itemName)).toEqual(["Ruby"]);
+    const last = await lootChest.takeItems(id, "m9", "zed", [2], { free: 1, held: [] }, false);
+    expect([last!.taken.length, last!.allTaken, last!.full]).toEqual([1, true, false]);
   } finally {
     lootChest.despawn(id);
   }

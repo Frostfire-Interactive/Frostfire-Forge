@@ -15,7 +15,7 @@ function world(nodes: GatherNode[], viewer: GatherViewer) {
     mapsWithNodes: () => ["main"],
     playersOnMap: (map) => (map === viewer.map ? [viewer.id] : []),
     resolvePlayer: (id) => (id === viewer.id ? viewer : null),
-    snapshot: (n) => ({ id: n.id, x: n.x, y: n.y, item: n.item, icon: null, size: 32 }),
+    snapshot: (n) => ({ id: n.id, x: n.x, y: n.y, item: n.item, icon: null, size: 32, reach: 100 }),
     sendSpawn: (_wt, list) => spawns.push(list.map((s) => s.id)),
     sendDespawn: (_wt, ids) => despawns.push(ids),
   });

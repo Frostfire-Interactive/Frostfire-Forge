@@ -4,6 +4,7 @@ import * as auctions from "./auctions";
 import * as chat from "./chat";
 import * as combat from "./combat";
 import * as commands from "./commands";
+import * as crafting from "./crafting";
 import * as cutscenes from "./cutscenes";
 import * as death from "./death";
 import * as dungeons from "./dungeons";
@@ -13,6 +14,7 @@ import * as items from "./items";
 import * as mail from "./mail";
 import * as movement from "./movement";
 import * as npcs from "./npcs";
+import * as professions from "./professions";
 import * as session from "./session";
 import * as social from "./social";
 import * as targeting from "./targeting";
@@ -25,7 +27,7 @@ export interface PacketModule {
   handle(ctx: PacketContext): Promise<unknown>;
 }
 
-const modules: PacketModule[] = [session, movement, chat, targeting, combat, editors, npcs, commands, social, trade, death, items, gathering, mail, cutscenes, dungeons, auctions];
+const modules: PacketModule[] = [session, movement, chat, targeting, combat, editors, npcs, commands, social, trade, death, items, gathering, mail, cutscenes, dungeons, auctions, crafting, professions];
 const byType = new Map<string, PacketModule>();
 for (const module of modules) {
   for (const type of module.handles) {

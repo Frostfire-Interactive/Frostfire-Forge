@@ -306,6 +306,8 @@ function clientNpc(npc: Npc, findParticle: ParticleLookup): any {
     id: npc.id,
     last_updated: npc.last_updated,
     name: npc.name || null,
+    // The title under its name.
+    subname: npc.subname ?? null,
     location: { x: npc.position.x, y: npc.position.y, direction: npc.position.direction || "down" },
     script: npc.script,
     hidden: npc.hidden,
@@ -322,6 +324,8 @@ function clientNpc(npc: Npc, findParticle: ParticleLookup): any {
     innkeeper: npc.innkeeper === true,
     // Whether the auction house is used through it: a reason to talk to it as well.
     auctioneer: npc.auctioneer === true,
+    // Whether it teaches a profession: a reason to talk to it as well.
+    trainer: !!npc.trainer_profession,
     // A sound NPC: draws nothing, and plays its sound to players within its radius.
     sound_npc: npc.sound_npc === true,
     sound: npc.sound_npc ? npc.sound ?? null : null,

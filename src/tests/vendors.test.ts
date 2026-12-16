@@ -43,6 +43,13 @@ function run(sql: string, params: any[] = []): any {
     rows.forEach((row) => { row.quantity = Number(quantity); });
     return { affectedRows: rows.length };
   }
+  // One copy of a worn item, by its row.
+  if (text === "DELETE FROM inventory WHERE id = ? AND username = ?") {
+    const [id, username] = params;
+    const before = tables.inventory.length;
+    tables.inventory = tables.inventory.filter((row) => !(mine(username)(row) && row.id === Number(id)));
+    return { affectedRows: before - tables.inventory.length };
+  }
   if (text === "DELETE FROM inventory WHERE item = ? AND username = ?") {
     const [item, username] = params;
     const before = tables.inventory.length;
@@ -557,5 +564,27 @@ describe("buying back", () => {
     expect(answers.map((answer) => answer.ok).sort()).toEqual([false, true]);
     expect(holds("hero")["Iron Ore"]).toBe(10);
     expect(purse("hero")).toBe(10250);
+  });
+});
+
+describe("an item vendors do not buy", () => {
+  test("is refused, and nothing changes", async () => {
+    assets.set("items", [...assets.get("items"), item("Guild Banner", 25, { sellable: 0 })]);
+    tables.inventory.push({ id: 91, username: "hero", item: "Guild Banner", quantity: 1, equipped: 0, slot: 21, bag_slot: 0 });
+    await clearCaches();
+    expect(await vendors.sell("hero", "Guild Banner")).toEqual({ ok: false, message: "The vendor does not want Guild Banner." });
+    expect(holds("hero")["Guild Banner"]).toBe(1);
+  });
+});
+
+describe("buying worn equipment, which does not stack", () => {
+  test("each copy needs a free slot, even with one held", async () => {
+    // (packrat has a helmet, and one slot free of 25)
+    tables.inventory = tables.inventory.filter((row) => !(row.username === "packrat" && row.item === "Gem 25"));
+    tables.inventory.push({ id: 93, username: "packrat", item: "Iron Helmet", quantity: 1, equipped: 0, slot: 24, bag_slot: 0 });
+    tables.inventory = tables.inventory.filter((row) => !(row.username === "packrat" && row.item === "Gem 24"));
+    await clearCaches();
+    expect(await vendors.buy("packrat", smith, "Iron Helmet", 2)).toEqual({ ok: false, message: "Your bags are full." });
+    expect((await vendors.buy("packrat", smith, "Iron Helmet", 1)).ok).toBe(true);
   });
 });

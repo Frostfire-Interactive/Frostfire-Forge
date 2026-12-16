@@ -1,3 +1,6 @@
+import { playerAnimation, poseOf, type Pose } from "../systems/activities/animations";
+import { directionToward, playSteps, type StepHooks } from "./stepcast";
+export { directionToward };
 import { packetTypes } from "./types";
 import { packetManager } from "./packet_manager";
 import { forgetLook, lookSignature, noteLook } from "./looks";
@@ -248,12 +251,16 @@ serveItems("CHEST_OPEN", async (actor, body) => {
 serveItems("CHEST_TAKE", async (actor, body) => {
   const chestId = String(body.chestId);
   const indices = takeIndices(body.indices);
+  // Only what fits in the room the player's node read from their bags is taken, as from a corpse.
+  const room = bagRoomOf(body.room);
+  if (!room) return { ok: false, reason: "failed" };
+  const perCopy = await takesSlotPerCopy();
   // write = false: the items are marked taken here and written on the player's node.
   const taken = indices
-    ? await lootChest.takeItems(chestId, String(actor.id), actor.username, indices, false)
-    : await lootChest.takeAllItems(chestId, String(actor.id), actor.username, false);
+    ? await lootChest.takeItems(chestId, String(actor.id), actor.username, indices, room, false, perCopy)
+    : await lootChest.takeAllItems(chestId, String(actor.id), actor.username, room, false, perCopy);
   if (!taken) return { ok: false, reason: "Could not take items." };
-  return { ok: true, items: taken.taken, remaining: "remaining" in taken ? taken.remaining : [], allTaken: taken.allTaken };
+  return { ok: true, items: taken.taken, remaining: taken.remaining ?? [], allTaken: taken.allTaken, full: !!taken.full };
 });
 /** The player logged in on another node: this old session is told and closed, and the disconnect path cleans up and saves it. */
 registerPlayerAction("displaced-login", (p, args) => {
@@ -1057,72 +1064,73 @@ export async function castHome(caster: any, itemName: string): Promise<void> {
 /** Whether a player is gathering now: its cast is the one they are in. */
 const castingGather = (player: any) => !!player?.casting && player.gatherCastId !== undefined && player.gatherCastId === player.castId;
 
+/** The steps of an activity as they are for players online (socket/stepcast.ts). */
+const stepHooks: StepHooks = {
+  live: (id) => playerCache.get(id) ?? null,
+  stunned: (who) => spellEffects.isStunned(who),
+  pose: async (who) => {
+    // one who walked with a line out was turned to it: the walk turns them back the way they go
+    if (!who.casting) restoreWalkingFacing(who);
+    playerCache.set(who.id, who);
+    await drawWorking(who);
+  },
+  bar: (who, text, ms) => broadcastCastToAOI(who, packetManager.castSpell({ id: who.id, spell: text, time: ms / 1000 })),
+  interrupt: (who) => interruptPlayerCast(who),
+  wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  timing: (who, news) => { if (who.wt) sendPacket(who.wt, packetManager.timingBar(news)); },
+  lag: () => setting("timingBarLagMs"),
+};
+
+/** Draws a player as they are: at work, or no longer. */
+async function drawWorking(who: any): Promise<void> {
+  if (!who.wt) return;
+  globalStateRevision++;
+  await sendPositionAnimation(who.wt, who.location?.position?.direction || "down", !!who.moving, false, who.mount_type || "unicorn", undefined, globalStateRevision, poseOf(who));
+}
+
 export async function castGather(caster: any, nodeId: unknown): Promise<void> {
-  const wt = caster.wt;
-  if (!wt) return;
+  if (!caster.wt) return;
   // A node of a neighbouring node is checked there (GATHER_REQUEST); the cast still runs here.
   const started = await gathering.startGather(caster.id, nodeId);
-  if (!started.ok) {
-    // Already casting: nothing happens, and nothing is said.
-    if (started.reason !== GATHER_REASONS.casting)sendPacket(wt, packetManager.notify({ message: started.reason }));
-    return;
-  }
+  if (!started.ok) return tell(caster, started.message);
   // a cast that began while the checks were awaited is not overwritten
   if (caster.casting || playerCache.get(caster.id)?.casting) return;
+  const { activity } = started.attempt;
+  const played = await playSteps(stepHooks, caster, activity.steps, started.node, "gatherCastId");
+  if (!played?.player.wt) return;
+  const after = played.player;
+  if (played.failed) Object.assign(started.attempt, { failed: true, gives: [] });
+  const { failed, gives } = started.attempt;
 
-  const from = { map: String(caster.location?.map), x: Number(caster.location?.position?.x), y: Number(caster.location?.position?.y) };
-  caster.casting = true;
-  caster.castOnSelf = true;
-  caster.interruptableSpell = true;
-  caster.castingSpellId = undefined;
-  caster.castId = (caster.castId || 0) + 1;
-  caster.gatherCastId = caster.castId;
-  caster.mounted = false;
-  playerCache.set(caster.id, caster);
-  const thisCast = caster.castId;
+  const outcome = await gathering.finishGather(after.id, started);
+  if (!outcome.ok) return tell(after, outcome.message);
+  if (!failed) for (const { item, quantity } of gives) listener.emit(Events.GATHER_COMPLETED, { player: after, item, quantity });
+  await triedIt(after, started.attempt, outcome.written, outcome.messages);
+}
 
-  globalStateRevision++;
-  await sendPositionAnimation(wt, caster.location.position?.direction || "down", false, false, caster.mount_type || "unicorn", undefined, globalStateRevision, true);
-  broadcastCastToAOI(caster, packetManager.castSpell({ id: caster.id, spell: "Gathering", time: gathering.GATHER_CAST_MS / 1000 }));
-  await new Promise((resolve) => setTimeout(resolve, gathering.GATHER_CAST_MS));
-
-  const after = playerCache.get(caster.id);
-  if (!after || after.castId !== thisCast || !after.casting) return;
-  const here = after.location?.position;
-  const moved = String(after.location?.map) !== from.map || Number(here?.x) !== from.x || Number(here?.y) !== from.y;
-  if (moved || after.isDead || after.isGhost || spellEffects.isStunned(after)) {
-    await interruptPlayerCast(after);
-    return;
+/** A try of a player was written: the events of it, what they are told, and their belongings as they are now. */
+async function triedIt(who: any, { activity, profession, failed, gives }: Attempt, written: Written | null, messages: string[]): Promise<void> {
+  // it is written: achievements count it (systems/achievements), whatever the re-read below does
+  if (!failed) listener.emit(Events.ACTIVITY_COMPLETED, { player: who, activity: activity.name, profession: profession?.name ?? null, items: gives });
+  for (const message of messages) tell(who, message);
+  const slot = written?.broke?.slot;
+  if (slot) {
+    await playerEditor.pushEquipment(who, slot, null);
+    listener.emit(Events.ITEM_UNEQUIP, { player: who, slot });
   }
-  for (const held of new Set([caster, after])) {
-    held.casting = false;
-    held.interruptableSpell = false;
-    held.gatherCastId = undefined;
-  }
-  playerCache.set(after.id, after);
-  const live = after.wt;
-  if (!live) return;
-  globalStateRevision++;
-  await sendPositionAnimation(live, here?.direction || "down", false, false, after.mount_type || "unicorn", undefined, globalStateRevision, false);
-
-  const outcome = await gathering.finishGather(after.id, started.node.id);
-  if (!outcome.ok) {
-    sendPacket(live, packetManager.notify({ message: outcome.reason }));
-    return;
-  }
-  // the items are in the bags: achievements count the gather (systems/achievements), whatever the re-read below does
-  listener.emit(Events.GATHER_COMPLETED, { player: after, item: outcome.item, quantity: outcome.quantity });
-  // Re-read the bags, as a loot pickup does: a new item needs its full details on the client.
-  after.inventory = await patchInventoryBagSlots(await inventory.get(after.username), after.username);
-  playerCache.set(after.id, after);
-  sendPacket(live, packetManager.inventory(after.inventory, await getInventorySlots(after)));
+  await sendBelongingsOf(who);
+  const { skill, xp } = written ?? {}, { where, success, failure } = activity;
+  if (xp) await showXp(who, xp, { creatureId: null });
+  if (skill) tell(who, skillMessage(skill));
+  // the window counts the wait down on the button of what is done anywhere
+  if (skill || (where === "anywhere" && (failed ? failure : success).wait)) await sendProfessionsOf(who);
 }
 
 /** Breaks a player's cast home, when they are in one. */
 function breakCastHome(target: any): void {
   const player = (target?.id && playerCache.get(target.id)) || target;
-  // a gather (castGather) and fishing (castFish) are broken the same way
-  if (!castingHome(player) && !castingGather(player) && !castingFish(player)) return;
+  // the steps of an activity (castGather, useTile) and a craft (startCraft) are broken the same way
+  if (!castingHome(player) && !castingGather(player) && !castingCraft(player)) return;
   interruptPlayerCast(player).catch((error) => log.error(`A cast could not be broken: ${error}`));
 }
 // Any damage breaks it, and so does a stun. A step does too, where steps are read (MOVEXY), and dying where a death is handled.
@@ -1133,238 +1141,124 @@ listener.on(Events.PLAYER_DEBUFF_ADDED, (event: { target?: any; effectType?: str
   if (event?.effectType === "stun") breakCastHome(event.target);
 });
 
-/** Whether a player is fishing now: its cast is the one they are in (castFish). */
-export const castingFish = (player: any) => !!player?.casting && player.fishCastId !== undefined && player.fishCastId === player.castId;
+/** Sends a player what a station offers them now. */
+export async function sendCraftRecipes(who: any, station: string): Promise<void> {
+  if (!who?.wt) return;
+  sendPacket(who.wt, packetManager.craftRecipes({ station, label: await stationLabel(station), recipes: await recipesAt(who.username, station), countMax: CRAFT_COUNT_MAX }));
+}
+
+/** Sends a player their professions and the recipes they know: at login, and after either changed. */
+export async function sendProfessionsOf(who: any): Promise<void> {
+  if (who?.wt) sendPacket(who.wt, packetManager.professions(await professionsView(who.username)));
+}
+
+/** Crafting as it is for players online (socket/craftcast.ts). */
+const craftHooks: CraftHooks = {
+  ...stepHooks,
+  refused: async (who, station, { texts, verb, peace }) => {
+    const say = (text: string) => fill(text, { verb });
+    if (isTrading(who.username)) return say(texts.trading);
+    if (peace && (who.combat || creatures.combat.isInCombatWith(who.id))) return say(texts.combat);
+    if (!station) return who.isDead || who.isGhost ? say(texts.dead) : null;
+    return cannotUseStation(who, await stationsOn(who.location?.map), station, { texts, verb });
+  },
+  at: async (who, station) => {
+    const { x, y } = who.location.position, far = (spot: { x: number; y: number }) => Math.hypot(spot.x - x, spot.y - y);
+    return (await stationsOn(who.location.map)).filter((spot) => spot.station === station).sort((a, b) => far(a) - far(b))[0] ?? null;
+  },
+  progress: (who, progress) => { if (who.wt) sendPacket(who.wt, packetManager.craftProgress(progress)); },
+  result: (who, result) => { if (who.wt) sendPacket(who.wt, packetManager.craftResult(result)); },
+  made: async (who, answer, station) => {
+    if (answer.skill && who.wt) sendPacket(who.wt, packetManager.notify({ message: skillMessage(answer.skill) }));
+    await sendBelongingsOf(who);
+    if (answer.xp) await showXp(who, answer.xp, { creatureId: null });
+    if (station) await sendCraftRecipes(who, station);
+    // a recipe made anywhere is made from the professions window, which shows what is held of its materials
+    if (answer.skill || !station) await sendProfessionsOf(who);
+  },
+};
+
+/** What a player is told when their skill goes up. */
+const skillMessage = (gain: SkillGain) => `Your skill in ${gain.profession} is now ${gain.skill}.`;
+
+/** A player makes `count` of a recipe at `station`, or anywhere when it is empty. */
+export const startCraft = (who: any, recipeId: unknown, count: unknown, station: string): Promise<void> => castCraft(craftHooks, who, recipeId, count, station);
+
+/** A player stops what they are making: the craft under way takes nothing and gives nothing. */
+export async function endCraft(who: any): Promise<void> {
+  stopCraft(String(who.id));
+  const live = playerCache.get(who.id) || who;
+  if (castingCraft(live)) await interruptPlayerCast(live);
+}
 
 function drawnEquipment(target: any): any {
   return target?.equipment || null;
 }
 
-function broadcastFishing(map: unknown, data: Parameters<typeof packetManager.fishing>[0]): void {
-  const packets = packetManager.fishing(data);
-  const angler = playerCache.get(data.id);
-  const hidden = !!(angler?.isStealth || angler?.isVanished);
-  if (angler) {
-    const line = angler.fishLine;
-    angler.fishLine = data.state === "cast" ? { x: data.x, y: data.y, bit: false, reeled: false }
-      : data.state === "bite" && line ? { ...line, bit: true }
-      : data.state === "reel" && line ? { ...line, reeled: true }
-      : null;
-  }
-  for (const p of filterPlayersByMap(String(map ?? ""))) {
+/** Shows a player's line to everyone on their map who can see them. */
+function broadcastLine(caster: any, news: LineNews): void {
+  const { state } = news, line = caster.line;
+  // as it stands, for those who come into view (sendAnimationTo)
+  caster.line = state === "cast" ? { x: news.x, y: news.y, staff: news.staff, bit: false, reeled: false }
+    : state === "bite" && line ? { ...line, bit: true }
+    : state === "escape" && line ? { ...line, bit: false, reeled: false }
+    : state === "reel" && line ? { ...line, reeled: true }
+    : null;
+  const packets = packetManager.line({ id: caster.id, ...news });
+  const hidden = !!(caster.isStealth || caster.isVanished);
+  for (const p of filterPlayersByMap(String(caster.location?.map ?? ""))) {
     if (!p?.wt || p.wt.readyState !== 1) continue;
-    if (hidden && p.id !== data.id && !p.isAdmin && !inPartyList(p, angler.username)) continue;
+    if (hidden && p.id !== caster.id && !p.isAdmin && !inPartyList(p, caster.username)) continue;
     sendPacket(p.wt, packets);
   }
-  // Cluster mode: the viewers of the angler's mirrors see the line too (their node keeps the stealth rule above).
-  relayToMirrorViewers(angler, packets, false);
+  // Cluster mode: the viewers of the caster's mirrors see the line too (their node keeps the stealth rule above).
+  relayToMirrorViewers(caster, packets, false);
 }
 
-/** Takes a player's fishing cast off them (its session already ended): the flags, then the pose. */
-async function releaseFishCast(target: any): Promise<void> {
-  const p = (target?.id && playerCache.get(target.id)) || target;
-  if (!p) return;
-  for (const held of new Set([target, p])) {
-    held.casting = false;
-    held.interruptableSpell = false;
-    held.fishCastId = undefined;
-  }
-  // one who walks while fishing faces the water: the walk turns them back the way they go
-  restoreWalkingFacing(p);
-  playerCache.set(p.id, p);
-  if (!p.wt) return;
-  globalStateRevision++;
-  await sendPositionAnimation(p.wt, p.location?.position?.direction || "down", !!p.moving, false, p.mount_type || "unicorn", undefined, globalStateRevision, false);
-}
+const tell = (who: any, message: string) => { if (message && who.wt) sendPacket(who.wt, packetManager.notify({ message })); };
 
-/** Whether a fishing player has left their line: another map, or further than FISH_WALK_RANGE from where they cast. */
-function leftLine(p: any, session: { map: string; from: { x: number; y: number } }): boolean {
-  const here = p?.location?.position;
-  if (String(p?.location?.map ?? "").replaceAll(".json", "") !== session.map || !here) return true;
-  return Math.hypot(Number(here.x) - session.from.x, Number(here.y) - session.from.y) > fishing.FISH_WALK_RANGE;
-}
+/** Tries at marked tiles as they are for players online (socket/tilecast.ts). */
+const tileHooks: TileHooks = {
+  ...stepHooks,
+  say: tell,
+  show: broadcastLine,
+  holds: (who, tool) => String(who.equipment?.weapon ?? "").toLowerCase() === tool.toLowerCase(),
+  inCombat: (who) => !!who.combat || creatures.combat.isInCombatWith(who.id),
+  ask: (who, choices) => { if (who.wt) sendPacket(who.wt, packetManager.tileChoices(choices)); },
+  look: itemLook,
+  written: (who, attempt, written, messages) => triedIt(playerCache.get(who.id) ?? who, attempt, written, messages),
+};
 
-async function releaseFishCastAfter(target: any, castId: number, ms: number): Promise<void> {
-  if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
-  const p = (target?.id && playerCache.get(target.id)) || target;
-  if (p && castingFish(p) && p.castId === castId) await releaseFishCast(p);
-}
+/** A player uses a tile marked for an activity. */
+export const useTile = (who: any, data: unknown): Promise<void> => castTile(tileHooks, who, data);
 
-export async function stopFishing(target: any, holdMs = 0): Promise<void> {
-  const p = (target?.id && playerCache.get(target.id)) || target;
-  if (!p?.id) return;
-  const ended = fishing.endSession(p.id);
-  if (ended) broadcastFishing(ended.map, { id: p.id, state: "end" });
-  if (!castingFish(p) && !castingFish(target)) return;
-  if (holdMs > 0) await releaseFishCastAfter(p, p.castId, holdMs);
-  else await releaseFishCast(p);
-}
+/** Tries at dead creatures (socket/bodycast.ts). */
+const bodyHooks: BodyHooks = {
+  ...tileHooks,
+  body: (who, id) => {
+    const seen = creatures.bodySeenBy(who, id);
+    return seen && { ...seen, id };
+  },
+  snapshot: (who, gives) => gathering.remoteSnapshot(String(who.id), gives),
+};
 
-export async function castFish(caster: any, data: unknown): Promise<void> {
-  const wt = caster.wt;
-  if (!wt) return;
-  const x = Math.round(Number((data as any)?.x)), y = Math.round(Number((data as any)?.y));
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-  const refuse = (message: string) => sendPacket(wt, packetManager.notify({ message }));
-  const live = playerCache.get(caster.id) || caster;
-  // In another cast: nothing happens, and nothing is said.
-  if ((live.casting || caster.casting) && !castingFish(live)) return;
-  if (live.isDead || live.isGhost) return;
-  if (spellEffects.isStunned(live)) return refuse("You can't fish while stunned.");
-  if (live.combat || creatures.combat.isInCombatWith(live.id)) return refuse("You can't fish while in combat.");
-  const pos = live.location?.position;
-  const map = String(live.location?.map ?? "");
-  if (!pos || !map) return;
-  if (Math.hypot(x - Number(pos.x), y - Number(pos.y)) > fishing.FISH_RANGE) return refuse("That is too far away to cast.");
-  const spot = await fishing.spotAt(map, x, y);
-  if (!spot) return refuse("You can't fish there.");
-  // The weapon equipped must be one the tile names (the map editor's Fishing tab). A tile that names none is not fished.
-  if (!spot.tools.length) return refuse("You can't fish there yet.");
-  const tool = fishingTool(spot, live.equipment?.weapon);
-  if (!tool) return refuse(`Equip ${toolsWords(spot.tools)} to fish here.`);
-  const item = rollCatch(spot.catches, Math.random());
-  if (!item) return refuse("You can't fish there.");
-  if (!(await hasRoomFor(live.username, item))) return refuse("Your bags are full.");
+/** A player does something on a dead creature. */
+export const useBody = (who: any, data: unknown): Promise<void> => castBody(bodyHooks, who, data);
 
-  // the checks were awaited: a cast that began meanwhile or a map change wins
-  const after = playerCache.get(caster.id);
-  if (!after || (after.casting && !castingFish(after)) || String(after.location?.map ?? "") !== map) return;
-  if (fishingTool(spot, after.equipment?.weapon) !== tool) return refuse(`Equip ${toolsWords(spot.tools)} to fish here.`);
-  const here = after.location.position;
-  const castId = (after.castId || 0) + 1;
-  const facing = facingToward(x - Number(here.x), y - Number(here.y));
-  // casting again: the old line is taken in (for the others; this player's client puts the new one in its place)
-  const old = fishing.endSession(after.id);
-  if (old) broadcastFishing(old.map, { id: after.id, state: "end" });
-  for (const held of new Set([caster, after])) {
-    held.casting = true;
-    // a step does not break it (walking past FISH_WALK_RANGE does, in the tick below), and the walk keeps them turned to the water
-    held.castOnSelf = false;
-    held.interruptableSpell = false;
-    held.castingSpellId = undefined;
-    held.castId = castId;
-    held.fishCastId = castId;
-    held.mounted = false;
-  }
-  here.direction = facing;
-  playerCache.set(after.id, after);
-  fishing.startSession(after.id, {
-    castId, map: map.replaceAll(".json", ""), from: { x: Number(here.x), y: Number(here.y) }, x, y, spot, tool, item, bitAt: 0, reeledAt: 0, timer: null,
-  });
-
-  globalStateRevision++;
-  await sendPositionAnimation(after.wt || wt, facing, !!after.moving, false, after.mount_type || "unicorn", undefined, globalStateRevision, true);
-  broadcastFishing(map, { id: after.id, state: "cast", x, y });
-  const session = fishing.session(after.id);
-  if (session && session.castId === castId) session.timer = setTimeout(() => fishBite(after.id, castId), fishing.biteDelay(Math.random()));
-}
-
-/** A fish takes the bait: the bobber goes under, for everyone on the map, and the player can reel it in. */
-function fishBite(playerId: string, castId: number): void {
-  const session = fishing.session(playerId);
-  if (!session || session.castId !== castId) return;
-  const p = playerCache.get(playerId);
-  if (!p || !castingFish(p) || p.castId !== castId) {
-    fishing.endSession(playerId);
-    return;
-  }
-  session.bitAt = Date.now();
-  session.reeledAt = 0;
-  broadcastFishing(p.location.map, { id: playerId, state: "bite" });
-  // not reeled in time: the fish lets go of the bait (fishEscape); FISH_REEL (fishReel) stops this
-  session.timer = setTimeout(() => fishEscape(playerId, castId), fishing.BITE_ESCAPE_MS);
-}
-
-function fishEscape(playerId: string, castId: number): void {
-  const session = fishing.session(playerId);
-  if (!session || session.castId !== castId || !session.bitAt || session.reeledAt) return;
-  const p = playerCache.get(playerId);
-  if (!p || !castingFish(p) || p.castId !== castId) {
-    fishing.endSession(playerId);
-    return;
-  }
-  session.bitAt = 0;
-  session.item = rollCatch(session.spot.catches, Math.random()) ?? session.item;
-  if (p.wt) sendPacket(p.wt, packetManager.notify({ message: "The fish got away." }));
-  broadcastFishing(p.location.map, { id: playerId, state: "escape" });
-  session.timer = setTimeout(() => fishBite(playerId, castId), fishing.biteDelay(Math.random()));
-}
-
-export function fishReel(playerId: string): void {
-  const session = fishing.session(playerId);
-  if (!session || !session.bitAt || session.reeledAt) return;
-  const castId = session.castId;
-  session.reeledAt = Date.now();
-  // the others' clients draw the line reeled from now on
-  broadcastFishing(session.map, { id: playerId, state: "reel" });
-  if (session.timer) clearTimeout(session.timer);
-  session.timer = setTimeout(() => {
-    if (fishing.session(playerId)?.castId !== castId) return;
-    const now = playerCache.get(playerId);
-    if (now?.wt) sendPacket(now.wt, packetManager.notify({ message: "The fish got away." }));
-    stopFishing(now).catch((error) => log.error(`A fishing line could not be taken in: ${error}`));
-  }, fishing.HOOKED_MAX_MS);
-}
-
-export async function landFish(caster: any): Promise<void> {
-  const first = fishing.session(caster.id);
-  if (!first || !first.bitAt) return;
-  const castId = first.castId;
-  // a land is a reel too: the fish does not get away while the land waits for MIN_REEL_MS
-  fishReel(caster.id);
-  const wait = first.bitAt + fishing.MIN_REEL_MS - Date.now();
-  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-
-  const session = fishing.session(caster.id);
-  const p = playerCache.get(caster.id);
-  if (!session || session.castId !== castId || !p || !castingFish(p) || p.castId !== castId) return;
-  if (leftLine(p, session) || p.isDead || p.isGhost || spellEffects.isStunned(p)) {
-    await interruptPlayerCast(p);
-    return;
-  }
-  fishing.endSession(p.id);
-  const item = session.item!;
-  let given = false;
-  try {
-    given = (await hasRoomFor(p.username, item)) && await atomically([p.username], async (batch) => {
-      if (!(await inventory.add(p.username, { name: item, quantity: 1 }, batch))) throw new Error(`${item} was not added`);
-      return true;
-    });
-  } catch (error) {
-    log.error(`[Fishing] ${item} could not be given to ${p.username}: ${error}`);
-  }
-  broadcastFishing(session.map, given ? { id: p.id, state: "catch", item, icon: fishing.iconOf(item), quality: fishing.qualityOf(item) } : { id: p.id, state: "end" });
-  releaseFishCastAfter(p, castId, given ? fishing.CATCH_HOLD_MS : fishing.LINE_IN_MS).catch((error) => log.error(`A fishing cast could not be ended: ${error}`));
-  const live = playerCache.get(p.id)?.wt;
-  if (!live) return;
-  if (!given) {
-    sendPacket(live, packetManager.notify({ message: "Your bags are full. The fish got away." }));
-    return;
-  }
-  // Re-read the bags, as a gather does: a new item needs its full details on the client.
-  const after = playerCache.get(p.id) || p;
-  after.inventory = await patchInventoryBagSlots(await inventory.get(after.username), after.username);
-  playerCache.set(after.id, after);
-  sendPacket(live, packetManager.inventory(after.inventory, await getInventorySlots(after)));
-}
+/** A player does something that is done anywhere. */
+export const startActivity = (who: any, data: unknown): Promise<void> => castAnywhere(tileHooks, who, data);
 
 // Leaving the map, or dying, takes the line in too (damage and a stun break the cast as any other cast).
 for (const event of [Events.MAP_ENTER, Events.PLAYER_DEATH]) {
   listener.on(event, (payload: { player?: any }) => {
-    const target = payload?.player;
-    if (target?.id && fishing.session(target.id)) stopFishing(target).catch((error) => log.error(`A fishing line could not be taken in: ${error}`));
+    if (payload?.player?.id) dropLine(payload.player.id, 0).catch((error) => log.error(`A line could not be taken in: ${error}`));
   });
 }
-listener.on(Events.FIXED_UPDATE, () => {
-  for (const [id, session] of fishing.allSessions()) {
-    const p = playerCache.get(id);
-    if (!p || !castingFish(p) || p.castId !== session.castId) continue;
-    const rodOff = String(p.equipment?.weapon ?? "").toLowerCase() !== session.tool.toLowerCase();
-    if (!rodOff && !leftLine(p, session)) continue;
-    if (p.wt) sendPacket(p.wt, packetManager.notify({ message: rodOff ? `You put away your ${session.tool}.` : "You walked too far from your line." }));
-    stopFishing(p).catch((error) => log.error(`A fishing line could not be taken in: ${error}`));
-  }
-});
+for (const event of [Events.PLAYER_LOGOUT, Events.PLAYER_DISCONNECT]) {
+  listener.on(event, (payload: { player?: any }) => { if (payload?.player?.id) forgetLine(payload.player.id); });
+}
+listener.on(Events.FIXED_UPDATE, checkLines);
+listener.on(Events.FIXED_UPDATE, checkBars);
 
 async function sendMapMarkers(wt: any, map: unknown): Promise<void> {
   try {
@@ -1379,6 +1273,7 @@ async function sendMapMarkers(wt: any, map: unknown): Promise<void> {
       : null;
     sendPacket(wt, packetManager.mapMarkers({ map: name, markers: mapMarkers(name, npcs, properties?.warps, (other) => !!getWorldMap(other), layout) }));
     await sendMailboxes(wt, name);
+    await sendCraftStations(wt, name);
   } catch (error) {
     log.warn(`The minimap markers of ${map} could not be sent: ${error}`);
   }
@@ -1393,6 +1288,33 @@ async function mapPropertiesOf(name: string): Promise<any> {
 /** Sends a player where the mailboxes of a map stand. */
 export async function sendMailboxes(wt: any, map: string): Promise<void> {
   sendPacket(wt, packetManager.mailboxes({ map, mailboxes: await mailboxesOf(map), iconUrl: getIconUrl("mailbox") || "" }));
+}
+
+/** Sends a player where the crafting stations of a map stand, and what each kind looks like. */
+export async function sendCraftStations(wt: any, map: string): Promise<void> {
+  const icons = await listIcons();
+  const kinds = (await stationKinds()).map((kind) => {
+    const picture = stationPicture(kind, icons);
+    return { id: kind.id, label: kind.label, size: kind.size, spriteUrl: (picture && (picture.from === "sprite" ? getSpriteUrl : getIconUrl)(picture.name)) || "" };
+  });
+  sendPacket(wt, packetManager.craftStations({ map, stations: await stationsOn(map), kinds, range: stationRange() }));
+}
+
+/** What the profession editor is told of the world: the map its admin is on, and which maps there are. */
+export function professionEditorWorld(who: any): professionEditor.EditorWorld {
+  return {
+    here: standing(who).map.replaceAll(".json", ""),
+    isMap: async (map) => !!getWorldMap(map) || !!(await mapPropertiesOf(map)),
+    npcs: () => readNpcList(),
+    maps: async () => (((await assetCache.get("maps")) || []) as any[]).map((held) => {
+      const name = String(held?.name ?? "").replaceAll(".json", "");
+      return { name, zones: ((getWorldMap(name)?.map.data ?? held?.data) as any)?.zones };
+    }),
+    creatures: async () => creatures.creatureChoices(),
+    sprites: () => listSprites(),
+    icons: () => listIcons(),
+    preview: previewArea,
+  };
 }
 
 /** What the mailbox editor is told of the world: the map its admin is on, where mailboxes stand, and which maps there are. */
@@ -1589,7 +1511,7 @@ import ignores from "../systems/ignores";
 import * as moderation from "../systems/moderation";
 import trades, { cannotTrade, type Trade, type TradeView } from "../systems/trades";
 import { TRADE_UNREACHABLE, tradeLink, type TradeAnswer, type TradeClosedCast, type TradeLost, type TradeOp, type TradeReply, type TradeStateCast, type TradeUpdate } from "../cluster/tradelink";
-import vendors, { cannotShop, hasRoomFor, readVendorItems, type VendorAnswer } from "../systems/vendors";
+import vendors, { cannotShop, readVendorItems, type VendorAnswer } from "../systems/vendors";
 import consumables, { CONSUMABLE_COOLDOWN_MS } from "../systems/consumables";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/cooldowns";
@@ -1618,14 +1540,21 @@ import spellEffects, { registerSpellEffect, cancelEffect, setStunsForPlayer, set
 import dots from "../systems/dots";
 import { spellManaCost } from "../systems/spellmath";
 import creatures from "../systems/creatures";
-import gathering from "../systems/gathering";
-import { REASONS as GATHER_REASONS } from "../systems/gathering/service";
-import fishing from "../systems/fishing";
+import gathering, { previewArea } from "../systems/gathering";
+import { showXp } from "../systems/xpgain";
+import { fill } from "../systems/activities/model";
+import { lookOf as itemLook } from "../systems/activities/looks";
+import * as tiles from "../systems/activities/tiles";
+import type { Attempt, Written } from "../systems/activities/attempt";
+import { checkBars, forgetBar } from "./timingcast";
+import { castingLine, checkLines, dropLine, forgetLine, type LineNews } from "./linecast";
+import { setting } from "../systems/gamesettings/store";
+import { castTile, type TileHooks } from "./tilecast";
+import { castAnywhere, castBody, type BodyHooks } from "./bodycast";
 import footprints from "../systems/footprints";
 import tileWaves from "../systems/tilewaves";
 import tileSnow from "../systems/tilesnow";
 import tileReflect from "../systems/tilereflect";
-import { facingToward, fishingTool, rollCatch, toolsWords } from "../systems/fishing/catches";
 import achievements from "../systems/achievements";
 import collectables from "../systems/collectables";
 import { projectileTravelMs } from "../systems/creatures/projectile";
@@ -1641,6 +1570,11 @@ import { onPeerNews, tellPeers } from "../cluster/peernews";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/classeditor";
 import * as mailboxEditor from "../systems/mailboxeditor";
+import { CRAFT_COUNT_MAX, cannotUseStation, recipesAt, stationRange, stationsOn, type SkillGain } from "../systems/crafting";
+import { professionsView } from "../systems/professionsview";
+import { stationKinds, stationLabel, stationPicture } from "../systems/stationkinds";
+import { castCraft, castingCraft, stopCraft, type CraftHooks } from "./craftcast";
+import type * as professionEditor from "../systems/professioneditor";
 import classes from "../systems/classes";
 import * as weatherApi from "../systems/weatherapi";
 import * as tornadoes from "../systems/tornadoes";
@@ -1654,7 +1588,7 @@ import { areaSpellHarms, PVP_BODY, type PvpAllowed } from "../systems/pvpzone";
 import { heldNote, isHeld, refusedWhileHeld } from "../systems/cutsceneheld";
 import { adopt as adoptCutscene, adoptChain as adoptCutsceneChain, setCutsceneBridge } from "../systems/cutsceneplayer";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
-import "../systems/creatures/editor";
+import { listIcons, listSprites } from "../systems/creatures/editor";
 import { setCreatureEngineBridge } from "../systems/creatures/bridge";
 import { spellMissChance } from "../systems/creatures/combat";
 import { setPlayerDeathHandler, setMirrorZoneHitHandler, setPartyStatsSender, resyncZonesFor } from "../systems/groundaoe";
@@ -1712,7 +1646,7 @@ import { invitations } from "../cluster/invitations";
 import { ghosts } from "../cluster/ghosts";
 import { askOwner, itemOwner, serveItems } from "../cluster/remoteitems";
 import { grantWrittenBefore, recordGrantWrite } from "../systems/grantwrites";
-import { bagRoom, formatMoney, type LootError } from "../systems/creatures/kill";
+import { bagRoom, formatMoney, takesSlotPerCopy, type LootError } from "../systems/creatures/kill";
 import type { CorpseItem } from "../systems/creatures/loot";
 import type { SummonInvite } from "./summonstones";
 import { bareMap, entityById, mirrorByUsername, mirrorOwner, mirrorPlayers, mirrorsNearPoint, mirrorsOnLayerNear, playerLayer } from "../cluster/mirrors";
@@ -2117,7 +2051,7 @@ if (PROFILE) {
 export async function takeInMapChange(change: MapChange): Promise<void> {
   const name = change.name;
   clearMapCache(name);
-  fishing.forgetMap(name);
+  tiles.forgetMap(name);
   forgetMapGeometry(name);
   editorEditHistory.delete(name);
   if (change.added) {
@@ -2591,7 +2525,7 @@ async function flushOneSpawnBatch(
           !!fullPlayer.moving,
           !!fullPlayer.mounted,
           fullPlayer.mount_type,
-          !!fullPlayer.casting
+          poseOf(fullPlayer)
         );
 
         const spriteCacheKey = `${queuedPlayer.id}:${animationName}:${fullPlayer.equipmentRevision || 0}`;
@@ -2660,7 +2594,7 @@ async function flushOneSpawnBatch(
         spawnedPlayer.moving,
         spawnedPlayer.mounted,
         spawnedPlayer.mount_type,
-        spawnedPlayer.casting || false
+        poseOf(spawnedPlayer)
       );
 
       const fullPlayer = spawnedPlayer;
@@ -2897,7 +2831,7 @@ export async function transitionPlayerToMap(
     updatedPlayer.mount_type = null;
     playerCache.set(updatedPlayer.id, updatedPlayer);
     globalStateRevision++;
-    await sendPositionAnimation(wt, direction, false, false, "", updatedPlayer.id, globalStateRevision, updatedPlayer.casting || false);
+    await sendPositionAnimation(wt, direction, false, false, "", updatedPlayer.id, globalStateRevision, poseOf(updatedPlayer));
     listener.emit(Events.PLAYER_MOUNT, { player: updatedPlayer, mounted: false, mountType: null });
   }
 
@@ -3879,7 +3813,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
 
       for (const p of playersInAOI) {
 
-        const animationName = getAnimationNameForDirection(p.location.position?.direction || "down", !!p.moving, !!p.mounted, p.mount_type, !!p.casting);
+        const animationName = getAnimationNameForDirection(p.location.position?.direction || "down", !!p.moving, !!p.mounted, p.mount_type, poseOf(p));
         const spriteCacheKey = `${p.id}:${animationName}:${p.equipmentRevision || 0}`;
         let playerSpriteData = spriteDataCache.get(spriteCacheKey);
         if (playerSpriteData === undefined) {
@@ -3948,7 +3882,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
         for (const pl of playerDataForLoad) {
           if (pl.id !== wt.data.id && pl.location.direction) {
             const pcache = playerCache.get(pl.id);
-            const animName = getAnimationNameForDirection(pl.location.direction, !!pcache?.moving, !!pcache?.mounted, pcache?.mount_type, !!pcache?.casting);
+            const animName = getAnimationNameForDirection(pl.location.direction, !!pcache?.moving, !!pcache?.mounted, pcache?.mount_type, poseOf(pcache));
             animationDataArray.push({
               id: pl.id,
               name: animName,
@@ -4158,6 +4092,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     sendPacket(wt, packetManager.bags(playerBags));
     sendPacket(wt, packetManager.collectables(collectablesWithIconUrls));
     sendPacket(wt, packetManager.spells(spellsWithSpriteUrls));
+    void sendProfessionsOf({ wt, username: playerData.username })
+      .catch((error) => log.error(`The professions of ${playerData.username} could not be sent: ${error}`));
     // Quest log + definitions so the client needs no second fetch, then markers.
     try {
       trackRadiusPlayer(playerData.username);
@@ -4170,8 +4106,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     );
     await sendQuestMarkersFor(wt, playerData.username, spawnLocation.map);
     await sendMapMarkers(wt, spawnLocation.map);
-    // the tiles that can be fished (systems/fishing), on every map
-    sendPacket(wt, packetManager.fishingTiles({ tilesets: fishing.publicTiles() }));
+    // the tiles marked for activities (systems/activities/tiles.ts), on every map
+    sendPacket(wt, packetManager.activityTiles(await tiles.publicTiles()));
     // and the footprints tiles take (systems/footprints)
     try {
       sendPacket(wt, packetManager.tileFootprints({ tilesets: await footprints.getFootprints() }));
@@ -4439,14 +4375,14 @@ export async function forceStopPlayerMovement(target: any) {
       target.mount_type || "unicorn",
       undefined,
       globalStateRevision,
-      target.casting || false
+      poseOf(target)
     );
   }
 }
 
 export async function interruptPlayerCast(target: any) {
-  // fishing (castFish) ends with its line taken in, not with an interrupted cast bar: it never showed one
-  const fishingCast = castingFish(target) || castingFish(playerCache.get(target.id));
+  // one with a line out ends with it taken in, not with an interrupted cast bar: it never showed one
+  const lined = castingLine(target) || castingLine(playerCache.get(target.id));
   target.casting = false;
   target.castId = (target.castId || 0) + 1;
   target.lastInterruptTime = performance.now();
@@ -4469,9 +4405,10 @@ export async function interruptPlayerCast(target: any) {
     playerCache.set(cached.id, cached);
   }
 
-  if (fishingCast) {
-    const ended = fishing.endSession(target.id);
-    broadcastFishing(ended?.map ?? target.location.map, { id: target.id, state: "end" });
+  forgetBar(target.id);
+  if (lined) {
+    forgetLine(target.id);
+    broadcastLine(cached ?? target, { state: "end" });
   } else {
     broadcastCastToAOI(
       target,
@@ -4679,18 +4616,6 @@ export function splashCreatures(caster: any, spell: SpellData, x: number, y: num
 }
 
 /** 8-way facing from one point toward another (the sprite directions). */
-export function directionToward(fromX: number, fromY: number, toX: number, toY: number): string {
-  const ang = Math.atan2(toY - fromY, toX - fromX) * (180 / Math.PI);
-  if (ang >= -22.5 && ang < 22.5) return "right";
-  if (ang >= 22.5 && ang < 67.5) return "downright";
-  if (ang >= 67.5 && ang < 112.5) return "down";
-  if (ang >= 112.5 && ang < 157.5) return "downleft";
-  if (ang >= 157.5 || ang < -157.5) return "left";
-  if (ang >= -157.5 && ang < -112.5) return "upleft";
-  if (ang >= -112.5 && ang < -67.5) return "up";
-  return "upright";
-}
-
 export function faceToward(caster: any, x: number, y: number): void {
   const pos = caster?.location?.position;
   if (!pos || !Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -4720,7 +4645,7 @@ export async function blockEquipmentChangeWhileInCombat(wt: any, currentPlayer: 
 export async function resumeWalkingFacing(wt: any, caster: any): Promise<void> {
   if (!restoreWalkingFacing(caster)) return;
   globalStateRevision++;
-  await sendPositionAnimation(wt, caster.location.position.direction, true, caster.mounted || false, caster.mount_type || "unicorn", undefined, globalStateRevision, caster.casting || false);
+  await sendPositionAnimation(wt, caster.location.position.direction, true, caster.mounted || false, caster.mount_type || "unicorn", undefined, globalStateRevision, poseOf(caster));
 }
 
 export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: SpellData, creatureId: number) {
@@ -4981,7 +4906,7 @@ playerEditor.setPlayerEditorBridge({
       !!target.moving,
       !!target.mounted,
       target.mount_type || undefined,
-      !!target.casting
+      poseOf(target)
     );
     await sendSpriteSheetAnimation(target.wt, animationName, target.id);
   },
@@ -5081,7 +5006,7 @@ spellEffects.setVanishRemovedHandler(async (player) => {
     !!player.moving,
     !!player.mounted,
     player.mount_type,
-    !!player.casting
+    poseOf(player)
   );
   const playerSpriteData = await getPlayerSpriteSheetData(animationName, player.equipment || null);
   const mountSpriteForBatch = player.mount_type ? getMountSpriteUrl(player.mount_type) : null;
@@ -5331,19 +5256,21 @@ export async function openChestOnOwner(player: any, chestId: string): Promise<an
 }
 
 /** Takes chest items for a player here (all of them when `indices` is null), from this node's chest or a neighbour's (CHEST_TAKE). */
-export async function takeChestItems(player: any, chestId: string, indices: number[] | null): Promise<{ taken: any[]; remaining: any[]; allTaken: boolean } | null> {
+export async function takeChestItems(player: any, chestId: string, indices: number[] | null): Promise<{ taken: any[]; remaining: any[]; allTaken: boolean; full?: boolean } | null> {
   // A refused take is null, which the packet case answers "Could not take items.": nothing was sent or taken.
   return oneItemCallAtATime(itemOwner("CHEST_TAKE", chestId), player, () => null, async () => {
-    const asked = await askOwner("CHEST_TAKE", chestId, player, { chestId, indices });
+    // Held across the read of the bags too: only what fits in them is taken, and the rest stays in the chest.
+    const room = await bagRoom(player.username);
+    const asked = await askOwner("CHEST_TAKE", chestId, player, { chestId, indices, room });
     if (!asked) {
-      if (indices) return lootChest.takeItems(chestId, String(player.id), player.username, indices);
-      const all = await lootChest.takeAllItems(chestId, String(player.id), player.username);
-      return all ? { ...all, remaining: [] } : null;
+      const perCopy = await takesSlotPerCopy();
+      if (indices) return lootChest.takeItems(chestId, String(player.id), player.username, indices, room, true, perCopy);
+      return lootChest.takeAllItems(chestId, String(player.id), player.username, room, true, perCopy);
     }
     if (!asked.ok) return null;
     const taken = (asked.items as any[]) || [];
     if ((await receiveHanded(player, taken.map((item) => ({ name: item.itemName, quantity: item.quantity })), 0, "CHEST_TAKE", asked.grantId)) === null) return null;
-    return { taken, remaining: (asked.remaining as any[]) || [], allTaken: !!asked.allTaken };
+    return { taken, remaining: (asked.remaining as any[]) || [], allTaken: !!asked.allTaken, full: !!asked.full };
   });
 }
 
@@ -5831,21 +5758,9 @@ export function getAnimationNameForDirection(
   walking: boolean,
   mounted: boolean = false,
   mount_type?: string,
-  casting: boolean = false
+  casting: Pose = false
 ): string {
-  const normalized = normalizeDirection(direction);
-
-  if (casting) {
-    const castAction = walking ? "cast_walk" : "cast_idle";
-    return `player_${castAction}_${normalized}.png`;
-  }
-
-  const action = walking ? "walk" : "idle";
-  if (mounted) {
-    mount_type = mount_type || "unicorn";
-    return `mount_${mount_type}_${action}_${normalized}.png`;
-  }
-  return `player_${action}_${normalized}.png`;
+  return playerAnimation(direction, walking, mounted, mount_type, casting);
 }
 
 export async function sendPositionAnimation(
@@ -5856,19 +5771,10 @@ export async function sendPositionAnimation(
   mount_type: string = "",
   playerId?: string,
   revision?: number,
-  casting: boolean = false
+  casting: Pose = false
 ) {
   const animation = getAnimationNameForDirection(direction, walking, mounted, mount_type, casting);
   await sendAnimation(wt, animation, playerId, revision);
-}
-
-function normalizeDirection(direction: string): string {
-
-  const validDirections = ["down", "up", "left", "right", "downleft", "downright", "upleft", "upright"];
-  if (validDirections.includes(direction)) {
-    return direction;
-  }
-  return "down";
 }
 
 export async function getAnimationData(name: string, playerId: string, revision?: number): Promise<any | null> {
@@ -5946,13 +5852,12 @@ export async function sendAnimationTo(targetWs: any, name: string, playerId?: st
   if (sendPacketQueued(targetWs, packetManager.spriteSheetAnimation(spriteSheetPacketData))) {
     noteLook(targetWs, String(targetPlayer.id), lookSignature(spriteSheetPacketData));
   }
-  const session = !targetPlayer.remote && castingFish(targetPlayer) ? fishing.session(targetPlayer.id) : undefined;
-  const line = targetPlayer.remote ? targetPlayer.fishLine
-    : session ? { x: session.x, y: session.y, bit: !!session.bitAt, reeled: !!(session.bitAt && session.reeledAt) } : null;
+  const line = targetPlayer.remote || castingLine(targetPlayer) ? targetPlayer.line : null;
   if (line && targetWs !== targetPlayer.wt) {
-    sendPacket(targetWs, packetManager.fishing({ id: targetPlayer.id, state: "cast", x: line.x, y: line.y }));
-    if (line.bit) sendPacket(targetWs, packetManager.fishing({ id: targetPlayer.id, state: "bite" }));
-    if (line.bit && line.reeled) sendPacket(targetWs, packetManager.fishing({ id: targetPlayer.id, state: "reel" }));
+    const show = (news: LineNews) => sendPacket(targetWs, packetManager.line({ id: targetPlayer.id, ...news }));
+    show({ state: "cast", x: line.x, y: line.y, staff: line.staff });
+    if (line.bit) show({ state: "bite" });
+    if (line.bit && line.reeled) show({ state: "reel" });
   }
 }
 

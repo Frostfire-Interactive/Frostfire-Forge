@@ -1,5 +1,6 @@
 import query from "../controllers/sqldatabase";
 import assetCache from "../services/assetCache";
+import type { Batch } from "../services/batch";
 import { rowCache, turns } from "../services/datacache";
 import { characterIdOf, needCharacterId } from "./characterids";
 import inventory from "./inventory";
@@ -38,7 +39,8 @@ const equipment = {
         if (!username) return null;
         return await rows.get(username);
     },
-    async equipItem(username: string, slot: string, item: string | null) {
+    /** Puts an item on: `rowId` names which copy of worn equipment (a row each). */
+    async equipItem(username: string, slot: string, item: string | null, rowId?: number) {
         if (!username || !slot) return false;
         if (slot !== "helmet" && slot !== "necklace" && slot !== "shoulderguards" && slot !== "cape" && slot !== "chestplate" && slot !== "wristguards" && slot !== "gloves" && slot !== "belt" && slot !== "pants" && slot !== "boots" && slot !== "ring_1" && slot !== "ring_2" && slot !== "trinket_1" && slot !== "trinket_2" && slot !== "weapon" && slot !== "off_hand_weapon") {
             log.error(`Invalid equipment slot: ${slot}`);
@@ -65,7 +67,7 @@ const equipment = {
                 }
 
                 await setSlot(username, slot, itemObj.name, () => needCharacterId(username).then((characterId) => query(`UPDATE equipment SET ${slot} = ? WHERE character_id = ?`, [itemObj.name, characterId])));
-                await inventory.setEquipped(username, itemObj.name, true);
+                await inventory.setEquipped(username, itemObj.name, true, undefined, undefined, rowId);
                 return true;
             }
         } catch (error) {
@@ -73,7 +75,15 @@ const equipment = {
             return false;
         }
     },
-    unEquipItem: async (username: string, slot: string, item: string) => {
+    /** Empties a slot in a batch that takes the copy worn there away. */
+    async takeOff(batch: Batch, username: string, slot: (typeof EQUIPMENT_SLOTS)[number]) {
+        await batch.hold(oneAtATime, username);
+        batch.add({ sql: `UPDATE equipment SET ${slot} = NULL WHERE character_id = ?`, values: [await needCharacterId(username)] });
+        batch.kept(() => rows.patch(username, { [slot]: null }));
+        batch.undone(() => rows.drop(username));
+    },
+    /** Takes an item off: `rowId` names which copy of worn equipment (a row each). */
+    unEquipItem: async (username: string, slot: string, item: string, rowId?: number) => {
         if (!username || !slot) return false;
         if (slot !== "helmet" && slot !== "necklace" && slot !== "shoulderguards" && slot !== "cape" && slot !== "chestplate" && slot !== "wristguards" && slot !== "gloves" && slot !== "belt" && slot !== "pants" && slot !== "boots" && slot !== "ring_1" && slot !== "ring_2" && slot !== "trinket_1" && slot !== "trinket_2" && slot !== "weapon" && slot !== "off_hand_weapon") {
             log.error(`Invalid equipment slot: ${slot}`);
@@ -81,7 +91,7 @@ const equipment = {
         }
         try {
             await setSlot(username, slot, null, () => needCharacterId(username).then((characterId) => query(`UPDATE equipment SET ${slot} = NULL WHERE character_id = ?`, [characterId])));
-            await inventory.setEquipped(username, item, false);
+            await inventory.setEquipped(username, item, false, undefined, undefined, rowId);
             return true;
         } catch (error) {
             log.error(`Error unequipping item from slot ${slot} for user ${username}: ${error}`);

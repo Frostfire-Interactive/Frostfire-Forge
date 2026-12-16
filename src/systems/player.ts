@@ -317,7 +317,7 @@ async function wroteLayout(username: string, column: "hotbar_config" | "inventor
 }
 
 // The caches of the per-player tables the guest clean-up deletes from.
-const CLEANED = ["accounts", "account_ids", "inventory", "stats", "clientconfig", "quest_log", "currency", "collectables", "equipment", "learned_spells", "spell_usage", "permissions", "friends", "bags", "ignores"];
+const CLEANED = ["accounts", "account_ids", "inventory", "stats", "clientconfig", "quest_log", "currency", "collectables", "equipment", "learned_spells", "spell_usage", "permissions", "friends", "bags", "ignores", "character_professions", "crafting_known"];
 const GUEST_NAMED: readonly [string, string][] = [
   ...["inventory", "stats", "clientconfig", "quest_log", "quest_objective_progress", "friendslist", "ignores", "player_home", "currency", "guild_members", "cutscene_views", "collectables", "learned_spells", "equipment", "bags", "player_achievements"].map((table) => [table, "username"] as [string, string]),
   ["permissions", "username"],
@@ -593,6 +593,12 @@ const player = {
           const left: any[] = await query(`SELECT 1 FROM ${table} WHERE ${column} LIKE 'guest!_%' ESCAPE '!' LIMIT 1`);
           if (!left || left.length === 0) break;
         }
+      }
+
+      // What guests learned to craft: these tables have no foreign key to take their rows along with the character.
+      for (const table of ["character_professions", "crafting_known"]) {
+        await query(`DELETE FROM ${table} WHERE character_id IN (SELECT id FROM characters WHERE account_id IN (SELECT id FROM accounts WHERE guest_mode = 1))`)
+          .catch((error) => log.error(`The ${table} rows of guests could not be deleted: ${error}`));
       }
 
       // Delete guest accounts, and with them their characters and the rows of those

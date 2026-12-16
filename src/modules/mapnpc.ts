@@ -36,6 +36,7 @@ export function placedNpc(mapName: string, obj: any): Npc | null {
     last_updated: null,
     map: mapName.replace(".json", ""),
     name,
+    subname: titleOf(text("subname")),
     position: { x, y, direction: DIRECTIONS.includes(direction) ? direction : "down" },
     hidden: given.get("hidden") === true,
     script: null,
@@ -45,8 +46,21 @@ export function placedNpc(mapName: string, obj: any): Npc | null {
     quest_giver: false,
     innkeeper: given.get("innkeeper") === true,
     auctioneer: given.get("auctioneer") === true,
+    ...trainerOf({ trainer_profession: given.get("trainer_profession"), trainer_ranks: given.get("trainer_ranks") }),
     // with no type said, one with a sheet is drawn from it
     sprite_type: type === "none" || type === "static" || type === "animated" ? type : sheets.sprite_body || sheets.sprite_head ? "animated" : "none",
     ...sheets,
   };
+}
+
+/** The title under an NPC's name as its column keeps it, or none. */
+export function titleOf(value: unknown): string | null {
+  return typeof value === "string" ? value.trim().slice(0, 255).trim() || null : null;
+}
+
+/** The profession an NPC teaches and how many of its ranks (null: all of them), or none. */
+export function trainerOf(npc: any): { trainer_profession: number | null; trainer_ranks: number | null } {
+  const whole = (value: unknown) => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null);
+  const profession = whole(npc?.trainer_profession);
+  return { trainer_profession: profession, trainer_ranks: profession === null ? null : whole(npc?.trainer_ranks) };
 }

@@ -4,6 +4,7 @@ import log from "../modules/logger";
 import bags from "./bags";
 import homes, { HOME_CAST_MS } from "./homes";
 import inventory from "./inventory";
+import { cannotLearn, knows, learn, recipeById } from "./crafting";
 
 /** How long (ms) after a consumable is used before the player can use another. */
 export const CONSUMABLE_COOLDOWN_MS = 30_000;
@@ -12,6 +13,7 @@ export const CONSUMABLE_COOLDOWN_MS = 30_000;
 export type UseAnswer =
   | { ok: true; kind: "restore"; item: string; health: number; stamina: number; cooldown: number }
   | { ok: true; kind: "home"; item: string; cast: number }
+  | { ok: true; kind: "learn"; item: string; recipe: string }
   | { ok: false; message: string };
 
 /** What the rules read of a player. A use changes the `stats` it is handed: they are the ones the server holds. */
@@ -37,6 +39,9 @@ export interface UseState {
 class Refused extends Error {}
 
 const lower = (text: unknown) => String(text ?? "").toLowerCase();
+export { BINDINGS, bindingOf, isSellable, type Binding } from "./itembinding";
+import { bindingOf } from "./itembinding";
+
 const refuse = (message: string): UseAnswer => ({ ok: false, message });
 const amount = (value: unknown) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Math.trunc(Number(value)) : 0);
 const definitions = async () => ((await assetCache.get("items")) as Item[]) || [];
@@ -46,10 +51,11 @@ export function teleportsHome(item: Pick<Item, "type" | "teleports_home"> | null
   return !!item && item.type === "consumable" && !!item.teleports_home;
 }
 
-/** Whether an item is soulbound: it cannot be traded or mailed. The table holds 1 or 0. */
-export function isSoulbound(item: Pick<Item, "soulbound"> | null | undefined): boolean {
-  return !!item && (item.soulbound === true || Number(item.soulbound) === 1);
+/** Whether an item is soulbound: it cannot be traded or mailed. One bound when equipped is not, until it is. */
+export function isSoulbound(item: Pick<Item, "soulbound" | "binding"> | null | undefined): boolean {
+  return bindingOf(item) === "soulbound";
 }
+
 
 /** Whether an item stays with its player for good: it cannot be deleted, traded or sold. The home item is. */
 export function isKept(item: Pick<Item, "type" | "teleports_home"> | null | undefined): boolean {
@@ -84,6 +90,34 @@ const most = (total: unknown, base: unknown) => amount(total) || amount(base);
 /** A grant that finds the player's lock held is tried up to this many times, this far apart (about 5 s in all). */
 export const HOME_GIVE_TRIES = 6;
 export const HOME_GIVE_RETRY_MS = 1000;
+
+/** The recipe a recipe item teaches (its id), or null for an item that teaches none. */
+export function teachesRecipe(item: Pick<Item, "type" | "teaches_recipe"> | null | undefined): number | null {
+  if (!item || item.type !== "consumable") return null;
+  const id = Number(item.teaches_recipe);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+/** Uses a recipe item: takes one and notes the recipe as known, in one transaction. No cooldown: nothing is restored. */
+async function learnFrom(name: string, item: string, recipeId: number): Promise<UseAnswer> {
+  const recipe = await recipeById(recipeId);
+  if (!recipe) return refuse("That recipe no longer exists.");
+  if (await knows(name, recipe)) return refuse(`You already know ${recipe.name}.`);
+  const unskilled = await cannotLearn(name, recipe);
+  if (unskilled) return refuse(unskilled);
+  try {
+    return await atomically([name], async (batch) => {
+      if (!(await inventory.heldIn(batch, name, item))) throw new Refused("You do not have that.");
+      if (!(await inventory.remove(name, { name: item, quantity: 1 }, batch))) throw new Refused("You do not have that.");
+      await learn(batch, name, recipe.id);
+      return { ok: true as const, kind: "learn" as const, item, recipe: recipe.name };
+    });
+  } catch (error) {
+    if (error instanceof Refused) return refuse(error.message);
+    log.error(`${name} could not learn ${recipe.name}: ${error}`);
+    return refuse("That could not be used. Nothing changed.");
+  }
+}
 
 const consumables = {
   /** How long (ms) until a player can use another consumable. */
@@ -134,10 +168,13 @@ const consumables = {
 
     const home = teleportsHome(definition);
     const gives = restoresOf(definition);
-    if (!home && gives.health === 0 && gives.stamina === 0) return refuse(`${item} cannot be used.`);
+    const teaches = teachesRecipe(definition);
+    if (!home && !teaches && gives.health === 0 && gives.stamina === 0) return refuse(`${item} cannot be used.`);
     const level = amount(definition.level_requirement);
     if (level > amount(stats.level)) return refuse(`You must be level ${level} to use ${item}.`);
     if (definition.no_combat && player.combat) return refuse(`${item} cannot be used in combat.`);
+
+    if (teaches) return learnFrom(name, item, teaches);
 
     if (home) {
       if ((await homes.cooldownLeft(name, now)) > 0) return refuse(`${item} is not ready yet.`);

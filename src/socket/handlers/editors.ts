@@ -12,6 +12,11 @@ import * as cutscenePlayer from "../../systems/cutsceneplayer";
 import * as itemEditor from "../../systems/itemeditor";
 import * as lootEditor from "../../systems/looteditor";
 import * as mailboxEditor from "../../systems/mailboxeditor";
+import * as professionEditor from "../../systems/professioneditor";
+import { forgetRecipes, forgetStations } from "../../systems/crafting";
+import { dropAllRows } from "../../services/datacache";
+import { forgetProfessions } from "../../systems/professions";
+import { forgetStationKinds } from "../../systems/stationkinds";
 import * as mountEditor from "../../systems/mounteditor";
 import * as gameSettingsEditor from "../../systems/gamesettingseditor";
 import * as playerEditor from "../../systems/playereditor";
@@ -24,12 +29,15 @@ import { buildClusterDebug, debugRateLimit } from "../../cluster/nodedebug";
 import achievements from "../../systems/achievements";
 import assetCache from "../../services/assetCache";
 import creatures from "../../systems/creatures";
-import fishing from "../../systems/fishing";
+import * as tiles from "../../systems/activities/tiles";
+import { saveTileMarks, tileEditorData } from "../../systems/editors/tilerecords";
 import footprints from "../../systems/footprints";
 import tileWaves from "../../systems/tilewaves";
 import tileSnow from "../../systems/tilesnow";
 import tileReflect from "../../systems/tilereflect";
+import { forgetActivities } from "../../systems/activities/store";
 import gathering from "../../systems/gathering";
+import { forgetAreas } from "../../systems/gathering/areas";
 import log from "../../modules/logger";
 import { clientSettings, onSettingsChanged, readAgain } from "../../systems/gamesettings/store";
 import lootTable from "../../systems/lootTable";
@@ -47,23 +55,23 @@ import { packetManager } from "../packet_manager";
 import { respawnMapChests } from "../../systems/placedchestsglue";
 import { saveMapChunks, saveMapProperties, applyChunksWithRebase, reloadMap, syncMapFromAssetServer } from "../../modules/assetloader";
 import { serverFetch } from "../../modules/https_servers.ts";
-import { activeEditorsByMap, despawnBatchQueue, editorEditHistory, filterPlayersByMap, mailboxEditorWorld, mapPropertiesCache, maps, placePlayer, runForControlPanel, sendMailboxes, sendPacket, spawnBatchQueue, transitionPlayerToMap } from "../receiver";
+import { activeEditorsByMap, despawnBatchQueue, editorEditHistory, filterPlayersByMap, professionEditorWorld, mailboxEditorWorld, mapPropertiesCache, maps, placePlayer, runForControlPanel, sendCraftStations, sendMailboxes, sendPacket, spawnBatchQueue, transitionPlayerToMap } from "../receiver";
 import type { PacketContext } from "./context";
 import { COPY_EDITOR_NOTICE, editorRefusedInCopy } from "../../systems/dungeons/rules";
 import { applyZones, sizeAfterSave, zonesForSave, type MapZone } from "../../modules/zones";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
-/** A save in the map editor's Sounds, Footprints, Wave, Snow, Reflect or Fishing tab: what every player online is sent. */
+/** A save in the map editor's Sounds, Footprints, Wave, Snow, Reflect or Activities tab: what every player online is sent. */
 export type TileDataChange =
   | { kind: "sounds"; tilesets: Record<string, any> }
   | { kind: "footprints"; tilesets: Record<string, any> }
   | { kind: "waves"; tilesets: Record<string, any> }
   | { kind: "snow"; tilesets: Record<string, any>; footstep?: string }
   | { kind: "reflect"; tilesets: Record<string, any> }
-  | { kind: "fishing" };
+  | { kind: "activities" };
 
-/** Sends the tiles as they are now to every player online on this node. The fishing tiles are read again first: a cast is worked out from them here. */
+/** Sends the tiles as they are now to every player online on this node. The marks of activities are read again first: what a click does is worked out from them here. */
 async function tileDataHere(change: TileDataChange): Promise<void> {
   let packet: any;
   if (change.kind === "sounds") packet = packetManager.tileSounds({ tilesets: change.tilesets });
@@ -72,8 +80,8 @@ async function tileDataHere(change: TileDataChange): Promise<void> {
   else if (change.kind === "snow") packet = packetManager.tileSnow({ tilesets: change.tilesets, footstep: change.footstep ?? "" });
   else if (change.kind === "reflect") packet = packetManager.tileReflect({ tilesets: change.tilesets });
   else {
-    await fishing.refreshTiles();
-    packet = packetManager.fishingTiles({ tilesets: fishing.publicTiles() });
+    await tiles.forgetMarks();
+    packet = packetManager.activityTiles(await tiles.publicTiles());
   }
   for (const online of Object.values(playerCache.list()) as any[]) {
     if (online?.wt) sendPacket(online.wt, packet);
@@ -131,7 +139,7 @@ onPeerNews("test-particle", (news) => {
 /** Cluster mode: tiles saved in the map editor on another node of the region. */
 onPeerNews("tile-data", (news) => {
   const kind = news?.kind;
-  if (kind === "fishing") return tileDataHere({ kind });
+  if (kind === "activities") return tileDataHere({ kind });
   const tilesets = news?.tilesets;
   if (kind === "snow" && tilesets && typeof tilesets === "object" && !Array.isArray(tilesets)) {
     return tileDataHere({ kind, tilesets, footstep: typeof news?.footstep === "string" ? news.footstep : "" });
@@ -224,6 +232,29 @@ onPeerNews("mailboxes", (news) => {
   return mailboxesChangedHere(map, typeof news?.by === "string" ? news.by : "");
 });
 
+/** The crafting stations of maps changed (or, with no maps, only records): their players here see the stations where they now stand, and the open profession editors but the saver's are told. */
+async function craftStationsChangedHere(maps: string[], by: string, exceptId?: string): Promise<void> {
+  const updated = packetManager.professionEditorUpdated({ by });
+  for (const other of Object.values(playerCache.list()) as any[]) {
+    if (!other?.wt) continue;
+    const map = String(other.location?.map ?? "").replaceAll(".json", "");
+    if (maps.includes(map)) await sendCraftStations(other.wt, map);
+    if (other.id !== exceptId && professionEditor.mayHaveEditorOpen(other)) sendPacket(other.wt, updated);
+  }
+}
+
+/** Cluster mode: something of the profession editor saved on another node. Each node reads it all again and shows its own players. */
+onPeerNews("crafting", async (news) => {
+  await forgetRecipes();
+  await forgetStations();
+  await forgetProfessions();
+  await forgetStationKinds();
+  await Promise.all([forgetActivities(), forgetAreas()]);
+  if (news?.skillsGone === true) await dropAllRows("character_professions");
+  const maps = (Array.isArray(news?.maps) ? news.maps : []).filter((map: unknown): map is string => typeof map === "string");
+  return craftStationsChangedHere(maps, typeof news?.by === "string" ? news.by : "");
+});
+
 type ChunkAt = { chunkX: number; chunkY: number };
 
 async function zonesSavedHere(mapName: string, zones: MapZone[]): Promise<void> {
@@ -276,7 +307,7 @@ async function worldSavedHere(save: WorldSave, exceptId?: unknown): Promise<void
     // movement reads the warps from its own cache
     clearMapCache(save.world);
   }
-  if (changed.length > 0) fishing.forgetMap(save.world);
+  if (changed.length > 0) tiles.forgetMap(save.world);
   if (changed.length > 0 || graveyards || warps || zones || chests || dungeonPortals || summoningStones) await refreshWorldMap(save.world);
   if (chests) respawnMapChests(`${save.world.replace(".json", "")}.json`, chests);
   if (dungeonPortals) portalsChangedHere(save.world, dungeonPortals);
@@ -596,7 +627,7 @@ onPeerNews("editor-layer-lock", (news) => {
   layerLockHere(map, { mapName: news.mapName ?? map, layerName: news.layerName, locked: news.locked });
 });
 
-export const handles: ReadonlySet<string> = new Set(["EDITOR_TILE_EDIT", "EDITOR_LAYER_LOCK", "EDITOR_OPEN", "EDITOR_CLOSE", "CREATURE_EDITOR_LIST", "CREATURE_EDITOR_CLOSE", "CREATURE_EDITOR_SAVE_TEMPLATE", "CREATURE_EDITOR_DELETE_TEMPLATE", "CREATURE_EDITOR_SAVE_ABILITY", "CREATURE_EDITOR_DELETE_ABILITY", "CREATURE_EDITOR_SAVE_ABILITIES", "CREATURE_EDITOR_SAVE_SPAWN", "CREATURE_EDITOR_DELETE_SPAWN", "CREATURE_EDITOR_SAVE_PATH", "CREATURE_EDITOR_DELETE_PATH", "CREATURE_EDITOR_SAVE_LINKGROUP", "CREATURE_EDITOR_DELETE_LINKGROUP", "CREATURE_EDITOR_SAVE_POOL", "CREATURE_EDITOR_DELETE_POOL", "CREATURE_EDITOR_ACTION", "ITEM_EDITOR_LIST", "ITEM_EDITOR_SEARCH", "ITEM_EDITOR_SAVE", "ITEM_EDITOR_DELETE", "MOUNT_EDITOR_LIST", "MOUNT_EDITOR_SAVE", "MOUNT_EDITOR_DELETE", "GAME_SETTINGS_EDITOR_LIST", "GAME_SETTINGS_EDITOR_SAVE", "GAME_SETTINGS_EDITOR_RESET", "GAME_SETTINGS_EDITOR_PREVIEW", "CUTSCENE_EDITOR_LIST", "CUTSCENE_EDITOR_SAVE", "CUTSCENE_EDITOR_DELETE", "CUTSCENE_EDITOR_RESOLVE", "CUTSCENE_EDITOR_PLAY", "CUTSCENE_EDITOR_GOTO", "SPELL_EDITOR_LIST", "SPELL_EDITOR_SEARCH", "SPELL_EDITOR_SAVE", "SPELL_EDITOR_DELETE", "SPELL_EDITOR_LEARN", "WEATHER_EDITOR_LIST", "WEATHER_EDITOR_SAVE", "WEATHER_EDITOR_DELETE", "CLASS_EDITOR_LIST", "CLASS_EDITOR_SAVE", "CLASS_EDITOR_DELETE", "DUNGEON_EDITOR_LIST", "DUNGEON_EDITOR_SAVE", "DUNGEON_EDITOR_DELETE", "PORTAL_EDITOR_LIST", "PORTAL_EDITOR_SAVE", "PORTAL_EDITOR_DELETE", "SUMMON_STONE_EDITOR_LIST", "SUMMON_STONE_EDITOR_SAVE", "SUMMON_STONE_EDITOR_DELETE", "LOOT_EDITOR_CREATE_TABLE", "LOOT_EDITOR_DELETE_TABLE", "LOOT_EDITOR_ADD_ITEM", "LOOT_EDITOR_REMOVE_ITEM", "LOOT_EDITOR_UPDATE_ITEM", "PLAYER_EDITOR_LOAD", "PLAYER_EDITOR_SEARCH", "PLAYER_EDITOR_ACTION", "CONTROL_PANEL_LOAD", "CONTROL_PANEL_QUERY", "CONTROL_PANEL_ACTION", "CREATURE_DEBUG_SUBSCRIBE", "CLUSTER_DEBUG", "TOGGLE_QUEST_EDITOR", "QUEST_EDITOR_DATA", "QUEST_EDITOR_SEARCH", "QUEST_EDITOR_SAVE", "QUEST_EDITOR_DELETE", "QUEST_EDITOR_CLOSE", "CREATE_MAP", "SAVE_TILE_SOUNDS", "SAVE_TILE_FOOTPRINTS", "SAVE_TILE_WAVES", "SAVE_TILE_SNOW", "SAVE_TILE_REFLECT", "SAVE_MAP", "SAVE_PARTICLE", "DELETE_PARTICLE", "RENAME_PARTICLE", "LIST_PARTICLES", "TEST_PARTICLE", "FISHING_EDITOR_LIST", "FISHING_EDITOR_SAVE", "MAILBOX_EDITOR_LIST", "MAILBOX_EDITOR_SAVE", "MAILBOX_EDITOR_DELETE", "ACHIEVEMENT_EDITOR_LIST", "ACHIEVEMENT_EDITOR_SAVE", "ACHIEVEMENT_EDITOR_DELETE", "GATHERING_EDITOR_LIST", "GATHERING_EDITOR_SAVE", "GATHERING_EDITOR_DELETE", "GATHERING_EDITOR_PREVIEW", "LIST_LOOT_TABLES", "MAP_OBJECT_OPTIONS"]);
+export const handles: ReadonlySet<string> = new Set(["EDITOR_TILE_EDIT", "EDITOR_LAYER_LOCK", "EDITOR_OPEN", "EDITOR_CLOSE", "CREATURE_EDITOR_LIST", "CREATURE_EDITOR_CLOSE", "CREATURE_EDITOR_SAVE_TEMPLATE", "CREATURE_EDITOR_DELETE_TEMPLATE", "CREATURE_EDITOR_SAVE_ABILITY", "CREATURE_EDITOR_DELETE_ABILITY", "CREATURE_EDITOR_SAVE_ABILITIES", "CREATURE_EDITOR_SAVE_SPAWN", "CREATURE_EDITOR_DELETE_SPAWN", "CREATURE_EDITOR_SAVE_PATH", "CREATURE_EDITOR_DELETE_PATH", "CREATURE_EDITOR_SAVE_LINKGROUP", "CREATURE_EDITOR_DELETE_LINKGROUP", "CREATURE_EDITOR_SAVE_POOL", "CREATURE_EDITOR_DELETE_POOL", "CREATURE_EDITOR_ACTION", "ITEM_EDITOR_LIST", "ITEM_EDITOR_SEARCH", "ITEM_EDITOR_SAVE", "ITEM_EDITOR_DELETE", "MOUNT_EDITOR_LIST", "MOUNT_EDITOR_SAVE", "MOUNT_EDITOR_DELETE", "GAME_SETTINGS_EDITOR_LIST", "GAME_SETTINGS_EDITOR_SAVE", "GAME_SETTINGS_EDITOR_RESET", "GAME_SETTINGS_EDITOR_PREVIEW", "CUTSCENE_EDITOR_LIST", "CUTSCENE_EDITOR_SAVE", "CUTSCENE_EDITOR_DELETE", "CUTSCENE_EDITOR_RESOLVE", "CUTSCENE_EDITOR_PLAY", "CUTSCENE_EDITOR_GOTO", "SPELL_EDITOR_LIST", "SPELL_EDITOR_SEARCH", "SPELL_EDITOR_SAVE", "SPELL_EDITOR_DELETE", "SPELL_EDITOR_LEARN", "WEATHER_EDITOR_LIST", "WEATHER_EDITOR_SAVE", "WEATHER_EDITOR_DELETE", "CLASS_EDITOR_LIST", "CLASS_EDITOR_SAVE", "CLASS_EDITOR_DELETE", "DUNGEON_EDITOR_LIST", "DUNGEON_EDITOR_SAVE", "DUNGEON_EDITOR_DELETE", "PORTAL_EDITOR_LIST", "PORTAL_EDITOR_SAVE", "PORTAL_EDITOR_DELETE", "SUMMON_STONE_EDITOR_LIST", "SUMMON_STONE_EDITOR_SAVE", "SUMMON_STONE_EDITOR_DELETE", "LOOT_EDITOR_CREATE_TABLE", "LOOT_EDITOR_DELETE_TABLE", "LOOT_EDITOR_ADD_ITEM", "LOOT_EDITOR_REMOVE_ITEM", "LOOT_EDITOR_UPDATE_ITEM", "PLAYER_EDITOR_LOAD", "PLAYER_EDITOR_SEARCH", "PLAYER_EDITOR_ACTION", "CONTROL_PANEL_LOAD", "CONTROL_PANEL_QUERY", "CONTROL_PANEL_ACTION", "CREATURE_DEBUG_SUBSCRIBE", "CLUSTER_DEBUG", "TOGGLE_QUEST_EDITOR", "QUEST_EDITOR_DATA", "QUEST_EDITOR_SEARCH", "QUEST_EDITOR_SAVE", "QUEST_EDITOR_DELETE", "QUEST_EDITOR_CLOSE", "CREATE_MAP", "SAVE_TILE_SOUNDS", "SAVE_TILE_FOOTPRINTS", "SAVE_TILE_WAVES", "SAVE_TILE_SNOW", "SAVE_TILE_REFLECT", "SAVE_MAP", "SAVE_PARTICLE", "DELETE_PARTICLE", "RENAME_PARTICLE", "LIST_PARTICLES", "TEST_PARTICLE", "TILE_ACTIVITY_LIST", "TILE_ACTIVITY_SAVE", "MAILBOX_EDITOR_LIST", "MAILBOX_EDITOR_SAVE", "MAILBOX_EDITOR_DELETE", "PROFESSION_EDITOR_LIST", "PROFESSION_EDITOR_SAVE_RECIPE", "PROFESSION_EDITOR_DELETE_RECIPE", "PROFESSION_EDITOR_SAVE_STATIONS", "PROFESSION_EDITOR_SAVE_PROFESSION", "PROFESSION_EDITOR_DELETE_PROFESSION", "PROFESSION_EDITOR_SAVE_STATION_KIND", "PROFESSION_EDITOR_DELETE_STATION_KIND", "PROFESSION_EDITOR_SAVE_ACTIVITY", "PROFESSION_EDITOR_RESET_ACTIVITY", "PROFESSION_EDITOR_DELETE_ACTIVITY", "PROFESSION_EDITOR_ADD_ACTIVITY", "PROFESSION_EDITOR_REMOVE_ACTIVITY", "PROFESSION_EDITOR_SPLIT_ACTIVITY", "PROFESSION_EDITOR_SAVE_RULE", "PROFESSION_EDITOR_DELETE_RULE", "PROFESSION_EDITOR_SAVE_AREA", "PROFESSION_EDITOR_DELETE_AREA", "PROFESSION_EDITOR_PREVIEW_AREA", "ACHIEVEMENT_EDITOR_LIST", "ACHIEVEMENT_EDITOR_SAVE", "ACHIEVEMENT_EDITOR_DELETE", "LIST_LOOT_TABLES", "MAP_OBJECT_OPTIONS"]);
 
 export async function handle(ctx: PacketContext): Promise<unknown> {
   const { currentPlayer, data, type, wt } = ctx;
@@ -1788,35 +1819,26 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         break;
       }
 
-      case "FISHING_EDITOR_LIST":
-      case "FISHING_EDITOR_SAVE": {
-        // The map editor's Fishing tab: what it shows, and its saves (as for tile sounds: server.admin or server.*)
+      case "TILE_ACTIVITY_LIST":
+      case "TILE_ACTIVITY_SAVE": {
+        // The map editor's Activities tab: what it shows, and its saves (as for tile sounds: server.admin or server.*)
         if (!currentPlayer) return;
-        const userPermissions = await permissions.get(currentPlayer.username) as string;
-        const perms = userPermissions.includes(",") ? userPermissions.split(",") : userPermissions.length ? [userPermissions] : [];
-        if (!fishing.mayEditFishing(perms)) {
-          sendPacket(wt, packetManager.notify({ message: "You do not have permission to change fishing." }));
+        const held = String((await permissions.get(currentPlayer.username)) ?? "").split(",").filter(Boolean);
+        if (!tiles.mayMark(held)) {
+          if (type === "TILE_ACTIVITY_SAVE") sendPacket(wt, packetManager.notify({ message: "You do not have permission to mark tiles for activities." }));
           return;
         }
-        if (type === "FISHING_EDITOR_SAVE") {
-          await fishing.loadItems();
-          const read = fishing.readFishingChanges(data, fishing.materialName, fishing.weaponName);
-          if ("error" in read) {
-            sendPacket(wt, packetManager.notify({ message: read.error }));
+        if (type === "TILE_ACTIVITY_SAVE") {
+          const saved = await saveTileMarks(data);
+          if (!saved.ok) {
+            sendPacket(wt, packetManager.notify({ message: saved.message }));
             return;
           }
-          try {
-            await fishing.saveFishing(read.changes);
-            log.info(`Fishing saved by ${currentPlayer.username}: ${read.changes.reduce((n, c) => n + c.ids.length, 0)} tiles`);
-          } catch (error: any) {
-            log.error(`Error saving fishing: ${error.message}`);
-            sendPacket(wt, packetManager.notify({ message: `Error saving fishing: ${error.message}` }));
-            return;
-          }
-          // every player is told which tiles are fishable now
-          await tileDataChanged({ kind: "fishing" });
+          log.info(`[Activities] ${currentPlayer.username} marked ${saved.tiles} tile(s).`);
+          // every player is told which tiles can be used now
+          await tileDataChanged({ kind: "activities" });
         }
-        sendPacket(wt, packetManager.fishingEditorData(await fishing.editorData()));
+        sendPacket(wt, packetManager.tileActivityData(await tileEditorData()));
         break;
       }
 
@@ -1842,22 +1864,58 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         break;
       }
 
+      case "PROFESSION_EDITOR_LIST":
+      case "PROFESSION_EDITOR_SAVE_RECIPE":
+      case "PROFESSION_EDITOR_DELETE_RECIPE":
+      case "PROFESSION_EDITOR_SAVE_STATIONS":
+      case "PROFESSION_EDITOR_SAVE_PROFESSION":
+      case "PROFESSION_EDITOR_DELETE_PROFESSION":
+      case "PROFESSION_EDITOR_SAVE_STATION_KIND":
+      case "PROFESSION_EDITOR_DELETE_STATION_KIND":
+      case "PROFESSION_EDITOR_SAVE_ACTIVITY":
+      case "PROFESSION_EDITOR_RESET_ACTIVITY":
+      case "PROFESSION_EDITOR_DELETE_ACTIVITY":
+      case "PROFESSION_EDITOR_ADD_ACTIVITY":
+      case "PROFESSION_EDITOR_REMOVE_ACTIVITY":
+      case "PROFESSION_EDITOR_SPLIT_ACTIVITY":
+      case "PROFESSION_EDITOR_SAVE_RULE":
+      case "PROFESSION_EDITOR_DELETE_RULE":
+      case "PROFESSION_EDITOR_SAVE_AREA":
+      case "PROFESSION_EDITOR_DELETE_AREA":
+      case "PROFESSION_EDITOR_PREVIEW_AREA": {
+        if (!currentPlayer) return;
+        // The handler checks permission first, on every one of these; its answer carries the recipes and stations as they stand.
+        const result = await professionEditor.handleEditorPacket(currentPlayer, type, data, professionEditorWorld(currentPlayer));
+        if (result.kind === "data") {
+          sendPacket(wt, packetManager.professionEditorData(result.data));
+          break;
+        }
+        if (result.kind === "preview") {
+          sendPacket(wt, packetManager.professionEditorSpots({ spots: result.spots, wanted: result.wanted, note: result.note }));
+          break;
+        }
+        if (result.denied) sendPacket(wt, packetManager.notify({ message: professionEditor.DENIED }));
+        sendPacket(wt, packetManager.professionEditorResult({ ok: result.ok, errors: result.errors, fields: result.fields, id: result.id, notes: result.notes, action: type, data: result.data }));
+        // What stands in the world first: the editors that ask again are shown it.
+        if (result.played) {
+          await gathering.areasChanged(currentPlayer.username);
+          await tileDataChanged({ kind: "activities" });
+        }
+        const maps = result.changedMaps ?? [];
+        if (maps.length > 0 || result.recipesChanged) {
+          // Everyone on the map sees the stations where they now stand, on every node, and every other open editor asks again.
+          await craftStationsChangedHere(maps, currentPlayer.username, currentPlayer.id);
+          void tellPeers("crafting", { maps, skillsGone: result.skillsGone === true, by: currentPlayer.username });
+        }
+        break;
+      }
+
       case "ACHIEVEMENT_EDITOR_LIST":
       case "ACHIEVEMENT_EDITOR_SAVE":
       case "ACHIEVEMENT_EDITOR_DELETE": {
         if (!currentPlayer) return;
         // The handler checks permission first, on every one of these, and sends its own answers.
         await achievements.handleEditorPacket(currentPlayer, type, data);
-        break;
-      }
-
-      case "GATHERING_EDITOR_LIST":
-      case "GATHERING_EDITOR_SAVE":
-      case "GATHERING_EDITOR_DELETE":
-      case "GATHERING_EDITOR_PREVIEW": {
-        if (!currentPlayer) return;
-        // The handler checks permission first, on every one of these, and sends its own answers.
-        await gathering.handleEditorPacket(currentPlayer, type, data);
         break;
       }
 

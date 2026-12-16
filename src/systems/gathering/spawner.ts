@@ -3,6 +3,7 @@ import { logNoIds, nextEntityId } from "../../cluster/entityids";
 import { isBaseLayer } from "../../services/layermanager";
 import { NODE_GAP, apart, pickSpot } from "./placement";
 import type { GatherArea, GatherGrid, GatherNode, Rng } from "./types";
+import type { Spot } from "./placement";
 
 /** Nodes spawned in one tick; the rest wait for the next one. */
 export const MAX_SPAWNS_PER_TICK = 200;
@@ -265,15 +266,25 @@ export class GatherSpawner {
     }
   }
 
+  /** Whether no picture of another node would be under one at (x, y), whatever area it is from. `but`: those that do not count. */
+  private clearAt({ area: { map, size }, layerId }: Slot, x: number, y: number, but?: (other: GatherNode) => boolean): boolean {
+    return this.nodesNear(map, layerId, x, y, (size + MAX_NODE_SIZE) / 2 * Math.SQRT2 + NODE_GAP)
+      .every((other) => but?.(other) || apart({ x, y, size }, { x: other.x, y: other.y, size: this.areas.get(other.areaId)?.size ?? size }));
+  }
+
+  private nodeSpot(slot: Slot): Spot | null {
+    const { area, layerId } = slot, grid = this.gridFor(area.map);
+    return grid ? pickSpot(grid, area, this.tiles.get(layerKey(area.map, layerId)) ?? new Set(), this.r, (x, y) => this.clearAt(slot, x, y)) : null;
+  }
+
+  /** Where an object was put, whatever is under it, once no node stands there. Objects may stand as close together as they were put. */
+  private objectSpot(slot: Slot): Spot | null {
+    const { x, y } = slot.area;
+    return this.clearAt(slot, x, y, (other) => this.areas.get(other.areaId)?.radius === 0) ? { x, y, tile: `at ${slot.area.id}` } : null;
+  }
+
   private spawn(slot: Slot): boolean {
-    const grid = this.gridFor(slot.area.map);
-    if (!grid) return false;
-    const { map, size } = slot.area;
-    // no picture may overlap another node's, whatever area that one is from
-    const clear = (x: number, y: number) =>
-      this.nodesNear(map, slot.layerId, x, y, (size + MAX_NODE_SIZE) / 2 * Math.SQRT2 + NODE_GAP)
-        .every((other) => apart({ x, y, size }, { x: other.x, y: other.y, size: this.areas.get(other.areaId)?.size ?? size }));
-    const spot = pickSpot(grid, slot.area, this.tiles.get(layerKey(map, slot.layerId)) ?? new Set(), this.r, clear);
+    const spot = slot.area.radius === 0 ? this.objectSpot(slot) : this.nodeSpot(slot);
     if (!spot) return false;
     // A node that cannot get an id is as one that found no tile: its slot tries again after RETRY_MS.
     let id: number;

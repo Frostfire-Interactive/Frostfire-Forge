@@ -92,7 +92,7 @@ export function characterKeyedByName<T extends { default: (sql: string, values?:
     if (/\bcharacter_id\b/.test(text)) {
       const select = /^SELECT\b/i.test(text);
       // The inventory names its columns now that one of them is not the name; the stand-ins answer every column.
-      const asked = text === "SELECT id, character_id, item, quantity, equipped, slot, bag_slot FROM inventory WHERE character_id = ?"
+      const asked = text === "SELECT id, character_id, item, quantity, equipped, slot, bag_slot, bound FROM inventory WHERE character_id = ?"
         ? "SELECT * FROM inventory WHERE character_id = ?"
         : sql;
       return {

@@ -127,46 +127,47 @@ describe("stats, casts and drags", () => {
   });
 });
 
-describe("fishing", () => {
-  const broadcastFishing = withNames(
-    ["packetManager", "playerCache", "filterPlayersByMap", "sendPacket", "relayToMirrorViewers"],
-    fn("function broadcastFishing(") + "\nreturn broadcastFishing;",
+describe("a line", () => {
+  const broadcastLine = withNames(
+    ["packetManager", "filterPlayersByMap", "sendPacket", "relayToMirrorViewers"],
+    fn("function broadcastLine(") + "\nreturn broadcastLine;",
   );
   const angle = (angler: any, data: any) => {
     const relays: any[] = [];
-    broadcastFishing({
-      packetManager: { fishing: (d: any) => [d] },
-      playerCache: { get: () => angler },
+    broadcastLine({
+      packetManager: { line: (d: any) => [d] },
       filterPlayersByMap: () => [],
       sendPacket: () => {},
       relayToMirrorViewers: (...args: any[]) => relays.push(args),
-    })("main", data);
+    })(angler, data);
     return relays;
   };
 
   test("every line packet is relayed for the angler", () => {
     const angler = { id: "5", username: "fisher" };
-    expect(angle(angler, { id: "5", state: "cast", x: 1, y: 2 })).toEqual([[angler, [{ id: "5", state: "cast", x: 1, y: 2 }], false]]);
+    expect(angle(angler, { state: "cast", x: 1, y: 2 })).toEqual([[angler, [{ id: "5", state: "cast", x: 1, y: 2 }], false]]);
   });
 
   test("the angler carries their line for the mirrors, until it ends", () => {
     const angler: any = { id: "5", username: "fisher" };
-    angle(angler, { id: "5", state: "cast", x: 1, y: 2 });
-    expect(angler.fishLine).toEqual({ x: 1, y: 2, bit: false, reeled: false });
-    angle(angler, { id: "5", state: "bite" });
-    expect(angler.fishLine).toEqual({ x: 1, y: 2, bit: true, reeled: false });
-    angle(angler, { id: "5", state: "reel" });
-    expect(angler.fishLine).toEqual({ x: 1, y: 2, bit: true, reeled: true });
-    for (const state of ["catch", "escape", "end"]) {
-      angle(angler, { id: "5", state: "cast", x: 1, y: 2 });
-      angle(angler, { id: "5", state });
-      expect(angler.fishLine).toBeNull();
+    angle(angler, { state: "cast", x: 1, y: 2, staff: true });
+    expect(angler.line).toEqual({ x: 1, y: 2, staff: true, bit: false, reeled: false });
+    angle(angler, { state: "bite" });
+    expect(angler.line).toEqual({ x: 1, y: 2, staff: true, bit: true, reeled: false });
+    angle(angler, { state: "reel" });
+    expect(angler.line).toEqual({ x: 1, y: 2, staff: true, bit: true, reeled: true });
+    angle(angler, { state: "escape" });
+    expect(angler.line).toEqual({ x: 1, y: 2, staff: true, bit: false, reeled: false });
+    for (const state of ["catch", "end"]) {
+      angle(angler, { state: "cast", x: 1, y: 2 });
+      angle(angler, { state });
+      expect(angler.line).toBeNull();
     }
   });
 
-  test("a viewer who comes into view of a fishing mirror is sent its line", () => {
+  test("a viewer who comes into view of a mirror with a line out is sent its line", () => {
     const body = fn("export async function sendAnimationTo(");
-    expect(body).toContain("targetPlayer.remote ? targetPlayer.fishLine");
+    expect(body).toContain("targetPlayer.remote || castingLine(targetPlayer) ? targetPlayer.line : null");
   });
 });
 

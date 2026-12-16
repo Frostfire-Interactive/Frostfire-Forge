@@ -323,64 +323,40 @@ test("the admin's own node puts its summon-admins permission in the cells-telepo
 
 // ------------------------------------------------------------------ L7: a remote gather's item and quantity
 
-const expected = { item: "Copper Ore", maxQuantity: 4 };
-function receiving(over: { stillHere?: boolean; give?: (name: string, item: string, quantity: number) => Promise<boolean> } = {}) {
-  const gave: any[] = [];
-  const deps = {
-    expected,
-    stillHere: () => over.stillHere ?? true,
-    give: over.give ?? (async (...args: [string, string, number]) => (gave.push(args), true)),
-  };
-  return { gave, deps };
+const ore = [{ item: "Copper Ore", quantity: 3 }];
+function receiving(over: { stillHere?: boolean; give?: () => Promise<boolean> } = {}) {
+  let gave = 0;
+  const deps = { gives: ore, stillHere: () => over.stillHere ?? true, give: over.give ?? (async () => (gave++, true)) };
+  return { gave: () => gave, deps };
 }
 
-test("an item the node does not give is refused with a warning, and nothing is granted", async () => {
+test("an answer that gives anything but what was asked for is refused with a warning, and nothing is granted", async () => {
   const logged = quietLog();
   const { gave, deps } = receiving();
-  for (const item of ["Iron Ore", "Diamond", "copper ore ", "Copper  Ore", "../x", "Copper Ore\u0000"]) {
-    expect(await receiveGathered("alice", "b", 4, { ok: true, item, quantity: 1 }, deps)).toEqual({ ok: false, reason: REASONS.failed });
-  }
-  expect(gave).toEqual([]);
-  expect(logged.warned).toHaveLength(6);
+  const answers: unknown[] = [
+    ...["Iron Ore", "Diamond", "copper ore ", "Copper  Ore", "../x", "Copper Ore\u0000"].map((item) => [{ item, quantity: 3 }]),
+    ...[1e9, Number.POSITIVE_INFINITY, -5, "x", 2, 4].map((quantity) => [{ item: "Copper Ore", quantity }]),
+    [...ore, ...ore], [], undefined,
+  ];
+  for (const gives of answers) expect(await receiveGathered("alice", "b", 4, { ok: true, gives: gives as any }, deps)).toEqual({ ok: false, reason: REASONS.failed });
+  expect(gave()).toBe(0);
+  expect(logged.warned).toHaveLength(answers.length);
   expect(logged.warned[0]).toContain("Iron Ore");
   expect(logged.warned[0]).toContain("nothing is granted");
-  // A node with no known item (its mirror is gone) grants nothing either.
-  const nothing = receiving();
-  expect(await receiveGathered("alice", "b", 4, { ok: true, item: "Copper Ore", quantity: 1 }, { ...nothing.deps, expected: { item: "", maxQuantity: 4 } })).toEqual({ ok: false, reason: REASONS.failed });
-  expect(nothing.gave).toEqual([]);
+  // however it is spelled, it is written as it was settled here
+  expect(await receiveGathered("alice", "b", 4, { ok: true, gives: [{ item: "COPPER ORE", quantity: 3 }] }, deps)).toEqual({ ok: true });
+  expect(gave()).toBe(1);
 });
 
-test("a quantity above the node's largest yield is cut to it, once, and the item is written as the node spells it", async () => {
-  const logged = quietLog();
-  const { gave, deps } = receiving();
-  expect(await receiveGathered("alice", "b", 4, { ok: true, item: "Copper Ore", quantity: 1e9 }, deps)).toEqual({ ok: true, item: "Copper Ore", quantity: 4 });
-  expect(gave).toEqual([["alice", "Copper Ore", 4]]);
-  expect(logged.warned.filter((line) => line.includes("at most 4"))).toHaveLength(1);
-  // Written once per answer, and spelled as the node does, not as the answer does.
-  expect(await receiveGathered("alice", "b", 4, { ok: true, item: "COPPER ORE", quantity: 2 }, deps)).toEqual({ ok: true, item: "Copper Ore", quantity: 2 });
-  expect(gave).toEqual([["alice", "Copper Ore", 4], ["alice", "Copper Ore", 2]]);
-  // Infinity is cut to the yield; a negative count and text are what the rules already made of them (one).
-  for (const [quantity, written] of [[Number.POSITIVE_INFINITY, 4], [-5, 1], ["x", 1], [4, 4], [5, 4]] as const) {
-    const each = receiving();
-    expect(await receiveGathered("alice", "b", 4, { ok: true, item: "Copper Ore", quantity: quantity as any }, each.deps)).toMatchObject({ ok: true, quantity: written });
-    expect(each.gave).toEqual([["alice", "Copper Ore", written]]);
-  }
-});
-
-test("a node of an area this node does not know yields one, and a failed write grants once and no more", async () => {
+test("a failed write grants once and no more, and a player who left is granted nothing", async () => {
   quietLog();
-  const unknownArea = receiving();
-  expect(await receiveGathered("alice", "b", 4, { ok: true, item: "Copper Ore", quantity: 3 }, { ...unknownArea.deps, expected: { item: "Copper Ore", maxQuantity: Number.NaN } })).toMatchObject({ ok: true, quantity: 1 });
-  expect(unknownArea.gave).toEqual([["alice", "Copper Ore", 1]]);
-  // A refused write is not retried and not written twice.
   let calls = 0;
   const refused = receiving({ give: async () => { calls++; return false; } });
-  expect(await receiveGathered("alice", "b", 4, { ok: true, item: "Copper Ore", quantity: 3 }, refused.deps)).toEqual({ ok: false, reason: REASONS.failed });
+  expect(await receiveGathered("alice", "b", 4, { ok: true, gives: ore }, refused.deps)).toEqual({ ok: false, reason: REASONS.failed });
   expect(calls).toBe(1);
-  // A player who left is granted nothing, mismatch or not.
   const left = receiving({ stillHere: false });
-  expect(await receiveGathered("alice", "b", 4, { ok: true, item: "Copper Ore", quantity: 3 }, left.deps)).toEqual({ ok: false, reason: REASONS.failed });
-  expect(left.gave).toEqual([]);
+  expect(await receiveGathered("alice", "b", 4, { ok: true, gives: ore }, left.deps)).toEqual({ ok: false, reason: REASONS.failed });
+  expect(left.gave()).toBe(0);
 });
 
 // ------------------------------------------------------------------ final review M1: a teleport outside a packet

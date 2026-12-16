@@ -1,3 +1,4 @@
+import { poseOf, type Pose } from "../systems/activities/animations";
 import { ARRIVAL_TTL_MS } from "../cluster/handoff";
 import { bareMapName } from "../cluster/handoffwatch";
 import type { LinkContext } from "../cluster/linkhooks";
@@ -621,7 +622,7 @@ export function warpTarget(ctx: Pick<LinkContext, "ownerAt" | "self"> | null, ma
 
 export function resumeSelfSpawn(
   current: any,
-  nameOf: (direction: string, walking: boolean, mounted: boolean, mountType: string | undefined, casting: boolean) => string,
+  nameOf: (direction: string, walking: boolean, mounted: boolean, mountType: string | undefined, casting: Pose) => string,
   moverRunning: boolean = false
 ): { animationName: string; x: number; y: number; direction: string } | null {
   const here = current?.location?.position;
@@ -629,7 +630,7 @@ export function resumeSelfSpawn(
   const direction = here.direction || "down";
   const mounted = current.mounted === true;
   return {
-    animationName: nameOf(direction, (current.moving === true || moverRunning) && !current.isDead, mounted, mounted ? current.mount_type || undefined : undefined, current.casting === true),
+    animationName: nameOf(direction, (current.moving === true || moverRunning) && !current.isDead, mounted, mounted ? current.mount_type || undefined : undefined, poseOf(current)),
     x: here.x,
     y: here.y,
     direction,

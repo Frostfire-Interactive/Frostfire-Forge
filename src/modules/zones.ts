@@ -8,6 +8,10 @@ export interface MapZone {
   music?: string;
   /** "desert" draws a sandstorm, "snow" a blizzard; the generator also writes words such as "forest". */
   kind?: string;
+  /** The rule sets that decide in it, of activities done on tiles (systems/activities/tiles.ts): one for each at most. */
+  rules?: number[];
+  /** The fishing ground its water was before it could have rule sets. It is read until the zone is saved with some, or none. */
+  fishing?: number;
   /** Worked out from the outline, never taken from the sender. */
   bbox: { x: number; y: number; w: number; h: number };
   /** Rings of [x, y], each one an area of the zone. A ring inside another one is left out (fillHoles), so a zone has no holes. */
@@ -16,7 +20,7 @@ export interface MapZone {
   [key: string]: unknown;
 }
 
-export const ZONE_LIMITS = { zones: 256, minPoints: 3, maxPoints: 512, name: 64, text: 80, kind: 32, music: 128 };
+export const ZONE_LIMITS = { zones: 256, minPoints: 3, maxPoints: 512, name: 64, text: 80, kind: 32, music: 128, rules: 32 };
 
 const KIND = /^[a-z]{1,32}$/;
 const MUSIC = /^[a-z0-9 _\-.()']{1,128}$/;
@@ -55,6 +59,14 @@ export function fillHoles(outline: number[][][]): number[][][] {
 }
 
 const zoneSize = (zone: MapZone) => zone.outline.reduce((sum, ring) => sum + ringArea(ring), 0);
+
+/** The zones a tile is in, the smallest first. */
+export function zonesAt(zones: unknown, tx: number, ty: number): MapZone[] {
+  if (!Array.isArray(zones)) return [];
+  return (zones as MapZone[])
+    .filter((zone) => Array.isArray(zone?.outline) && zone.outline.some((ring) => insideOrOn(tx + 0.5, ty + 0.5, ring)))
+    .sort((a, b) => zoneSize(a) - zoneSize(b));
+}
 
 function boxOf(outline: number[][][]): MapZone["bbox"] {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -120,7 +132,7 @@ function cleanZone(raw: any, widthTiles: number, heightTiles: number): MapZone |
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
   if (!name) return "A zone has no name";
   if (name.length > ZONE_LIMITS.name) return `Zone ${name.slice(0, 20)}... has a name longer than ${ZONE_LIMITS.name} characters`;
-  const { bbox: _bbox, outline: rawOutline, text: rawText, music: rawMusic, kind: rawKind, name: _name, ...rest } = raw;
+  const { bbox: _bbox, outline: rawOutline, text: rawText, music: rawMusic, kind: rawKind, fishing: rawFishing, rules: rawRules, name: _name, ...rest } = raw;
   const text = typeof rawText === "string" ? rawText.trim() : "";
   if (text.length > ZONE_LIMITS.text) return `Zone ${name} has text longer than ${ZONE_LIMITS.text} characters`;
   const music = typeof rawMusic === "string" ? rawMusic.trim().toLowerCase() : "";
@@ -148,6 +160,10 @@ function cleanZone(raw: any, widthTiles: number, heightTiles: number): MapZone |
   if (text) zone.text = text;
   if (music) zone.music = music;
   if (typeof rawKind === "string" && rawKind) zone.kind = rawKind;
+  if (Array.isArray(rawRules)) {
+    const rules = [...new Set(rawRules.filter((id) => Number.isInteger(id) && id > 0))].slice(0, ZONE_LIMITS.rules);
+    if (rules.length) zone.rules = rules;
+  } else if (Number.isInteger(rawFishing) && rawFishing > 0) zone.fishing = rawFishing;
   return zone;
 }
 

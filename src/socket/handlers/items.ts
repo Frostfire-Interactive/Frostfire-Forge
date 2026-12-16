@@ -1,8 +1,9 @@
+import { poseOf } from "../../systems/activities/animations";
 import achievements from "../../systems/achievements";
 import assetCache from "../../services/assetCache";
 import bags from "../../systems/bags";
 import { readNpcList } from "../../systems/npcStreaming";
-import consumables, { CONSUMABLE_COOLDOWN_MS, isKept } from "../../systems/consumables";
+import consumables, { CONSUMABLE_COOLDOWN_MS, bindingOf, isKept } from "../../systems/consumables";
 import equipment from "../../systems/equipment.ts";
 import homes, { cannotSetHome } from "../../systems/homes";
 import inventory from "../../systems/inventory";
@@ -97,6 +98,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           await castHome(currentPlayer, used.item);
           break;
         }
+        if (used.kind === "learn") {
+          sendPacket(wt, packetManager.notify({ message: `You learned ${used.recipe}.` }));
+          await sendBelongingsOf(user);
+          listener.emit(Events.ITEM_USED, { player: user, item: used.item, health: 0, stamina: 0, home: null });
+          break;
+        }
         currentPlayer.stats = user.stats;
         playerCache.set(user.id, user);
         await sendBelongingsOf(user);
@@ -142,9 +149,14 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
         const item = (data as any).item;
         const slotIndex = (data as any).slotIndex;
+        // Which copy: worn equipment is a row each, named by its id (an older client names only the item).
+        const rowId = Number.isInteger((data as any).id) ? Number((data as any).id) : undefined;
         if (!item) return;
         const equipmentItems = currentPlayer.inventory.filter((invItem: any) => invItem.type === "equipment");
-        const foundEquipment = equipmentItems.find((invItem: any) => invItem.name.toLowerCase() === item.toLowerCase());
+        const named = (invItem: any) => invItem.name.toLowerCase() === item.toLowerCase();
+        const foundEquipment = (rowId !== undefined ? equipmentItems.find((invItem: any) => named(invItem) && invItem.id === rowId) : undefined)
+          ?? equipmentItems.find((invItem: any) => named(invItem) && !invItem.equipped)
+          ?? equipmentItems.find(named);
         const slot = foundEquipment?.equipment_slot;
         if (await blockEquipmentChangeWhileInCombat(wt, currentPlayer, slot)) return;
 
@@ -155,13 +167,14 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
         const previouslyEquippedItem = currentPlayer.equipment[slot];
 
-        const result = await equipment.equipItem(currentPlayer.username, slot, item);
+        const result = await equipment.equipItem(currentPlayer.username, slot, item, foundEquipment?.id);
         if (result) {
 
           const canonicalName = foundEquipment?.name || item;
 
           if (previouslyEquippedItem) {
-            const previousItem = currentPlayer.inventory.find((invItem: any) => invItem.name.toLowerCase() === previouslyEquippedItem.toLowerCase());
+            const previousItem = currentPlayer.inventory.find((invItem: any) => invItem !== foundEquipment && invItem.equipped && invItem.name.toLowerCase() === previouslyEquippedItem.toLowerCase())
+              ?? currentPlayer.inventory.find((invItem: any) => invItem.name.toLowerCase() === previouslyEquippedItem.toLowerCase());
             if (previousItem) {
               previousItem.equipped = false;
             }
@@ -169,9 +182,11 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
           currentPlayer.equipment[slot] = canonicalName;
 
-          const inventoryItem = currentPlayer.inventory.find((invItem: any) => invItem.name.toLowerCase() === item.toLowerCase());
+          const inventoryItem = foundEquipment ?? currentPlayer.inventory.find((invItem: any) => invItem.name.toLowerCase() === item.toLowerCase());
           if (inventoryItem) {
             inventoryItem.equipped = true;
+            // (put on, a copy of an item that binds when equipped is bound: see inventory.setEquipped)
+            if (bindingOf(inventoryItem) === "equip") inventoryItem.bound = 1;
           }
 
           if (slotIndex !== undefined) {
@@ -266,7 +281,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
               !!currentPlayer.moving,
               !!currentPlayer.mounted,
               currentPlayer.mount_type || undefined,
-              !!currentPlayer.casting
+              poseOf(currentPlayer)
             );
             await sendSpriteSheetAnimation(wt, currentAnimationName, currentPlayer.id);
           }
@@ -285,10 +300,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (!equippedItemName) return;
         if (await blockEquipmentChangeWhileInCombat(wt, currentPlayer, slot)) return;
 
-        const result = await equipment.unEquipItem(currentPlayer.username, slot, equippedItemName);
+        // The copy worn (worn equipment is a row each).
+        const wornCopy = currentPlayer.inventory.find((invItem: any) => invItem.equipped && invItem.name.toLowerCase() === equippedItemName.toLowerCase());
+        const result = await equipment.unEquipItem(currentPlayer.username, slot, equippedItemName, wornCopy?.id);
         if (result) {
 
-          const inventoryItem = currentPlayer.inventory.find((invItem: any) => invItem.name.toLowerCase() === equippedItemName.toLowerCase());
+          const inventoryItem = wornCopy ?? currentPlayer.inventory.find((invItem: any) => invItem.name.toLowerCase() === equippedItemName.toLowerCase());
           if (inventoryItem) {
             const maxSlots = await getInventorySlots(currentPlayer);
             const bagBoundaries = await getBagBoundaries(currentPlayer.username);
@@ -308,7 +325,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             if (chosen < maxSlots) {
               inventoryItem.slot = chosen;
               inventoryItem.bag_slot = computeBagSlot(chosen, bagBoundaries);
-              await inventory.setUnequippedSlot(currentPlayer.username, equippedItemName, chosen, inventoryItem.bag_slot);
+              await inventory.setUnequippedSlot(currentPlayer.username, equippedItemName, chosen, inventoryItem.bag_slot, inventoryItem.id);
             }
             inventoryItem.equipped = false;
           }
@@ -390,7 +407,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
               !!currentPlayer.moving,
               !!currentPlayer.mounted,
               currentPlayer.mount_type || undefined,
-              !!currentPlayer.casting
+              poseOf(currentPlayer)
             );
             await sendSpriteSheetAnimation(wt, currentAnimationName, currentPlayer.id);
           }
@@ -497,9 +514,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const boundaries = await getBagBoundaries(currentPlayer.username);
         const seen = new Set<number>();
         const validItems = new Map<string, string>();
+        // Each copy of worn equipment is a row, named by its id: it must be a row of the item named.
+        const rowsById = new Map<number, any>();
         if (Array.isArray(currentPlayer.inventory)) {
           for (const inv of currentPlayer.inventory) {
             validItems.set(inv.name.toLowerCase(), inv.name);
+            if (Number.isInteger(inv.id)) rowsById.set(inv.id, inv);
           }
         }
         for (const s of slots) {
@@ -509,23 +529,26 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           if (!s.item || typeof s.item !== "string") return;
           const canonical = validItems.get(s.item.toLowerCase());
           if (!canonical) return;
+          if (s.id !== undefined && s.id !== null && rowsById.get(s.id)?.name?.toLowerCase() !== s.item.toLowerCase()) return;
         }
 
         const patched = slots.map((s: any) => {
           const canonical = validItems.get(s.item.toLowerCase()) || s.item;
           return {
-            ...s,
             item: canonical,
+            slot: s.slot,
             bag_slot: computeBagSlot(s.slot, boundaries),
+            ...(Number.isInteger(s.id) ? { id: s.id } : {}),
           };
         });
 
         await inventory.saveSlots(currentPlayer.username, patched);
 
-        const slotMap = new Map(patched.map((s: any) => [s.item.toLowerCase(), s]));
+        const byName = new Map(patched.filter((s: any) => s.id === undefined).map((s: any) => [s.item.toLowerCase(), s]));
+        const byId = new Map(patched.filter((s: any) => s.id !== undefined).map((s: any) => [s.id, s]));
         if (Array.isArray(currentPlayer.inventory)) {
           for (const inv of currentPlayer.inventory) {
-            const s = slotMap.get(inv.name.toLowerCase());
+            const s: any = byId.get(inv.id) ?? byName.get(inv.name.toLowerCase());
             if (s) {
               inv.slot = s.slot;
               inv.bag_slot = s.bag_slot;
@@ -544,9 +567,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (!itemName || !from) return;
 
         if (from === "inventory") {
-          const invItem = currentPlayer.inventory.find((i: any) =>
-            i.name.toLowerCase() === String(itemName).toLowerCase()
-          );
+          // Which copy (worn equipment is a row each): the row named, else the first of the item.
+          const rowId = Number.isInteger((data as any)?.id) ? Number((data as any).id) : undefined;
+          const ofItem = (i: any) => i.name.toLowerCase() === String(itemName).toLowerCase();
+          const invItem = (rowId !== undefined ? currentPlayer.inventory.find((i: any) => ofItem(i) && i.id === rowId) : undefined)
+            ?? currentPlayer.inventory.find((i: any) => ofItem(i) && !i.equipped)
+            ?? currentPlayer.inventory.find(ofItem);
           if (!invItem) return;
           // The home item stays with its player.
           const definition = (((await assetCache.get("items")) || []) as Item[]).find((held) => held.name.toLowerCase() === String(invItem.name).toLowerCase());
@@ -555,7 +581,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             break;
           }
 
-          await inventory.delete(currentPlayer.username, { name: invItem.name, quantity: 0 });
+          await inventory.delete(currentPlayer.username, { name: invItem.name, quantity: 0 }, invItem.id);
           currentPlayer.inventory = currentPlayer.inventory.filter((i: any) => i !== invItem);
           playerCache.set(currentPlayer.id, currentPlayer);
 
@@ -566,13 +592,15 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           if (!equippedName || equippedName.toLowerCase() !== String(itemName).toLowerCase()) return;
           if (await blockEquipmentChangeWhileInCombat(wt, currentPlayer, slot)) return;
 
-          await equipment.unEquipItem(currentPlayer.username, slot, equippedName);
-          await inventory.delete(currentPlayer.username, { name: equippedName, quantity: 0 });
+          // The copy worn (worn equipment is a row each): only it goes.
+          const wornCopy = currentPlayer.inventory.find((i: any) => i.equipped && i.name.toLowerCase() === equippedName.toLowerCase());
+          await equipment.unEquipItem(currentPlayer.username, slot, equippedName, wornCopy?.id);
+          await inventory.delete(currentPlayer.username, { name: equippedName, quantity: 0 }, wornCopy?.id);
           currentPlayer.equipment[slot] = null;
 
-          currentPlayer.inventory = currentPlayer.inventory.filter((i: any) =>
-            i.name.toLowerCase() !== equippedName.toLowerCase()
-          );
+          currentPlayer.inventory = wornCopy
+            ? currentPlayer.inventory.filter((i: any) => i !== wornCopy)
+            : currentPlayer.inventory.filter((i: any) => i.name.toLowerCase() !== equippedName.toLowerCase());
           playerCache.set(currentPlayer.id, currentPlayer);
 
           sendPacket(wt, packetManager.removeInventoryItem({ name: equippedName }));
@@ -675,6 +703,10 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (result.allTaken) {
           sendPacket(wt, packetManager.lootChestDespawn(chestId));
           sendPacket(wt, packetManager.notify({ message: `Took ${result.taken.length} item(s). Chest emptied.` }));
+        } else if (result.full) {
+          // The window took the clicked row away: it shows what is left again, as the bags had no room for it.
+          sendPacket(wt, packetManager.lootChestContents({ chestId, items: result.remaining }));
+          sendPacket(wt, packetManager.notify({ message: result.taken.length > 0 ? `Took ${result.taken.length} item(s). Your bags are full.` : "Your bags are full." }));
         } else {
           sendPacket(wt, packetManager.notify({ message: `Took ${result.taken.length} item(s). ${result.remaining.length} item(s) remain.` }));
         }
@@ -694,8 +726,14 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         playerCache.set(currentPlayer.id, currentPlayer);
         const invSlots = await getInventorySlots(currentPlayer);
         sendPacket(wt, packetManager.inventory(currentPlayer.inventory, invSlots));
-        sendPacket(wt, packetManager.lootChestDespawn(chestId));
-        sendPacket(wt, packetManager.notify({ message: `Took all ${result.taken.length} item(s).` }));
+        if (result.allTaken) {
+          sendPacket(wt, packetManager.lootChestDespawn(chestId));
+          sendPacket(wt, packetManager.notify({ message: `Took all ${result.taken.length} item(s).` }));
+        } else {
+          // The bags had no room for the rest: it stays in the chest, and the window shows it.
+          sendPacket(wt, packetManager.lootChestContents({ chestId, items: result.remaining }));
+          sendPacket(wt, packetManager.notify({ message: result.taken.length > 0 ? `Took ${result.taken.length} item(s). Your bags are full.` : "Your bags are full." }));
+        }
         break;
       }
 

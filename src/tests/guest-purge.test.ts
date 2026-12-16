@@ -77,6 +77,10 @@ describe("the start-up guest purge", () => {
     // Every table has a row of the guest's character now.
     for (const table of CHARACTER_TABLES) expect(count(`SELECT COUNT(*) AS n FROM ${table} WHERE character_id = ?`, character), table).toBeGreaterThan(0);
     db.query("INSERT INTO permissions (username, permissions) VALUES ('guest_purged', '')").run();
+    for (const id of [character, real.character]) {
+      db.query("INSERT INTO character_professions (character_id, profession_id, skill, ranks_trained) VALUES (?, 1, 5, 1)").run(id);
+      db.query("INSERT INTO crafting_known (character_id, recipe_id) VALUES (?, 1)").run(id);
+    }
     // Mail the guest has sent: kept on the recipient's side, whose row names the sender by name and a dead id.
     const other = Number(one("SELECT character_id AS c FROM stats WHERE character_id = ?", real.character).c);
     db.query("INSERT INTO mail (recipient, sender, character_id, recipient_id, sender_id, subject, body, items, sent_at, expires_at) VALUES ('guest_stays', 'guest_purged', ?, ?, ?, 's', 'b', '[]', 1, 2)").run(other, other, character);
@@ -87,6 +91,10 @@ describe("the start-up guest purge", () => {
     expect(count("SELECT COUNT(*) AS n FROM characters WHERE account_id = ?", account)).toBe(0);
     for (const table of CHARACTER_TABLES) expect(count(`SELECT COUNT(*) AS n FROM ${table} WHERE character_id = ?`, character), table).toBe(0);
     expect(count("SELECT COUNT(*) AS n FROM permissions WHERE username = 'guest_purged'")).toBe(0);
+    // What it learned to craft goes too; a real character keeps theirs.
+    for (const table of ["character_professions", "crafting_known"]) {
+      expect(db.query(`SELECT character_id AS c FROM ${table}`).all(), table).toEqual([{ c: real.character }]);
+    }
     // A real account's character, whatever its history, is not touched.
     expect(count("SELECT COUNT(*) AS n FROM characters WHERE id = ?", real.character)).toBe(1);
     // What the guest sent stays with the player it was sent to.

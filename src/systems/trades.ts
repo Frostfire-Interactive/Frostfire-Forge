@@ -3,7 +3,7 @@ import { atomically } from "../services/batch";
 import log from "../modules/logger";
 import { isKept, isSoulbound } from "./consumables";
 import currency, { CURRENCY_LIMITS, coinsWorth } from "./currency";
-import inventory from "./inventory";
+import inventory, { wearable } from "./inventory";
 import { inUse } from "./spare";
 import { SWAP_START_MS, unsettled } from "../cluster/tradesettle";
 import { setting } from "./gamesettings/store";
@@ -156,14 +156,20 @@ export async function readGift(username: string, raw: any, { most, holder, verb 
     if (seen.has(lower(name))) return `${name} is in the offer twice.`;
     seen.add(lower(name));
 
-    const held = definition ? (await inventory.find(username, { name, quantity: 0 }))?.[0] : undefined;
-    if (!definition || !held || Number(held.quantity) < quantity) return `You do not have ${quantity} ${name}.`;
+    const copies = definition ? (await inventory.find(username, { name, quantity: 0 })) ?? [] : [];
+    const held = copies.reduce((sum, row) => sum + Number(row.quantity), 0);
+    if (!definition || held < quantity) return `You do not have ${quantity} ${name}.`;
     if (definition.type === "quest") return `${name} is a quest item and cannot be ${verb}.`;
     if (isKept(definition)) return `${name} cannot be ${verb}.`;
     if (isSoulbound(definition)) return `${name} is soulbound and cannot be ${verb}.`;
-    const spare = Number(held.quantity) - (await inUse(username, name, Number(held.equipped) === 1));
+    // Worn equipment is a row per copy: the equipped one is in use, and a bound one stays with its owner.
+    const worn = wearable(definition);
+    const spare = worn
+      ? copies.filter((row) => Number(row.equipped) !== 1).length
+      : held - (await inUse(username, name, copies.some((row) => Number(row.equipped) === 1)));
     if (spare <= 0) return `${name} is in use and cannot be ${verb}.`;
     if (spare < quantity) return `Only ${spare} ${name} can be ${verb}: the rest is in use.`;
+    if (worn && copies.filter((row) => Number(row.equipped) !== 1 && Number(row.bound) !== 1).length < quantity) return `${name} is soulbound and cannot be ${verb}.`;
     items.push({ name, quantity });
   }
 
@@ -191,7 +197,7 @@ async function swap(trade: Trade, now: number, bound: SwapBound | null): Promise
     for (const { giver, gave } of sides) {
       for (const item of gave.items) {
         const held = await inventory.heldIn(batch, giver, item.name);
-        if (!held || held.quantity - (await inUse(giver, item.name, held.equipped)) < item.quantity) throw gone(giver, item);
+        if (!held || (held.giveable ?? held.quantity - (await inUse(giver, item.name, held.equipped))) < item.quantity) throw gone(giver, item);
       }
     }
 

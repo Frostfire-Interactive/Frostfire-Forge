@@ -1,3 +1,4 @@
+import type { BodyState, BodyUse } from "../activities/bodies";
 import type { AbilityState } from "./abilities";
 import type { AuraPayload, CreatureAuras } from "./auras";
 import type { ThreatTable } from "./threat";
@@ -183,6 +184,8 @@ export interface CreatureInstance {
   mirrorAuras?: unknown[];
   /** A mirror's corpse: who may loot it on its owner (lowercase usernames), from its shown state. */
   mirrorLooters?: string[];
+  /** A mirror's corpse: what its owner knows of it for what is done on dead creatures. */
+  mirrorBody?: BodyState | null;
   /** A handoff of this creature to another node is in progress (cluster/creaturehandoff.ts): no second one starts. */
   handoff?: boolean;
   /** A dungeon copy's scaling of this creature's spell damage; 1 when absent. */
@@ -251,6 +254,8 @@ export interface CreatureSnapshot {
   tap: "none" | "mine" | "other";
   /** Whether the receiving player may loot this corpse. */
   lootable: boolean;
+  /** What the receiving player can do on this body. Absent for nothing. */
+  uses?: BodyUse[];
   casting: { spell: string; durationMs: number; remainingMs: number; targetId: string } | null;
   auras: AuraPayload[];
   spriteType: CreatureSpriteType;

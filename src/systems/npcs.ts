@@ -1,6 +1,8 @@
 import query from "../controllers/sqldatabase";
 import log from "../modules/logger";
 import assetCache from "../services/assetCache";
+import { titleOf, trainerOf } from "../modules/mapnpc";
+import { addColumn } from "./craftingtables";
 
 function toMysqlDatetime(ms: number): string {
   return new Date(ms).toISOString().slice(0, 19).replace("T", " ");
@@ -10,11 +12,20 @@ let mapNpcs: Npc[] = [];
 
 let loaded = false;
 
+/** Adds npcs.subname, the title under an NPC's name, to a table made before there were any. Run before NPCs are written. */
+export async function ensureNpcTitleColumn(ask: Parameters<typeof addColumn>[0] = query, engine: "mysql" | "sqlite" = process.env.DATABASE_ENGINE === "sqlite" ? "sqlite" : "mysql"): Promise<void> {
+  try {
+    await addColumn(ask, engine, "npcs", "subname", engine === "sqlite" ? "TEXT DEFAULT NULL" : "VARCHAR(255) DEFAULT NULL");
+  } catch (error) {
+    log.error(`[NPCs] npcs.subname is not in place, so NPCs cannot be saved until it is: ${error}`);
+  }
+}
+
 /** The columns add() and update() write, in the order their statements name them. */
 const COLUMNS = [
-  "last_updated", "map", "name", "position", "direction", "hidden", "script", "dialog", "gossip", "particles", "quest_giver",
+  "last_updated", "map", "name", "subname", "position", "direction", "hidden", "script", "dialog", "gossip", "particles", "quest_giver",
   "sprite_type", "sprite_body", "sprite_head", "sprite_helmet", "sprite_shoulderguards", "sprite_neck",
-  "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "vendor_items", "innkeeper", "auctioneer",
+  "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "vendor_items", "innkeeper", "auctioneer", "trainer_profession", "trainer_ranks",
   "sound_npc", "sound", "sound_radius",
 ] as const;
 type Written = Record<(typeof COLUMNS)[number], unknown>;
@@ -61,6 +72,7 @@ function fromRow(npc: any): Npc {
     last_updated: (npc?.last_updated as number) || null,
     map: npc?.map as string,
     name: npc?.name || null,
+    subname: titleOf(npc?.subname),
     position,
     hidden: npc?.hidden === 1,
     script: npc?.script as string,
@@ -82,6 +94,7 @@ function fromRow(npc: any): Npc {
     vendor_items: stockOf(npc?.vendor_items),
     innkeeper: npc?.innkeeper === 1 || npc?.innkeeper === true,
     auctioneer: npc?.auctioneer === 1 || npc?.auctioneer === true,
+    ...trainerOf(npc),
     sound_npc: npc?.sound_npc === 1 || npc?.sound_npc === true,
     sound: npc?.sound || null,
     sound_radius: radiusOf(npc?.sound_radius),
@@ -173,6 +186,7 @@ const npcs = {
       last_updated: toMysqlDatetime(Date.now()),
       map: npc.map,
       name: npc.name || null,
+      subname: titleOf(npc.subname),
       position: `${npc.position.x || 0},${npc.position.y || 0}`,
       direction: npc.position.direction || "down",
       hidden: npc.hidden ? 1 : 0,
@@ -197,16 +211,18 @@ const npcs = {
       vendor_items: stockText(npc.vendor_items),
       innkeeper: npc.innkeeper ? 1 : 0,
       auctioneer: npc.auctioneer ? 1 : 0,
+      ...trainerOf(npc),
       sound_npc: npc.sound_npc ? 1 : 0,
       sound: npc.sound_npc && npc.sound ? String(npc.sound) : null,
       sound_radius: npc.sound_npc ? radiusOf(npc.sound_radius) : 0,
     };
 
     return await write(
-      `INSERT INTO npcs (last_updated, map, name, position, direction, hidden, script, dialog, gossip, particles, quest_giver,
+      `INSERT INTO npcs (last_updated, map, name, subname, position, direction, hidden, script, dialog, gossip, particles, quest_giver,
         sprite_type, sprite_body, sprite_head, sprite_helmet, sprite_shoulderguards, sprite_neck,
-        sprite_hands, sprite_chest, sprite_feet, sprite_legs, sprite_weapon, vendor_items, innkeeper, auctioneer, sound_npc, sound, sound_radius)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sprite_hands, sprite_chest, sprite_feet, sprite_legs, sprite_weapon, vendor_items, innkeeper, auctioneer,
+        trainer_profession, trainer_ranks, sound_npc, sound, sound_radius)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       COLUMNS.map((column) => written[column]),
       (rows, response) => {
         const id = Number(response?.lastInsertRowid);
@@ -243,6 +259,7 @@ const npcs = {
       last_updated: toMysqlDatetime(Date.now()),
       map: npc.map,
       name: npc.name || null,
+      subname: titleOf(npc.subname),
       position: `${npc.position.x || 0},${npc.position.y || 0}`,
       direction: npc.position.direction,
       hidden: npc.hidden ? 1 : 0,
@@ -267,17 +284,18 @@ const npcs = {
       vendor_items: stockText(npc.vendor_items),
       innkeeper: npc.innkeeper ? 1 : 0,
       auctioneer: npc.auctioneer ? 1 : 0,
+      ...trainerOf(npc),
       sound_npc: npc.sound_npc ? 1 : 0,
       sound: npc.sound_npc && npc.sound ? String(npc.sound) : null,
       sound_radius: npc.sound_npc ? radiusOf(npc.sound_radius) : 0,
     };
 
     return await write(
-      `UPDATE npcs SET last_updated = ?, map = ?, name = ?, position = ?, direction = ?, hidden = ?, script = ?,
+      `UPDATE npcs SET last_updated = ?, map = ?, name = ?, subname = ?, position = ?, direction = ?, hidden = ?, script = ?,
         dialog = ?, gossip = ?, particles = ?, quest_giver = ?, sprite_type = ?, sprite_body = ?, sprite_head = ?,
         sprite_helmet = ?, sprite_shoulderguards = ?, sprite_neck = ?, sprite_hands = ?,
         sprite_chest = ?, sprite_feet = ?, sprite_legs = ?, sprite_weapon = ?, vendor_items = ?, innkeeper = ?, auctioneer = ?,
-        sound_npc = ?, sound = ?, sound_radius = ? WHERE id = ?`,
+        trainer_profession = ?, trainer_ranks = ?, sound_npc = ?, sound = ?, sound_radius = ? WHERE id = ?`,
       [...COLUMNS.map((column) => written[column]), npc.id],
       (rows) => rows.map((held) => (sameId(npc.id)(held) ? asWritten(held.id, written) : held))
     );

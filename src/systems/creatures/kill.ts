@@ -11,14 +11,13 @@ import { grants } from "../../cluster/grants";
 import { clusterEnabled } from "../../cluster/config";
 import { grantWrittenBefore, recordGrantWrite } from "../grantwrites";
 import { setCopperCap } from "../itembounds";
-import { broadcastToAOI } from "../../socket/aoi";
 import { packetManager } from "../../socket/packet_manager";
 import bags from "../bags";
 import currency from "../currency";
 import { Events, listener } from "../events";
 import inventory from "../inventory";
+import { slotPerCopyOf } from "../itembinding";
 import lootTable from "../lootTable";
-import playerSystem from "../player";
 import { credit } from "../quests/objectives";
 import { markersFor } from "../quests/markers";
 import { corpseEmptyMs, corpseWithLootMs, CreatureFlags, randInt, yards } from "./constants";
@@ -27,8 +26,11 @@ import { isCopyKey } from "../dungeons/copykey";
 import { baseKillXp, distributeKillXp, groupBonus, rankMultiplier, REWARD_RANGE_YD } from "./rewards";
 import { AIState, type CreatureInstance, type CreatureTemplate } from "./types";
 import { sameName } from "../../modules/names";
+import { died, lootKnown, lootTaken, setLootOf, stayOf, bodyState, type BodyOf } from "../activities/bodies";
+import { gainXp, showXp } from "../xpgain";
 
 export const corpseLoot = new CorpseLootStore();
+setLootOf((creatureId) => [...(corpseLoot.get(creatureId)?.owners ?? [])].filter((name) => corpseLoot.canLoot(creatureId, name)));
 
 /** Players must be this close to a corpse to loot it (matches loot chests). */
 export const LOOT_RANGE_PX = 120;
@@ -112,38 +114,8 @@ export function formatMoney(copper: number): string {
 }
 
 async function awardXp(member: any, amount: number, creatureId: number): Promise<void> {
-  if (amount <= 0) return;
-  if (!Number.isFinite(amount) || amount > STAT_INT_MAX) {
-    log.error(`XP award of ${amount} to ${member?.username} for creature ${creatureId} refused: more than the stats table holds`);
-    return;
-  }
-  const levelBefore = Number(member.stats?.level) || 1;
-  const result: any = await playerSystem.increaseXp(member.username, amount);
-  const fresh = playerCache.get(member.id);
-  if (!fresh || !result || Array.isArray(result)) return;
-
-  fresh.stats.xp = result.xp;
-  fresh.stats.max_xp = result.max_xp;
-  const leveled = result.level > levelBefore;
-  if (leveled) {
-    fresh.stats.level = result.level;
-    fresh.stats.max_health = playerSystem.getMaxHealthForLevel(result.level);
-    fresh.stats.max_stamina = playerSystem.getMaxStaminaForLevel(result.level);
-    const synced = await playerSystem.synchronizeStats(fresh.username);
-    if (synced) fresh.stats = synced;
-    fresh.stats.health = fresh.stats.total_max_health ?? fresh.stats.max_health;
-    fresh.stats.stamina = fresh.stats.total_max_stamina ?? fresh.stats.max_stamina;
-  }
-  playerCache.set(fresh.id, fresh);
-
-  const stats = packetManager.updateStats({ id: fresh.id, target: fresh.id, stats: fresh.stats });
-  if (leveled) {
-    broadcastToAOI(fresh, stats);
-    listener.emit(Events.PLAYER_LEVEL_UP, { player: fresh, level: result.level });
-  } else {
-    send(fresh.wt, stats);
-  }
-  send(fresh.wt, packetManager.creatureXp({ creatureId, amount }));
+  const gain = await gainXp(member.username, amount, Number(member.stats?.level) || 1);
+  if (gain) await showXp(member, gain, { creatureId });
 }
 
 async function creditQuests(members: any[], creature: CreatureInstance, template: CreatureTemplate): Promise<void> {
@@ -237,11 +209,22 @@ async function createCorpseLoot(creature: CreatureInstance, template: CreatureTe
   tellLootable(owner, true, creature.id);
 }
 
+/** What kind of creature it is, as the activities done on dead ones ask (activities/bodies.ts). */
+export const bodyOf = (creature: Pick<CreatureInstance, "templateId" | "level">): BodyOf =>
+  ({ type: knownTemplates.get(creature.templateId)?.creature_type ?? "", level: creature.level, template: creature.templateId });
+
+/** How long a body stays at least for what can still be done on it. */
+function activityMs(creature: CreatureInstance): number {
+  const state = bodyState(creature.id);
+  return state ? stayOf(bodyOf(creature), state) : 0;
+}
+
 /** Rewards for a creature that just died. Untapped kills give nothing. */
 export async function handleKill(creature: CreatureInstance, template: CreatureTemplate): Promise<void> {
-  if (!creature.combat.tapper) return;
-  const members = eligibleMembers(creature);
-  if (members.length === 0) return;
+  const members = creature.combat.tapper ? eligibleMembers(creature) : [];
+  died(creature.id, members.map((member) => lower(member.username)), isCopyKey(creature.map));
+  creature.combat.corpseUntil = Math.max(creature.combat.corpseUntil, Date.now() + activityMs(creature));
+  if (members.length === 0) return lootKnown(creature.id);
 
   // A member on a neighbouring node (a mirror) gets their share there (APPLY_REWARD). The split counts everyone.
   const local = members.filter((m) => !m.remote);
@@ -289,7 +272,8 @@ export async function handleKill(creature: CreatureInstance, template: CreatureT
     xpTask(),
     awayTask(),
     creditQuests(local, creature, template),
-    createCorpseLoot(creature, template, members).catch((error) => log.error(`Corpse loot failed: ${error}`)),
+    createCorpseLoot(creature, template, members).catch((error) => log.error(`Corpse loot failed: ${error}`))
+      .then(() => lootKnown(creature.id)),
   ]);
 }
 
@@ -347,8 +331,13 @@ setCopperCap(() => (knownTemplates.size > 0 ? maxCorpseCopper() : null));
 
 export type LootError = "not_found" | "too_far" | "not_allowed" | "empty" | "failed" | "full";
 
-async function fitsInBags(username: string, items: CorpseItem[]): Promise<CorpseItem[]> {
-  return fitsInRoom(await bagRoom(username), items);
+async function fitsInBags(username: string, items: CorpseItem[], perCopy: (name: string) => boolean): Promise<CorpseItem[]> {
+  return fitsInRoom(await bagRoom(username), items, perCopy);
+}
+
+/** Which items take a bag slot a copy (worn equipment, which does not stack), from the items every node holds. */
+export async function takesSlotPerCopy(): Promise<(name: string) => boolean> {
+  return slotPerCopyOf((await assetCache.get("items")) as Item[]);
 }
 
 /** The room in a player's bags (fitsInBags), as a looter's node sends it to a corpse's owner (LOOT_TAKE). */
@@ -387,7 +376,8 @@ export async function takeCorpseLoot(
   const handOver = !!player.remote;
   // Only what fits in the looter's bags is taken: the rest stays on the corpse.
   const wanted = corpseLoot.remaining(creature!.id, player.username).filter((item) => !indices || indices.includes(item.index));
-  const fits = handOver ? fitsInRoom(room ?? { free: 0, held: [] }, wanted) : await fitsInBags(player.username, wanted);
+  const perCopy = await takesSlotPerCopy();
+  const fits = handOver ? fitsInRoom(room ?? { free: 0, held: [] }, wanted, perCopy) : await fitsInBags(player.username, wanted, perCopy);
   const full = fits.length < wanted.length;
   // Looked at again: the corpse may have been looted or gone while the bags were counted.
   const loot = corpseLoot.get(creature!.id);
@@ -452,10 +442,18 @@ export async function takeCorpseLoot(
   // The looter has nothing left here: the corpse is empty, or (personal) their own record is. Every other member of a
   // personal corpse was told when their own record emptied, or at the kill when it rolled empty.
   // A mirror has no connection here: send() skips it, and the looter's node tells its player.
-  if (result.empty || (loot.personal && !corpseLoot.canLoot(creature!.id, player.username))) {
+  const ownEmptied = !!loot.personal && !corpseLoot.canLoot(creature!.id, player.username);
+  if (result.empty || ownEmptied) {
     send(player.wt, packetManager.creatureLootable({ id: creature!.id, lootable: false }));
   }
-  if (result.empty) creature!.combat.corpseUntil = Math.min(creature!.combat.corpseUntil, Date.now() + corpseEmptyMs());
+  const now = Date.now();
+  if (result.empty) {
+    creature!.combat.corpseUntil = Math.max(Math.min(creature!.combat.corpseUntil, now + corpseEmptyMs()), now + activityMs(creature!));
+  } else if (ownEmptied) {
+    // the looter may now do on it what loot kept them from; what others have left keeps it as it was otherwise
+    creature!.combat.corpseUntil = Math.max(creature!.combat.corpseUntil, now + activityMs(creature!));
+  }
+  lootTaken(creature!.id);
   return {
     taken: result.taken,
     empty: result.empty,

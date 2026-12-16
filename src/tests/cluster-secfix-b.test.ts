@@ -235,15 +235,15 @@ test("a configured quantity above 9999 is in bounds, and one above every configu
   expect(await checkBounds([{ itemName: "Bone", quantity: 25_001 }], 0)).toMatchObject({ ok: false, ready: true });
   expect(isMovedLoot(movedLoot(25_000))).toBe(true);
   expect(isMovedLoot(movedLoot(25_001))).toBe(false);
-  // A gathering area's quantity_max counts too.
-  const { noteAreaQuantities } = await import("../systems/gathering");
+  // What a rule set gives counts too.
+  const { noteGiveQuantities } = await import("../systems/gathering");
   restores.push(setQuantitySourceFor("gathering areas", () => 0));
-  noteAreaQuantities([{ quantity_max: 40_000 }, { quantity_max: 3 }] as any);
+  noteGiveQuantities([{ gives: [{ max: 2 }, { max: 40_000 }] }, { gives: [{ max: 3 }] }]);
   await refreshItemQuantityMax();
   expect(itemQuantityMaxNow()).toEqual({ most: 40_000, known: true });
   // Never below 9999.
   restores.push(setQuantitySourceFor("loot tables", () => 5));
-  noteAreaQuantities([]);
+  noteGiveQuantities([]);
   await refreshItemQuantityMax();
   expect(itemQuantityMaxNow().most).toBe(9999);
 });
@@ -480,22 +480,26 @@ test("a moved block reads the quantity cap when it arrives: a configured row abo
 
 // ---------------------------------------------------------------- the asker's writes (M2)
 
+const threeOre = [{ item: "Copper Ore", quantity: 3 }];
+
 test("a gathered hand-over is written with its grant id", async () => {
   const given: any[] = [];
-  const deps = { expected: { item: "Copper Ore", maxQuantity: 5 }, stillHere: () => true, give: async (...args: any[]) => { given.push(args); return true; } };
+  const deps = { gives: threeOre, stillHere: () => true, give: async (...args: any[]) => { given.push(args); return true; } };
   // Guard: the grant id passed to give in receiveGathered.
-  expect(await receiveGathered("alice", "b", 4, { ok: true, item: "Copper Ore", quantity: 3, grantId: "b:50" } as any, deps as any)).toEqual({ ok: true, item: "Copper Ore", quantity: 3 });
-  expect(await receiveGathered("alice", "b", 4, { ok: true, item: "Copper Ore", quantity: 3 } as any, deps as any)).toEqual({ ok: true, item: "Copper Ore", quantity: 3 });
-  expect(given).toEqual([["alice", "Copper Ore", 3, "b:50"], ["alice", "Copper Ore", 3, undefined]]);
+  expect(await receiveGathered("alice", "b", 4, { ok: true, gives: threeOre, grantId: "b:50" }, deps)).toEqual({ ok: true });
+  expect(await receiveGathered("alice", "b", 4, { ok: true, gives: threeOre }, deps)).toEqual({ ok: true });
+  expect(given).toEqual([["b:50"], [undefined]]);
 });
 
 test("a gathered hand-over written before is not written again, and not parked again", async () => {
   const committed = writes();
   const { giveHanded } = await import("../systems/gathering");
-  expect(await giveHanded("alice", "Copper Ore", 3, "b:51")).toBe(true);
+  const { playing } = await import("./gathering-helpers");
+  const attempt = { ...playing(), profession: null, skill: 0, gives: threeOre, failed: false, tool: null };
+  expect(await giveHanded({ username: "alice" }, attempt, "b:51")).toMatchObject({ ok: true, written: { skill: null } });
   expect(committed).toEqual(["alice+Copper Orex3"]);
-  // Guard: recordGrantWrite in gathering's write.
-  expect(await giveHanded("alice", "Copper Ore", 3, "b:51")).toBe(true);
+  // Guard: recordGrantWrite in activities/attempt.ts write.
+  expect(await giveHanded({ username: "alice" }, attempt, "b:51")).toEqual({ ok: true, written: null });
   expect(committed).toEqual(["alice+Copper Orex3"]);
   expect(informed.some((line) => line.includes("b:51") && line.includes("written before"))).toBe(true);
 });
@@ -719,12 +723,12 @@ test("a gathered hand-over that could not be written is parked again under its g
   const parks: Array<[any, unknown]> = [];
   const park = spyOn(grants, "park").mockImplementation((async (handOver: any, id?: string) => { parks.push([handOver, id]); return id ?? "a:new"; }) as any);
   restores.push(() => park.mockRestore());
-  const answer = (grantId?: string) => ({ ok: true, item: "Copper Ore", quantity: 3, grantId }) as any;
-  const left = { expected: { item: "Copper Ore", maxQuantity: 5 }, stillHere: () => false, give: async () => true };
+  const answer = (grantId?: string) => ({ ok: true, gives: threeOre, grantId });
+  const left = { gives: threeOre, stillHere: () => false, give: async () => true };
   const notWritten = { ...left, stillHere: () => true, give: async () => false };
-  await receiveGathered("alice", "b", 4, answer("b:90"), left as any);
-  await receiveGathered("alice", "b", 4, answer("b:91"), notWritten as any);
-  await receiveGathered("alice", "b", 4, answer(), notWritten as any);
+  await receiveGathered("alice", "b", 4, answer("b:90"), left);
+  await receiveGathered("alice", "b", 4, answer("b:91"), notWritten);
+  await receiveGathered("alice", "b", 4, answer(), notWritten);
   // Guard: parkAgain in gathering/remote.ts passes the grant id.
   expect(parks.map(([, id]) => id)).toEqual(["b:90", "b:91", undefined]);
 });

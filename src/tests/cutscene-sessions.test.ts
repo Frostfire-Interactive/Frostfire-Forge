@@ -422,7 +422,7 @@ describe("the packets a held player is refused", () => {
     expect(held.refusedWhileHeld("MOVEXY", "ABORT", who)).toBe(false);
     for (const type of [
       "ATTACK", "HOTBAR", "MOUNT", "GATHER", "NPC_INTERACT", "PICKUP_LOOT", "BATCH_PICKUP_LOOT", "OPEN_LOOT_CHEST",
-      "FISH_CAST", "FISH_REEL", "FISH_LAND", "USE_ITEM", "EQUIP_ITEM", "VENDOR_BUY", "QUEST_ACCEPT", "TRADE_REQUEST", "TELEPORTXY",
+      "TILE_USE", "BODY_USE", "ACTIVITY_START", "LINE_REEL", "LINE_LAND", "TIMING_PRESS", "USE_ITEM", "EQUIP_ITEM", "VENDOR_BUY", "QUEST_ACCEPT", "TRADE_REQUEST", "TELEPORTXY",
     ]) {
       expect(held.refusedWhileHeld(type, null, who)).toBe(true);
     }
@@ -432,7 +432,7 @@ describe("the packets a held player is refused", () => {
     const who = heldPlayer();
     for (const type of [
       "CHAT", "TYPING", "COMMAND", "PING", "PONG", "LOGOUT", "DISCONNECT", "CUTSCENE_STARTED", "CUTSCENE_END", "CUTSCENE_EDITOR_LIST",
-      "MOUNT_EDITOR_SAVE", "CREATURE_EDITOR_LIST", "CANCEL_SPELL", "SELECTPLAYER", "FISH_CANCEL", "HANDOFF_GAP",
+      "MOUNT_EDITOR_SAVE", "CREATURE_EDITOR_LIST", "CANCEL_SPELL", "SELECTPLAYER", "LINE_CANCEL", "HANDOFF_GAP",
     ]) {
       expect(held.refusedWhileHeld(type, null, who)).toBe(false);
     }

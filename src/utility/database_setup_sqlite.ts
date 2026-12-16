@@ -5,6 +5,8 @@ import { CLASSES_TABLE } from "../systems/classtable";
 import { DEFAULT_SOUNDS, soundsText } from "../systems/weathersounds";
 import { migrateGuildRanks } from "./guild_ranks_migration";
 import { CHARACTER_TABLES } from "./charactertables";
+import { makeCraftingTables } from "../systems/craftingtables";
+import { makeActivityTables } from "../systems/activities/tables";
 
 // Create accounts table if it doesn't exist
 const createAccountsTable = async () => {
@@ -113,6 +115,8 @@ const createSubscriptionTables = async () => {
     );
   `);
   await query(`INSERT OR IGNORE INTO subscription_status (id, enabled, updated_at) VALUES (1, 0, 0)`);
+  // Crafting: professions, recipes, stations and fishing grounds (systems/craftingtables.ts)
+  await makeCraftingTables(query, "sqlite");
   // Each change of an account's subscription the Gateway writes, for the realms to apply to the player online
   await query(`
     CREATE TABLE IF NOT EXISTS subscription_changes (
@@ -183,7 +187,8 @@ const createInventoryTable = async () => {
         quantity INTEGER NOT NULL,
         equipped INTEGER NOT NULL DEFAULT 0,
         slot INTEGER DEFAULT NULL,
-        bag_slot INTEGER DEFAULT NULL
+        bag_slot INTEGER DEFAULT NULL,
+        bound INTEGER NOT NULL DEFAULT 0
     );
   `;
   await query(sql);
@@ -218,6 +223,9 @@ const createItemsTable = async () => {
         no_combat INTEGER NOT NULL DEFAULT 0,
         teleports_home INTEGER NOT NULL DEFAULT 0,
         soulbound INTEGER NOT NULL DEFAULT 0,
+        binding TEXT NOT NULL DEFAULT 'none',
+        sellable INTEGER NOT NULL DEFAULT 1,
+        teaches_recipe INTEGER DEFAULT NULL,
         sprite_sheet TEXT DEFAULT NULL
     );
   `;
@@ -394,6 +402,7 @@ const createPermissionTypesTable = async () => {
       ('tools.dungeon_editor'),
       ('tools.portal_editor'),
       ('tools.mailbox_editor'),
+      ('tools.profession_editor'),
       ('tools.creature_editor'),
       ('tools.item_editor'),
       ('tools.mount_editor'),
@@ -532,6 +541,7 @@ const createNpcTable = async () => {
         id INTEGER PRIMARY KEY AUTOINCREMENT UNIQUE NOT NULL,
         last_updated DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         name TEXT DEFAULT NULL,
+        subname TEXT DEFAULT NULL,
         map TEXT NOT NULL,
         position TEXT NOT NULL,
         direction TEXT NOT NULL,
@@ -555,6 +565,8 @@ const createNpcTable = async () => {
         vendor_items TEXT DEFAULT NULL,
         innkeeper INTEGER NOT NULL DEFAULT 0,
         auctioneer INTEGER NOT NULL DEFAULT 0,
+        trainer_profession INTEGER DEFAULT NULL,
+        trainer_ranks INTEGER DEFAULT NULL,
         sound_npc INTEGER NOT NULL DEFAULT 0,
         sound TEXT DEFAULT NULL,
         sound_radius INTEGER NOT NULL DEFAULT 0
@@ -571,9 +583,12 @@ const createNpcTable = async () => {
   await addMissingColumns("npcs", [{ name: "vendor_items", type: "TEXT DEFAULT NULL" }]);
   // Whether players can make the NPC's inn their home. Added with inns.
   await addMissingColumns("npcs", [{ name: "innkeeper", type: "INTEGER NOT NULL DEFAULT 0" }]);
+  // Trainers: the profession an NPC teaches and how many of its ranks. Added with professions.
+  await addMissingColumns("npcs", [{ name: "trainer_profession", type: "INTEGER DEFAULT NULL" }, { name: "trainer_ranks", type: "INTEGER DEFAULT NULL" }]);
   // An NPC's name and what it looks like: columns the table was first made without here.
   await addMissingColumns("npcs", [
     { name: "name", type: "TEXT DEFAULT NULL" },
+    { name: "subname", type: "TEXT DEFAULT NULL" },
     { name: "sprite_type", type: "TEXT NOT NULL DEFAULT 'animated'" },
     ...["body", "head", "helmet", "shoulderguards", "neck", "hands", "chest", "feet", "legs", "weapon"]
       .map((part) => ({ name: `sprite_${part}`, type: "TEXT DEFAULT NULL" })),
@@ -1261,8 +1276,14 @@ const createCreatureTables = async () => {
     max_nodes INTEGER NOT NULL DEFAULT 5,
     respawn_min_s INTEGER NOT NULL DEFAULT 60,
     respawn_max_s INTEGER NOT NULL DEFAULT 120,
-    enabled INTEGER NOT NULL DEFAULT 1
+    enabled INTEGER NOT NULL DEFAULT 1,
+    profession_id INTEGER DEFAULT NULL,
+    required_skill INTEGER NOT NULL DEFAULT 0,
+    colors TEXT DEFAULT NULL,
+    rule_id INTEGER DEFAULT NULL,
+    stays INTEGER NOT NULL DEFAULT 0
   )`);
+  await makeActivityTables(query, "sqlite");
   await query(`CREATE TABLE IF NOT EXISTS tile_footprints (
     tileset TEXT NOT NULL,
     tile_id INTEGER NOT NULL,
@@ -1291,13 +1312,6 @@ const createCreatureTables = async () => {
   await query(`CREATE TABLE IF NOT EXISTS tile_reflect (
     tileset TEXT NOT NULL,
     tile_id INTEGER NOT NULL,
-    PRIMARY KEY (tileset, tile_id)
-  )`);
-  await query(`CREATE TABLE IF NOT EXISTS fishing_tiles (
-    tileset TEXT NOT NULL,
-    tile_id INTEGER NOT NULL,
-    catches TEXT NOT NULL,
-    tools TEXT,
     PRIMARY KEY (tileset, tile_id)
   )`);
   await query(`CREATE TABLE IF NOT EXISTS creature_spawns (

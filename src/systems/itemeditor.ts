@@ -4,6 +4,7 @@ import log from "../modules/logger";
 import { refreshAuthItems } from "../socket/authentication_pool";
 import { listIcons, listSpriteSheets, type SpriteSheetOption } from "./creatures/editor";
 import itemTable, { BUY_PRICE_MARKUP } from "./items";
+import { BINDINGS, type Binding } from "./itembinding";
 
 /** The most copper a vendor pays for one item. */
 export const SELL_PRICE_MAX = 2147483647;
@@ -114,6 +115,8 @@ export function normalizeItem(input: any): Item {
   const restores = consumable && !teleports_home;
   // Only an item that is drawn when worn has a sheet; none chosen is the sheet named after the item.
   const sheet = String(input?.sprite_sheet ?? "").trim();
+  // An item saved before binding existed, marked soulbound, is soulbound.
+  const binding = input?.soulbound === true || Number(input?.soulbound) === 1 ? "soulbound" : BINDINGS.includes(input?.binding) ? (input.binding as Binding) : "none";
   return {
     name: String(input?.name ?? "").trim(),
     quality: ITEM_QUALITIES.includes(input?.quality) ? input.quality : "common",
@@ -138,7 +141,10 @@ export function normalizeItem(input: any): Item {
     restore_stamina: restores ? num(input?.restore_stamina) ?? 0 : 0,
     no_combat: consumable && !!input?.no_combat,
     teleports_home,
-    soulbound: input?.soulbound === true || Number(input?.soulbound) === 1,
+    soulbound: binding === "soulbound",
+    binding,
+    sellable: !(input?.sellable === false || (input?.sellable !== undefined && input?.sellable !== null && input?.sellable !== "" && Number(input.sellable) === 0)),
+    teaches_recipe: consumable && !teleports_home ? num(input?.teaches_recipe) : null,
     sprite_sheet: equipable && slot && DRAWN_SLOTS[slot] && sheet ? sheet : null,
   };
 }
@@ -157,6 +163,7 @@ export function validateItem(input: any, existingNames: Set<string>, originalNam
   if (!ITEM_TYPES.includes(item.type)) errors.push("Type is not valid.");
   if (!ITEM_QUALITIES.includes(item.quality)) errors.push("Quality is not valid.");
   if (item.description.length > 255) errors.push("Description must be 255 characters or fewer.");
+  if (input?.binding !== undefined && input?.binding !== null && !BINDINGS.includes(input.binding)) errors.push("Binding is not valid.");
   if ((item.sprite_sheet ?? "").length > 255) errors.push("Sprite sheet name must be 255 characters or fewer.");
   if (item.equipable && !item.equipment_slot) errors.push("Equipable items need an equipment slot.");
   if (!!input?.equipable && item.type !== "equipment") errors.push("Only equipment can be equipable.");
@@ -176,7 +183,7 @@ export function validateItem(input: any, existingNames: Set<string>, originalNam
     const restores = [item.restore_health ?? 0, item.restore_stamina ?? 0];
     if (restores.some((amount) => amount < 0)) errors.push("What a consumable restores cannot be negative.");
     if (restores.some((amount) => amount > RESTORE_MAX)) errors.push("What a consumable restores is too high.");
-    if (!item.teleports_home && restores.every((amount) => amount === 0)) errors.push("A consumable must restore health or stamina, or be the home item.");
+    if (!item.teleports_home && !item.teaches_recipe && restores.every((amount) => amount === 0)) errors.push("A consumable must restore health or stamina, or be the home item.");
     // The item being saved is the home item under the name it had before this save.
     const isHomeItem = homeItem !== null && originalName !== null && originalName.toLowerCase() === homeItem.toLowerCase();
     if (item.teleports_home && homeItem !== null && !isHomeItem) errors.push(`${homeItem} is already the home item. Only one item can be.`);
@@ -190,6 +197,7 @@ const COLUMNS = [
   "stat_avoidance", "level_requirement", "equipable", "equipment_slot",
   "sell_price", "buy_price",
   "restore_health", "restore_stamina", "no_combat", "teleports_home", "soulbound", "sprite_sheet",
+  "binding", "sellable", "teaches_recipe",
 ];
 
 const values = (item: Item) => [
@@ -199,6 +207,7 @@ const values = (item: Item) => [
   item.sell_price ?? 1, item.buy_price ?? 0,
   item.restore_health ?? 0, item.restore_stamina ?? 0, item.no_combat ? 1 : 0, item.teleports_home ? 1 : 0,
   item.soulbound ? 1 : 0, item.sprite_sheet ?? null,
+  item.binding ?? "none", item.sellable === false ? 0 : 1, item.teaches_recipe ?? null,
 ];
 
 async function itemsChanged(): Promise<void> {

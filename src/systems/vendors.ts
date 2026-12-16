@@ -2,9 +2,9 @@ import assetCache from "../services/assetCache";
 import { atomically } from "../services/batch";
 import log from "../modules/logger";
 import bags from "./bags";
-import { isKept } from "./consumables";
+import { isKept, isSellable } from "./consumables";
 import currency, { CURRENCY_LIMITS, coinsOf, coinsWorth } from "./currency";
-import inventory from "./inventory";
+import inventory, { wearable } from "./inventory";
 import { inUse } from "./spare";
 
 /** How far (px) a player may stand from a vendor and still deal with it. The reach of talking to an NPC. */
@@ -130,11 +130,19 @@ export function cannotShop(player: Shopper, npc: Npc | null | undefined): string
   return null;
 }
 
-export async function hasRoomFor(username: string, item: string): Promise<boolean> {
-  const rows = (await inventory.get(username)) as any[];
-  if (rows.some((row) => lower(row.item ?? row.name) === lower(item))) return true;
-  return rows.length < (await bags.capacity(username));
+/** Whether items fit in the bags together: a stack held already takes more, but worn equipment takes a slot a copy. */
+export async function hasRoomForAll(username: string, wanted: ReadonlyArray<{ item: string; quantity: number }>): Promise<boolean> {
+  const rows = (await inventory.get(username)) as any[], known = await definitions();
+  const held = new Set(rows.map((row) => lower(row.item ?? row.name)));
+  let slots = 0;
+  for (const { item, quantity } of wanted) {
+    if (wearable(known.find((one) => lower(one.name) === lower(item)))) slots += quantity;
+    else if (!held.has(lower(item))) slots += 1;
+  }
+  return slots === 0 || rows.length + slots <= (await bags.capacity(username));
 }
+
+export const hasRoomFor = (username: string, item: string, quantity = 1): Promise<boolean> => hasRoomForAll(username, [{ item, quantity }]);
 
 // What each player sold lately, the last sale first.
 const sales = new Map<string, Sale[]>();
@@ -151,7 +159,7 @@ async function deal(username: string, work: () => Promise<VendorAnswer>): Promis
 }
 
 async function purchase(username: string, item: string, quantity: number, cost: number, still?: () => boolean, kept?: () => void): Promise<VendorAnswer> {
-  if (!(await hasRoomFor(username, item))) return refuse("Your bags are full.");
+  if (!(await hasRoomFor(username, item, quantity))) return refuse("Your bags are full.");
   return deal(username, async () => {
     await atomically([username], async (batch) => {
       if (still && !still()) throw new Refused("That is no longer there to buy back.");
@@ -192,6 +200,7 @@ const vendors = {
     const item = definition.name;
     if (definition.type === "quest") return refuse(`${item} is a quest item and cannot be sold.`);
     if (isKept(definition)) return refuse(`${item} cannot be sold.`);
+    if (!isSellable(definition)) return refuse(`The vendor does not want ${item}.`);
     const each = sellPriceOf(definition);
 
     return deal(name, () => atomically([name], async (batch) => {

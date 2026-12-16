@@ -1,3 +1,4 @@
+import { poseOf } from "../../systems/activities/animations";
 import AOI_CONFIG from "../../config/aoi.json";
 import { overriddenSpeed } from "../../systems/speedoverride";
 import { slideStep } from "../../systems/stepslide";
@@ -266,7 +267,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           currentPlayer.mount_type || "unicorn",
           undefined,
           stateRevision(),
-          currentPlayer.casting || false
+          poseOf(currentPlayer)
         );
 
         const wasAlreadyMoving = gameLoop.isPlayerMoving(currentPlayer.id);
@@ -361,7 +362,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
               currentPlayer.mount_type || "unicorn",
               undefined,
               stateRevision(),
-              currentPlayer.casting || false
+              poseOf(currentPlayer)
             );
 
             const reason = collision?.reason;
@@ -694,7 +695,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             currentPlayer.mount_type || "unicorn",
             undefined,
             stateRevision(),
-            currentPlayer.casting || false
+            poseOf(currentPlayer)
           );
           // Another MOVEXY (or an abort) came while the pose was built: it owns the movement now.
           if (currentPlayer._moveSeq !== moveSeq) break;
@@ -853,7 +854,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           currentPlayer.mount_type,
           currentPlayer.id,
           stateRevision(),
-          currentPlayer.casting || false
+          poseOf(currentPlayer)
         );
 
         if (gameLoop.isPlayerMoving(currentPlayer.id)) {

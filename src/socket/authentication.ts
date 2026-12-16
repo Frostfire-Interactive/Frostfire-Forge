@@ -96,7 +96,8 @@ const authentication = {
             }
 
             const [inventoryData, collectablesData, learnedSpellsData] = await Promise.all([
-                query("SELECT item, quantity, equipped, slot, bag_slot FROM inventory WHERE character_id = ?", [characterId]) as Promise<any[]>,
+                // (the row id and whether it is bound: worn equipment is a row per copy, told apart by its id)
+                query("SELECT id, item, quantity, equipped, slot, bag_slot, bound FROM inventory WHERE character_id = ?", [characterId]) as Promise<any[]>,
                 query("SELECT item, type FROM collectables WHERE character_id = ?", [characterId]) as Promise<Collectable[]>,
                 query("SELECT spell FROM learned_spells WHERE character_id = ?", [characterId]) as Promise<any[]>,
             ]);

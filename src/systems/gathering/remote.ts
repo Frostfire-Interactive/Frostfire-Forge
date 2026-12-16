@@ -2,10 +2,11 @@ import { linkCalls, neverRan } from "../../cluster/linkcalls";
 import { grants, handOverOf } from "../../cluster/grants";
 import { bareMap } from "../../cluster/mirrors";
 import log from "../../modules/logger";
-import { REASONS, type GatherService, type Gatherer, type ServiceDeps } from "./service";
+import { RULE_LIMITS, type Given } from "../activities/rulesets";
+import { REASONS, said, type GatherService, type Gatherer, type ReasonKey, type ServiceDeps } from "./service";
 import type { GatherNode } from "./types";
 
-/** A gatherer of a neighbouring node: as their node sees them, with whether their bags have room for the node's item. */
+/** A gatherer of a neighbouring node: as their node sees them, with whether their bags have room for what they would get. */
 export interface RemoteGatherer extends Gatherer {
   hasRoom: boolean;
 }
@@ -14,16 +15,23 @@ export interface GatherRequest {
   phase: "start" | "finish";
   nodeId: number;
   gatherer: RemoteGatherer;
+  /** What their node settled they get (activities/attempt.ts). The owner asks its own rule set whether that can be. */
+  gives: Given[];
 }
 
 export interface GatherAnswer {
   ok: boolean;
-  reason?: string;
+  reason?: ReasonKey;
   node?: GatherNode;
-  item?: string;
-  quantity?: number;
+  gives?: Given[];
   /** A finish's hand-over, parked on the owner (cluster/grants.ts). */
   grantId?: string;
+}
+
+/** What a call hands over: its name, and what it is about as the log says it ("node 4"). */
+export interface About {
+  call: "GATHER_REQUEST" | "BODY_REQUEST";
+  thing: string;
 }
 
 const lower = (s: unknown) => String(s ?? "").toLowerCase();
@@ -39,11 +47,6 @@ export class RemoteGatherers {
   private byName(username: string): RemoteGatherer | null {
     for (const entry of this.byId.values()) if (lower(entry.gatherer.username) === lower(username)) return entry.gatherer;
     return null;
-  }
-
-  /** Whether `username` is a gatherer of a neighbouring node being served now. */
-  isRemote(username: string): boolean {
-    return this.byName(username) !== null;
   }
 
   /** Their node's answer to hasRoomFor, or null when `username` is not a remote gatherer. */
@@ -70,13 +73,12 @@ export class RemoteGatherers {
   }
 }
 
-type OwnDeps = Pick<ServiceDeps, "gatherer" | "hasRoomFor" | "give">;
+type OwnDeps = Pick<ServiceDeps, "gatherer" | "hasRoomFor">;
 
 export function withRemoteGatherers(base: OwnDeps, gatherers: RemoteGatherers): OwnDeps {
   return {
     gatherer: (id) => gatherers.get(id) ?? base.gatherer(id),
-    hasRoomFor: async (username, item) => gatherers.roomOf(username) ?? (await base.hasRoomFor(username, item)),
-    give: async (username, item, quantity) => (gatherers.isRemote(username) ? true : base.give(username, item, quantity)),
+    hasRoomFor: async (username, gives) => gatherers.roomOf(username) ?? (await base.hasRoomFor(username, gives)),
   };
 }
 
@@ -89,13 +91,16 @@ export interface GatherMirror {
   location?: { map?: string; position?: { x?: number; y?: number } };
 }
 
-export interface AnswerDeps {
-  service: Pick<GatherService, "start" | "finish">;
-  gatherers: RemoteGatherers;
+export interface CallerDeps {
   /** The node a mirrored player came from (mirrors.ts mirrorOwner). */
   ownerOf(id: string): string | null;
   /** The mirror with this id (mirrors.ts mirrorPlayers): its name, its state, and where its node last said it stood. */
   mirrorOf(id: string): GatherMirror | null | undefined;
+}
+
+export interface AnswerDeps extends CallerDeps {
+  service: Pick<GatherService, "start" | "finish">;
+  gatherers: RemoteGatherers;
 }
 
 /** The snapshot as the rules read it: every field of a gatherer, typed. Null when it cannot be one (no position). */
@@ -113,7 +118,7 @@ function snapshotOf(sent: RemoteGatherer): RemoteGatherer | null {
 }
 
 /** Whether the snapshot stands somewhere its mirror does not: another map, or farther than the tolerance. */
-function strayed(mirror: GatherMirror | null | undefined, gatherer: RemoteGatherer): boolean {
+export function strayed(mirror: GatherMirror | null | undefined, gatherer: RemoteGatherer): boolean {
   const position = mirror?.location?.position;
   if (position?.x == null || position?.y == null) return true;
   const x = Number(position.x);
@@ -125,13 +130,33 @@ function strayed(mirror: GatherMirror | null | undefined, gatherer: RemoteGather
   return dx * dx + dy * dy > GATHER_MIRROR_TOLERANCE_PX * GATHER_MIRROR_TOLERANCE_PX;
 }
 
-export async function answerGather(request: GatherRequest, from: string, deps: AnswerDeps): Promise<GatherAnswer> {
-  const sent = request?.gatherer;
-  if (!sent || deps.ownerOf(String(sent.id)) !== from) return { ok: false, reason: REASONS.gone };
+/** What a request or an answer says is given, typed. Null when it is no such list. */
+export function givesOf(raw: unknown): Given[] | null {
+  if (!Array.isArray(raw) || raw.length > RULE_LIMITS.gives) return null;
+  const gives = raw.map((row) => ({ item: String(row?.item ?? ""), quantity: Number(row?.quantity) }));
+  return gives.every(({ item, quantity }) => item && Number.isInteger(quantity) && quantity > 0) ? gives : null;
+}
+
+const listed = (gives: readonly Given[]) => gives.map(({ item, quantity }) => `${lower(item)} ${quantity}`).sort().join("|");
+
+/** The player a call of `from` is for, with their mirror here, or null when `from` has no such player. Dead here is dead. */
+export function callerOf(sent: RemoteGatherer | undefined, from: string, deps: CallerDeps): { gatherer: RemoteGatherer; mirror: GatherMirror } | null {
+  if (!sent || deps.ownerOf(String(sent.id)) !== from) return null;
   const mirror = deps.mirrorOf(String(sent.id));
-  if (lower(mirror?.username) !== lower(sent.username)) return { ok: false, reason: REASONS.gone };
+  if (!mirror || lower(mirror.username) !== lower(sent.username)) return null;
   const gatherer = snapshotOf(sent);
-  if (!gatherer) return { ok: false, reason: REASONS.gone };
+  if (gatherer) gatherer.dead = gatherer.dead || !!(mirror.isDead || mirror.isGhost);
+  return gatherer && { gatherer, mirror };
+}
+
+/** Parks what a call hands over before its answer goes out (cluster/grants.ts), as serveItems does. Without a store it is null. */
+export const parkGives = async (username: string, gives: readonly Given[], call: About["call"], id?: string): Promise<string | null> =>
+  gives.length === 0 ? null : grants.park({ username, items: gives.map(({ item, quantity }) => ({ itemName: item, quantity })), copper: 0, call }, id);
+
+export async function answerGather(request: GatherRequest, from: string, deps: AnswerDeps): Promise<GatherAnswer> {
+  const caller = callerOf(request?.gatherer, from, deps);
+  if (!caller) return { ok: false, reason: REASONS.gone };
+  const { gatherer, mirror } = caller;
   const nodeId = Number(request.nodeId);
   if (request.phase !== "start" && request.phase !== "finish") {
     log.warn(`GATHER_REQUEST from ${from} for ${gatherer.username} has no phase: refused`);
@@ -140,102 +165,100 @@ export async function answerGather(request: GatherRequest, from: string, deps: A
   // A finish refused for its place is the node lost to the gatherer, as the service answers a local one.
   const finishing = request.phase === "finish";
   if (strayed(mirror, gatherer)) return { ok: false, reason: finishing ? REASONS.lost : REASONS.gone };
-  gatherer.dead = gatherer.dead || !!(mirror?.isDead || mirror?.isGhost);
   return deps.gatherers.run(gatherer, async () => {
     if (request.phase === "start") {
-      const started = await deps.service.start(gatherer.id, nodeId);
+      const started = await deps.service.start(gatherer.id, nodeId, []);
       return started.ok ? { ok: true, node: started.node } : { ok: false, reason: started.reason };
     }
-    const outcome = await deps.service.finish(gatherer.id, nodeId);
+    const gives = givesOf(request.gives);
+    if (!gives) {
+      log.warn(`GATHER_REQUEST from ${from} for ${gatherer.username} does not say what they get: refused`);
+      return { ok: false, reason: REASONS.failed };
+    }
+    // Written on their own node, from what is parked below.
+    const outcome = await deps.service.finish(gatherer.id, nodeId, gives, async () => true);
     if (!outcome.ok) return { ok: false, reason: outcome.reason };
-    log.info(`GATHER_REQUEST from ${from}: ${gatherer.username} (${gatherer.id}) was handed ${outcome.quantity} x ${outcome.item} from node ${nodeId}`);
-    // Parked before the answer goes out (cluster/grants.ts), as serveItems does. Without a store it is null.
-    const grantId = await grants.park({
-      username: gatherer.username,
-      items: [{ itemName: String(outcome.item), quantity: Math.max(1, Math.floor(Number(outcome.quantity) || 1)) }],
-      copper: 0,
-      call: "GATHER_REQUEST",
-    });
-    const handed: GatherAnswer = { ok: true, node: outcome.node, item: outcome.item, quantity: outcome.quantity };
+    log.info(`GATHER_REQUEST from ${from}: ${gatherer.username} (${gatherer.id}) was handed ${said(gives)} from node ${nodeId}`);
+    const grantId = await parkGives(gatherer.username, gives, "GATHER_REQUEST");
+    const handed: GatherAnswer = { ok: true, node: outcome.node, gives };
     return grantId ? { ...handed, grantId } : handed;
   });
 }
 
-export async function requestGather(owner: string, request: GatherRequest, item?: string): Promise<GatherAnswer> {
-  const outcome = await linkCalls.call<GatherAnswer>(owner, "GATHER_REQUEST", request);
+export const requestGather = (owner: string, request: GatherRequest): Promise<GatherAnswer> =>
+  requestHanded<ReasonKey, GatherAnswer>(owner, { call: "GATHER_REQUEST", thing: `node ${request.nodeId}` }, request);
+
+type Asked = { phase: string; gatherer: RemoteGatherer; gives: Given[] };
+type Answered<R> = { ok: boolean; reason?: R; gives?: Given[]; grantId?: string };
+
+/** Asks the owner of a thing. A finish hands over what was settled: it is claimed here, or what may have become of it is logged. */
+export async function requestHanded<R extends string, A extends Answered<R | typeof REASONS.failed>>(owner: string, { call, thing }: About, request: Asked): Promise<A> {
+  const failed = { ok: false, reason: REASONS.failed } as A;
+  const outcome = await linkCalls.call<A>(owner, call, request);
+  const what = `${call} finish of ${thing} (${said(request.gives)}) on ${owner} for ${request.gatherer?.username}`;
   if (outcome.ok && outcome.answer) {
     const grantId = request.phase === "finish" && outcome.answer.ok ? outcome.answer.grantId : undefined;
     // As askOwner: a parked item is written here only once this node has taken it.
-    if (typeof grantId === "string" && !(await grants.claim(grantId, handOverOf(outcome.answer as unknown as Record<string, unknown>)))) {
-      log.warn(`GATHER_REQUEST finish of node ${request.nodeId} (${item ?? "?"}) on ${owner} for ${request.gatherer?.username}: hand-over ${grantId} was not claimed here, so it is not written here (${owner}'s recovery has it, unless the line above says it may be lost)`);
-      return { ok: false, reason: REASONS.failed };
+    if (typeof grantId === "string" && !(await grants.claim(grantId, handOverOf({ items: outcome.answer.gives })))) {
+      log.warn(`${what}: hand-over ${grantId} was not claimed here, so it is not written here (${owner}'s recovery has it, unless the line above says it may be lost)`);
+      return failed;
     }
     return outcome.answer;
   }
   if (request.phase === "finish") {
-    const what = `GATHER_REQUEST finish of node ${request.nodeId} (${item ?? "?"}) on ${owner} for ${request.gatherer?.username}`;
     const after = grants.attached() ? `if ${owner} took anything for them, its recovery gives it` : "what the owner took for them may be lost";
     if (outcome.ok || !neverRan(outcome)) log.warn(`${what} ended ${outcome.ok ? "empty" : outcome.why}: ${after}`);
     else if (outcome.why !== "down") log.warn(`${what} ended ${outcome.why}: it did not run, so nothing was taken`);
   }
-  return { ok: false, reason: REASONS.failed };
-}
-
-/** What the gathered node can give, as this node knows it (not as the owner answers): its item, and the most its area yields. */
-export interface ExpectedYield {
-  item: string;
-  /** The area's quantity_max: the most one gather gives. */
-  maxQuantity: number;
+  return failed;
 }
 
 export interface ReceiveDeps {
-  /** The node's item and largest yield, read here: what the owner answers is checked against it (security review L7). */
-  expected: ExpectedYield;
+  /** What was asked for, settled here: the owner's answer must say the same (security review L7). */
+  gives: Given[];
   /** Whether the player's session is still the one this node holds (a player who left, or logged in elsewhere, is not). */
   stillHere(): boolean;
-  give(username: string, item: string, quantity: number, grantId?: string): Promise<boolean>;
+  /** Writes it: false when nothing was written, "refused" when the player no longer had what the try takes. */
+  give(grantId?: string): Promise<boolean | "refused">;
 }
 
-export type Received = { ok: true; item: string; quantity: number } | { ok: false; reason: string };
+export const receiveGathered = (username: string, owner: string, nodeId: number, answer: GatherAnswer, deps: ReceiveDeps) =>
+  receiveHanded(username, owner, { call: "GATHER_REQUEST", thing: `node ${nodeId}` }, answer, deps);
 
-export async function receiveGathered(username: string, owner: string, nodeId: number, answer: GatherAnswer, deps: ReceiveDeps): Promise<Received> {
-  const answered = String(answer.item ?? "");
-  if (!answered) {
-    log.error(`Node ${nodeId} of ${owner} was gathered for ${username}, but the answer names no item: it is lost`);
-    return { ok: false, reason: REASONS.failed };
-  }
-  const item = String(deps.expected?.item ?? "");
-  if (!item || lower(answered) !== lower(item)) {
-    log.warn(`Node ${nodeId} of ${owner} was gathered for ${username}, but the answer names ${JSON.stringify(answered.slice(0, 64))} and the node gives ${JSON.stringify(item.slice(0, 64))}: nothing is granted`);
-    return { ok: false, reason: REASONS.failed };
-  }
-  const most = Math.max(1, Math.floor(Number(deps.expected.maxQuantity) || 1));
-  let quantity = Math.max(1, Math.floor(Number(answer.quantity) || 1));
-  if (quantity > most) {
-    log.warn(`Node ${nodeId} of ${owner} was gathered for ${username}, but the answer gives ${quantity} x ${item} and the node yields at most ${most}: cut to ${most}`);
-    quantity = most;
+/** Writes what the owner of a thing handed over for a player here. What cannot be written now is parked again, or logged by name as lost. */
+export async function receiveHanded(username: string, owner: string, { call, thing }: About, answer: Answered<string>, deps: ReceiveDeps): Promise<{ ok: true } | { ok: false; reason: "failed" }> {
+  const { gives } = deps, failed = { ok: false as const, reason: REASONS.failed };
+  const answered = givesOf(answer.gives);
+  if (!answered || listed(answered) !== listed(gives)) {
+    log.warn(`${call} finish of ${thing} on ${owner} for ${username}: the answer gives ${answered ? said(answered.map((row) => ({ ...row, item: row.item.slice(0, 64) }))) : "no list"} and ${said(gives)} was asked for: nothing is granted`);
+    return failed;
   }
   const grantId = typeof answer.grantId === "string" ? answer.grantId : undefined;
-  const lost = `${quantity} x ${item} from node ${nodeId} of ${owner} was lost for ${username}`;
+  const lost = `${said(gives)} from ${thing} of ${owner} was lost for ${username}`;
   // The session may have ended during the round trip: another node can hold this player's rows by now.
   if (!deps.stillHere()) {
-    await parkAgain(username, item, quantity, `${lost}, who left meanwhile`, grantId);
-    return { ok: false, reason: REASONS.failed };
+    await parkAgain(call, username, gives, `${lost}, who left meanwhile`, grantId);
+    return failed;
   }
+  let given: boolean | "refused";
   try {
-    if (await deps.give(username, item, quantity, grantId)) return { ok: true, item, quantity };
+    given = await deps.give(grantId);
   } catch (error) {
     log.error(`${lost}: ${error}`);
-    return { ok: false, reason: REASONS.failed };
+    return failed;
   }
-  await parkAgain(username, item, quantity, lost, grantId);
-  return { ok: false, reason: REASONS.failed };
+  if (given === true) return { ok: true };
+  // Parked again it would be given for nothing: they no longer have what the try takes.
+  if (given === "refused") log.info(`${lost}: they no longer had what it takes`);
+  else await parkAgain(call, username, gives, lost, grantId);
+  return failed;
 }
 
-async function parkAgain(username: string, item: string, quantity: number, lost: string, grantId?: string): Promise<void> {
+async function parkAgain(call: About["call"], username: string, gives: readonly Given[], lost: string, grantId?: string): Promise<void> {
+  if (gives.length === 0) return;
   let id: string | null = null;
   try {
-    id = await grants.park({ username, items: [{ itemName: item, quantity }], copper: 0, call: "GATHER_REQUEST" }, grantId);
+    id = await parkGives(username, gives, call, grantId);
   } catch (error) {
     log.error(`${lost} (it could not be parked again: ${error})`);
     return;
@@ -244,5 +267,5 @@ async function parkAgain(username: string, item: string, quantity: number, lost:
     log.error(lost);
     return;
   }
-  log.warn(`${quantity} x ${item} gathered for ${username} could not be written here: it is parked again as hand-over ${id}`);
+  log.warn(`${said(gives)} for ${username} could not be written here: it is parked again as hand-over ${id}`);
 }

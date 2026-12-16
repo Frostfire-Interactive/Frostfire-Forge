@@ -8,7 +8,7 @@ import { characterIdOf, currentNames, needCharacterId } from "./characterids";
 import { characterByName } from "./characterstore";
 import currency, { CURRENCY_LIMITS, coinsOf, coinsWorth } from "./currency";
 import ignores from "./ignores";
-import inventory from "./inventory";
+import inventory, { wearable } from "./inventory";
 import { innDoors } from "./mapmarkers";
 import player from "./player";
 import { inUse } from "./spare";
@@ -345,7 +345,7 @@ const mail = {
     const answer = await settle("sent", () => atomically([sender, recipient], async (batch) => {
       for (const item of gift.items) {
         const held = await inventory.heldIn(batch, sender, item.name);
-        if (!held || held.quantity - (await inUse(sender, item.name, held.equipped)) < item.quantity) {
+        if (!held || (held.giveable ?? held.quantity - (await inUse(sender, item.name, held.equipped))) < item.quantity) {
           throw new Refused(`You no longer have ${item.quantity} ${item.name}.`);
         }
       }
@@ -407,7 +407,12 @@ const mail = {
     const wanted = (held: Mail) => (part === "all" ? held.items : part === "coins" ? [] : held.items[part] ? [held.items[part]] : []);
     // Room is looked at before the batch, as a vendor does: one new slot for anything not held already.
     const carried = ((await inventory.get(name)) as any[]) ?? [];
-    const newStacks = wanted(found).filter((item) => !carried.some((row) => lower(row.item ?? row.name) === lower(item.name))).length;
+    // (worn equipment does not stack: a slot a copy)
+    const definitions = ((await assetCache.get("items")) as Item[]) || [];
+    const newStacks = wanted(found).reduce((slots, item) => {
+      if (wearable(definitions.find((d) => lower(d.name) === lower(item.name)))) return slots + Number(item.quantity);
+      return slots + (carried.some((row) => lower(row.item ?? row.name) === lower(item.name)) ? 0 : 1);
+    }, 0);
     if (newStacks > 0 && carried.length + newStacks > (await bags.capacity(name))) return { ok: false, message: "Your bags are full." };
 
     return settle("taken", () => atomically([name], async (batch) => {

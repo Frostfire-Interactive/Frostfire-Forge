@@ -1,3 +1,4 @@
+import { poseOf } from "../../systems/activities/animations";
 import * as moderation from "../../systems/moderation";
 import friends from "../../systems/friends";
 import guilds from "../../systems/guild.ts";
@@ -70,7 +71,7 @@ async function announceJoin(joinerName: string, leaderName: string, partyId: num
     if (!memberPlayer || !memberPlayer.isVanished) continue;
     const sd = queueSpawnPlayerPacket(memberPlayer);
     if (!sd) continue;
-    const an = getAnimationNameForDirection(memberPlayer.location.position?.direction || "down", !!memberPlayer.moving, !!memberPlayer.mounted, memberPlayer.mount_type, !!memberPlayer.casting);
+    const an = getAnimationNameForDirection(memberPlayer.location.position?.direction || "down", !!memberPlayer.moving, !!memberPlayer.mounted, memberPlayer.mount_type, poseOf(memberPlayer));
     const ss = await getPlayerSpriteSheetData(an, memberPlayer.equipment || null);
     const ms = memberPlayer.mount_type ? getMountSpriteUrl(memberPlayer.mount_type) : null;
     if (ss?.bodySprite || ss?.headSprite || ms) {

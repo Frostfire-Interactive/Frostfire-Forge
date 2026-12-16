@@ -121,6 +121,17 @@ export const SETTINGS: readonly SettingDef[] = [
   limit("tradeRange", "Trade reach (px)", 120, "How far apart two players may stand and still trade; applies from the next trade action."),
   limit("tradeItemsMax", "Items per trade side", 8, "How many different items one side of a trade can hold; applies from the next item offered."),
   limit("acceptDelayMs", "Trade accept delay (ms)", 2000, "How long after an offer changes before the trade can be accepted; applies from the next offer change.", 0),
+  limit("craftStationRange", "Crafting station reach (px)", 120, "How far from a crafting station a player may stand and still craft at it; applies from the next crafting action."),
+
+  // Professions
+  { key: "professionPrimaryMax", section: "Professions", label: "Primary professions", kind: "number", default: 2, min: 0, max: 20, integer: true,
+    help: "How many primary professions a player can have at once; applies from the next one learned: nobody loses one they have." },
+  { key: "trainerRange", section: "Professions", label: "Trainer reach (px)", kind: "number", default: 120, min: 1, max: 1200, integer: true,
+    help: "How far from a trainer a player may stand and still learn from it; applies from the next trainer action." },
+
+  // Activities
+  { key: "timingBarLagMs", section: "Activities", label: "Timing bar: slowest connection (ms)", kind: "number", default: 1000, min: 100, max: 5000, integer: true,
+    help: "How late a press of a timing bar may come in and still count for when the player made it. Higher is kinder to slow connections; applies from the next timing bar." },
 
   // Auction house
   { key: "auctionCutPercent", section: "Auction house", label: "Auction cut (%)", kind: "number", default: 5, min: 0, max: 50, integer: true,

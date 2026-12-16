@@ -71,6 +71,11 @@ describe("an NPC placed by a map", () => {
     expect(sent.spriteLayers.body.templateUrl).toContain("name=npc_body_base");
   });
 
+  test("has the title its map gives it", () => {
+    expect(placedNpc("m", keeper({ properties: [{ name: "subname", type: "string", value: " Innkeeper " }] }))!.subname).toBe("Innkeeper");
+    expect(placedNpc("m", keeper())!.subname).toBeNull();
+  });
+
   test("says what it is drawn as when its map does not, and is nothing without a name or a place", () => {
     const sheet = (name: string) => [{ name, type: "string", value: "player_body_default" }];
     expect(placedNpc("m", keeper({ properties: sheet("sprite_body") }))!.sprite_type).toBe("animated");

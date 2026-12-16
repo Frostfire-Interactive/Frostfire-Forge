@@ -281,7 +281,13 @@ declare interface Item {
   /** The home item: a consumable that is never used up and takes its player to their home inn. One item is it. */
   teleports_home?: boolean;
   /** Soulbound: stays with whoever has it. It cannot be traded or mailed (it can still be sold or deleted). */
-  soulbound?: boolean;
+  soulbound?: boolean | number;
+  /** How it binds: never, soulbound as soon as it is had, or bound the first time it is equipped. */
+  binding?: "none" | "soulbound" | "equip";
+  /** Whether vendors buy it (the table holds 1 or 0). Not set: they do. */
+  sellable?: boolean | number;
+  /** A consumable that teaches this crafting recipe (its id) when used. */
+  teaches_recipe?: Nullable<number>;
   /** Equipment: the sprite sheet it is drawn with when worn. Nothing set is the sheet named after the item. */
   sprite_sheet?: Nullable<string>;
 }
@@ -328,6 +334,8 @@ declare interface Npc {
   last_updated: Nullable<number>;
   map: string;
   name: Nullable<string>;
+  /** The title under its name, such as Innkeeper: as a creature's subname. */
+  subname?: Nullable<string>;
   position: PositionData;
   hidden: boolean;
   script: Nullable<string>;
@@ -343,6 +351,10 @@ declare interface Npc {
   innkeeper?: boolean;
   /** Whether players can use the auction house through this NPC. */
   auctioneer?: boolean;
+  /** The id of the profession this NPC teaches. */
+  trainer_profession?: Nullable<number>;
+  /** How many of its ranks it teaches: every one when there is none said. */
+  trainer_ranks?: Nullable<number>;
   /** A sound NPC: draws nothing and plays `sound` to players within `sound_radius` pixels, louder toward its middle. */
   sound_npc?: boolean;
   /** The audio file it plays (a name in the asset server's audio folder). */

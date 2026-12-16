@@ -28,7 +28,7 @@ import { PEEK_RATE_MS, mirrorLine, peekFrame, peekLooksDue, peekSubscribe, peekT
 import { portalsFrom, stonesFrom, type SummoningStoneObject } from "../systems/mapobjects";
 import { getMountSpriteUrl, getPlayerSpriteSheetData } from "../modules/spriteSheetManager";
 import { broadcastToAOI, handleMapChangeAOI } from "./aoi";
-import fishing from "../systems/fishing";
+import { forgetMap as forgetTiles } from "../systems/activities/tiles";
 import { clearZonesForMap } from "../systems/groundaoe";
 import loot from "../systems/loot";
 import { forgetMapGeometry } from "../systems/npcStreaming";
@@ -134,7 +134,7 @@ export function copyTeardownSteps(key: string): TeardownSteps {
             clearMapCache(key);
             creatures.navGrids.delete(key);
             forgetMapGeometry(key);
-            fishing.forgetMap(key);
+            forgetTiles(key);
             for (const nested of NESTED) await assetCache.removeNested(key, nested);
             editorEditHistory.delete(key);
         },

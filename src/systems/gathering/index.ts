@@ -7,25 +7,26 @@ import { onPeerNews, tellPeers } from "../../cluster/peernews";
 import log from "../../modules/logger";
 import { getIconUrl } from "../../modules/spriteSheetManager";
 import assetCache from "../../services/assetCache";
-import { atomically, nothingWritten } from "../../services/batch";
 import layerManager, { blockOf } from "../../services/layermanager";
 import mapIndex from "../../services/mapindex";
 import playerCache from "../../services/playermanager";
 import { packetManager } from "../../socket/packet_manager";
 import creatures from "../creatures";
 import { Events, listener } from "../events";
-import { grantWrittenBefore, recordGrantWrite } from "../grantwrites";
-import inventory from "../inventory";
 import { setQuantitySource } from "../itembounds";
 import spellEffects from "../spelleffects";
-import { hasRoomFor } from "../vendors";
-import * as editor from "./editor";
+import { giveHanded, messagesOf, plan, stillAllowed, wordsOf, type Attempt, type Written } from "../activities/attempt";
+import { fill, ORIGINALS, type Activity } from "../activities/model";
+import type { Given, RuleSet } from "../activities/rulesets";
+import { activities, forgetActivities, ruleSets } from "../activities/store";
+import { hasRoomForAll } from "../vendors";
+import { allAreas, DEFAULT_SIZE, forgetAreas } from "./areas";
 import { previewSpots } from "./placement";
 import { answerGather, receiveGathered, RemoteGatherers, requestGather, withRemoteGatherers, type RemoteGatherer } from "./remote";
-import { GATHER_CAST_MS, GatherService, REASONS, type GatherOutcome, type Gatherer } from "./service";
+import { GatherService, REASONS, type Gatherer, type Play, type ReasonKey } from "./service";
 import { GatherSpawner } from "./spawner";
 import { GatherSync, type GatherViewer } from "./sync";
-import type { GatherNode, GatherNodeSnapshot } from "./types";
+import type { GatherArea, GatherNode, GatherNodeSnapshot } from "./types";
 import { sameName } from "../../modules/names";
 
 /** Ticks (100 ms each) between refreshes of one player: every player is refreshed every 300 ms. */
@@ -52,10 +53,14 @@ async function refreshItems(): Promise<void> {
   itemsByName = new Map(list.filter((item) => item?.name).map((item) => [String(item.name).toLowerCase(), item]));
 }
 
+/** How each area is gathered, by its id. One that is not here spawns nothing, and what stands of it cannot be gathered. */
+export const plays = new Map<number, Play>();
+
 const snapshot = (node: GatherNode): GatherNodeSnapshot => ({
   id: node.id, x: node.x, y: node.y, item: node.item,
   icon: getIconUrl(itemsByName.get(node.item.toLowerCase())?.icon ?? null),
-  size: spawner.area(node.areaId)?.size ?? editor.DEFAULT_SIZE,
+  size: spawner.area(node.areaId)?.size ?? DEFAULT_SIZE,
+  reach: plays.get(node.areaId)?.activity.reach ?? ORIGINALS.gathering.reach,
 });
 
 function viewer(id: string): GatherViewer | null {
@@ -138,46 +143,15 @@ function gatherer(id: string): Gatherer | null {
   };
 }
 
-/** The items in the player's bags, as one batch. Throws when the batch failed (see nothingWritten). */
-async function write(username: string, item: string, quantity: number, grantId?: string): Promise<void> {
-  await atomically([username], async (batch) => {
-    // A claimed hand-over's id is written with it, first in the batch (grantwrites.ts, security review M2).
-    if (grantId) await recordGrantWrite(batch, grantId);
-    if (!(await inventory.add(username, { name: item, quantity }, batch))) throw new Error(`${item} was not added`);
-  });
-}
-
-/** The items in the player's bags, as one batch: false when the batch failed (it may have been written after all). */
-async function give(username: string, item: string, quantity: number): Promise<boolean> {
-  try {
-    await write(username, item, quantity);
-    return true;
-  } catch (error) {
-    log.error(`[Gathering] ${quantity} x ${item} could not be given to ${username}: ${error}`);
-    return false;
-  }
-}
-
-export async function giveHanded(username: string, item: string, quantity: number, grantId?: string): Promise<boolean> {
-  try {
-    await write(username, item, quantity, grantId);
-    return true;
-  } catch (error) {
-    // Written before under this id: in their bags already, so it is neither written nor parked again.
-    if (grantId && grantWrittenBefore(error)) {
-      log.info(`[Gathering] Hand-over ${grantId} (${quantity} x ${item}) for ${username} was written before: not written again`);
-      return true;
-    }
-    if (!nothingWritten(error)) throw error;
-    log.error(`[Gathering] ${quantity} x ${item} could not be given to ${username}: ${error}`);
-    return false;
-  }
-}
+export { giveHanded };
 
 // Cluster mode: players of neighbouring nodes gathering this node's nodes (GATHER_REQUEST), while their request runs.
 const remoteGatherers = new RemoteGatherers();
 
-export const service = new GatherService({ spawner, ...withRemoteGatherers({ gatherer, hasRoomFor, give }, remoteGatherers) });
+export const service = new GatherService({
+  spawner, playOf: (areaId) => plays.get(areaId) ?? null,
+  ...withRemoteGatherers({ gatherer, hasRoomFor: hasRoomForAll }, remoteGatherers),
+});
 
 // Does nothing until startCluster attaches the links: no neighbour calls before then.
 linkCalls.handle("GATHER_REQUEST", (request, from) =>
@@ -188,45 +162,106 @@ function remoteGatherOwner(nodeId: number): string | null {
   return remoteNodes.has(nodeId) ? ghosts.ownerOf("gather", nodeId) : null;
 }
 
-/** A player here as the owner of `item`'s node is sent them. Null when they left. */
-async function remoteSnapshot(playerId: string, item: string): Promise<RemoteGatherer | null> {
+/** A player here as the owner of a node or of a body is sent them, with whether they have room for `gives`. Null when they left. */
+export async function remoteSnapshot(playerId: string, gives: readonly Given[]): Promise<RemoteGatherer | null> {
   const here = gatherer(playerId);
-  return here ? { ...here, hasRoom: await hasRoomFor(here.username, item) } : null;
+  return here ? { ...here, hasRoom: await hasRoomForAll(here.username, gives) } : null;
 }
 
-/** Whether a player may start gathering a node: this node's own (service.start), or a neighbour's (GATHER_REQUEST). */
-export async function startGather(playerId: string, nodeId: unknown): Promise<{ ok: true; node: GatherNode } | { ok: false; reason: string }> {
-  const id = Number(nodeId);
-  const owner = remoteGatherOwner(id);
-  if (!owner) return service.start(playerId, nodeId);
-  const sent = await remoteSnapshot(playerId, remoteNodes.get(id)!.item);
-  if (!sent) return { ok: false, reason: REASONS.gone };
-  const answer = await requestGather(owner, { phase: "start", nodeId: id, gatherer: sent });
-  if (!answer.ok) return { ok: false, reason: answer.reason ?? REASONS.failed };
-  return answer.node?.id === id ? { ok: true, node: answer.node } : { ok: false, reason: REASONS.gone };
+/** Why a player may not: in the words of the activity, or empty when they are told nothing. */
+export type Declined = { ok: false; reason: ReasonKey | null; message: string };
+/** A try that began: the node, and what will come of it. */
+export interface Started { ok: true; node: GatherNode; attempt: Attempt }
+export interface Finished {
+  ok: true;
+  attempt: Attempt;
+  /** Null: a hand-over that was written before. */
+  written: Written | null;
+  /** What the player is told of it. */
+  messages: string[];
 }
 
-export async function finishGather(playerId: string, nodeId: number): Promise<GatherOutcome> {
-  const owner = remoteGatherOwner(nodeId);
-  if (!owner) return service.finish(playerId, nodeId);
-  const node = remoteNodes.get(nodeId)!;
-  const area = spawner.area(node.areaId);
-  if (area && String(area.item).toLowerCase() !== String(node.item).toLowerCase()) {
-    log.warn(`[Gathering] Node ${nodeId} of ${owner} shows ${node.item} and its area ${node.areaId} gives ${area.item}: not gathered`);
-    return { ok: false, reason: REASONS.failed };
+function declined(reason: ReasonKey, attempt?: Attempt, activity: Pick<Activity, "texts" | "verb"> = attempt?.activity ?? ORIGINALS.gathering): Declined {
+  return { ok: false, reason, message: reason === REASONS.casting ? "" : fill(activity.texts[reason], attempt ? wordsOf(attempt) : { verb: activity.verb }) };
+}
+
+const standing = (nodeId: number) => spawner.get(nodeId) ?? remoteNodes.get(nodeId);
+/** A reason another node answered with. */
+const reasonOf = (answer: { reason?: unknown }): ReasonKey => (String(answer.reason) in REASONS ? (answer.reason as ReasonKey) : REASONS.failed);
+
+/** Whether a player may start gathering a node, this one's own or a neighbour's: with what will come of it, which nobody is told. */
+export async function startGather(playerId: string, nodeId: unknown): Promise<Started | Declined> {
+  const node = standing(Number(nodeId)), player = playerCache.get(playerId);
+  if (!node || !player) return declined(REASONS.gone, undefined, (await activities()).find((one) => one.builtin === "gathering"));
+  const play = plays.get(node.areaId);
+  if (!play) return declined(REASONS.failed);
+  const { attempt, refused } = await plan(player, play.activity, play.rule);
+  const reason = await mayStart(playerId, node, attempt.gives);
+  if (reason) return declined(reason, attempt);
+  return refused ? { ok: false, reason: null, message: refused } : { ok: true, node, attempt };
+}
+
+async function mayStart(playerId: string, node: GatherNode, gives: Given[]): Promise<ReasonKey | null> {
+  const owner = remoteGatherOwner(node.id);
+  if (!owner) {
+    const started = await service.start(playerId, node.id, gives);
+    return started.ok ? null : started.reason;
   }
-  const sent = await remoteSnapshot(playerId, node.item);
-  if (!sent) return { ok: false, reason: REASONS.lost };
-  const answer = await requestGather(owner, { phase: "finish", nodeId, gatherer: sent }, node.item);
-  if (!answer.ok) return { ok: false, reason: answer.reason ?? REASONS.failed };
-  // The owner has settled the node: an item that cannot be written now is parked again, or logged by name as lost.
-  const received = await receiveGathered(sent.username, owner, nodeId, answer, {
-    // What the node gives, from the mirror and this node's areas: the owner's answer is checked against it.
-    expected: { item: node.item, maxQuantity: spawner.area(node.areaId)?.quantity_max ?? 1 },
-    stillHere: () => sameName(playerCache.get(playerId)?.username, sent.username),
-    give: giveHanded,
-  });
-  return received.ok ? { ok: true, node: answer.node ?? node, item: received.item, quantity: received.quantity } : received;
+  const sent = await remoteSnapshot(playerId, gives);
+  if (!sent) return REASONS.gone;
+  const answer = await requestGather(owner, { phase: "start", nodeId: node.id, gatherer: sent, gives });
+  if (!answer.ok) return reasonOf(answer);
+  return answer.node?.id === node.id ? null : REASONS.gone;
+}
+
+/** The casting is done: looks again, and writes what was settled at the start by the rules it was settled by. */
+export async function finishGather(playerId: string, { node, attempt }: Pick<Started, "node" | "attempt">): Promise<Finished | Declined> {
+  const { gives } = attempt, player = playerCache.get(playerId);
+  if (!player) return declined(REASONS.lost, attempt);
+  // the rule set or the activity was deleted during the cast
+  if (!plays.has(node.areaId)) return declined(REASONS.failed, attempt);
+  // before the node is claimed: the profession may have been given up, or the tool put away, during the cast
+  const refused = await stillAllowed(player, attempt);
+  if (refused) return { ok: false, reason: null, message: refused };
+
+  let written: Written | null = null, why: string | null = null;
+  const give = async (grantId?: string): Promise<boolean | "refused"> => {
+    const given = await giveHanded(player, attempt, grantId);
+    if (given.ok) written = given.written;
+    else why = given.refused;
+    return given.ok || (given.refused ? "refused" : false);
+  };
+  const reason = attempt.failed ? await failed(playerId, node, give) : await won(playerId, player.username, node, gives, give);
+  if (why) return { ok: false, reason: null, message: why };
+  if (reason) return declined(reason, attempt);
+  return { ok: true, attempt, written, messages: messagesOf(attempt, written) };
+}
+
+/** A try that failed: the node stays, for anyone. */
+async function failed(playerId: string, node: GatherNode, give: () => Promise<boolean | "refused">): Promise<ReasonKey | null> {
+  const reason = service.rule(gatherer(playerId), standing(node.id), false);
+  if (reason) return reason === REASONS.gone ? REASONS.lost : reason;
+  try {
+    return (await give()) === true ? null : REASONS.failed;
+  } catch (error) {
+    log.error(`[Gathering] A try of player ${playerId} could not be written: ${error}`);
+    return REASONS.failed;
+  }
+}
+
+async function won(playerId: string, username: string, node: GatherNode, gives: Given[], give: (grantId?: string) => Promise<boolean | "refused">): Promise<ReasonKey | null> {
+  const owner = remoteGatherOwner(node.id);
+  if (!owner) {
+    const outcome = await service.finish(playerId, node.id, gives, async () => (await give()) === true);
+    return outcome.ok ? null : outcome.reason;
+  }
+  const sent = await remoteSnapshot(playerId, gives);
+  if (!sent) return REASONS.lost;
+  const answer = await requestGather(owner, { phase: "finish", nodeId: node.id, gatherer: sent, gives });
+  if (!answer.ok) return reasonOf(answer);
+  // The owner has settled the node: what cannot be written now is parked again, or logged by name as lost.
+  const received = await receiveGathered(username, owner, node.id, answer, { gives, stillHere: () => sameName(playerCache.get(playerId)?.username, username), give });
+  return received.ok ? null : received.reason;
 }
 
 function layersNow(): Map<string, string[]> {
@@ -235,26 +270,49 @@ function layersNow(): Map<string, string[]> {
   return out;
 }
 
-export function noteAreaQuantities(areas: ReadonlyArray<{ quantity_max?: unknown }>): void {
-  const most = areas.reduce((m, area) => Math.max(m, Math.floor(Number(area?.quantity_max) || 0)), 0);
+/** The most of an item any rule set gives at once. */
+export function noteGiveQuantities(rules: ReadonlyArray<{ gives: ReadonlyArray<{ max?: unknown }> }>): void {
+  const most = rules.flatMap((rule) => rule.gives).reduce((m, give) => Math.max(m, Math.floor(Number(give.max) || 0)), 0);
   setQuantitySource("gathering areas", () => most);
 }
 
-/** Reads the areas again and gives them to the spawner. */
+/** How an area is gathered, or why it cannot be. */
+function playOf(area: GatherArea, rules: RuleSet[], known: Activity[]): Play | string {
+  const rule = rules.find((one) => one.id === area.rule_id);
+  if (!rule) return "has no rule set";
+  const activity = known.find((one) => one.id === rule.activity_id);
+  if (!activity) return `goes by ${rule.name}, whose activity is gone`;
+  if (activity.where !== "world") return `goes by ${rule.name}, and ${activity.name} is not done in the world`;
+  const missing = [area.item, ...rule.gives.map((give) => give.item)].find((item) => !itemsByName.has(item.toLowerCase()));
+  return missing === undefined ? { activity, rule } : `needs ${missing}, which is not an item`;
+}
+
+/** Reads the areas, and the rule sets and activities they go by, again and gives them to the spawner. What can be done on dead creatures goes by the same. */
 async function doReload(): Promise<void> {
+  await creatures.refreshBodyActivities();
   await refreshItems();
-  const usable = (await editor.allAreas()).filter((area) => {
-    if (itemsByName.has(area.item.toLowerCase())) return true;
-    log.warn(`[Gathering] Area ${area.id} on ${area.map} gives ${area.item}, which is not an item: it spawns nothing.`);
+  const areas = await allAreas(), rules = await ruleSets(), known = await activities();
+  const reaches = new Map([...plays].map(([id, play]) => [id, play.activity.reach]));
+  plays.clear();
+  const usable = areas.filter((area) => {
+    const play = playOf(area, rules, known);
+    if (typeof play !== "string") return plays.set(area.id, play);
+    log.warn(`[Gathering] Area ${area.id} on ${area.map} ${play}: it spawns nothing.`);
     return false;
   });
   const maps = [...new Set(usable.map((area) => area.map))];
   await creatures.wantNavGrids(maps);
-  for (const map of maps) if (!creatures.navGrids.get(map)) log.warn(`[Gathering] ${map} has no collision data: its areas spawn nothing.`);
+  for (const map of maps) {
+    // objects stand where they were put, whatever the map
+    if (!creatures.navGrids.get(map) && usable.some((area) => area.map === map && area.radius > 0)) log.warn(`[Gathering] ${map} has no collision data: its areas spawn nothing.`);
+  }
   const now = Date.now();
   spawner.setAreas(usable, now);
-  noteAreaQuantities(usable);
+  noteGiveQuantities(rules);
   spawner.setLayers(layersNow(), now);
+  // Nodes that stay are sent again when they are reached from further or nearer than before.
+  const moved = new Set(usable.filter((area) => reaches.has(area.id) && reaches.get(area.id) !== plays.get(area.id)!.activity.reach).map((area) => area.map));
+  for (const map of moved) for (const id of mapIndex.getPlayersOnMap(map)) sync.resync(id);
 }
 
 let reloading: Promise<void> = Promise.resolve();
@@ -306,55 +364,31 @@ export async function init(): Promise<void> {
 
 // ------------------------------------------------------------------ editor
 
-async function editorItems(): Promise<editor.EditorItem[]> {
-  await refreshItems();
-  return [...itemsByName.values()]
-    .map((item) => ({ name: String(item.name), image: getIconUrl(item.icon ?? null) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+/** Where the nodes of an area would stand at once, or null when its map has no collision data. An object stands where it was put. */
+export async function previewArea(map: string, area: Pick<GatherArea, "x" | "y" | "radius" | "max_nodes">): Promise<Array<{ x: number; y: number }> | null> {
+  if (area.radius === 0) return [{ x: area.x, y: area.y }];
+  if (!creatures.navGrids.get(map)) await creatures.wantNavGrids([map]);
+  const grid = creatures.navGrids.get(map);
+  return grid ? previewSpots(grid, area, area.max_nodes, Math.random).map(({ x, y }) => ({ x, y })) : null;
 }
 
-function editorWorld(admin: any): editor.EditorWorld {
-  return {
-    here: normMap(admin?.location?.map),
-    items: editorItems,
-    preview: async (map, area) => {
-      if (!creatures.navGrids.get(map)) await creatures.wantNavGrids([map]);
-      const grid = creatures.navGrids.get(map);
-      return grid ? previewSpots(grid, area, area.max_nodes, Math.random).map(({ x, y }) => ({ x, y })) : null;
-    },
-  };
+/** An activity, a rule set or an area was saved or deleted here: carried out here, and told to the region. */
+export async function areasChanged(by: string): Promise<void> {
+  await areasChangedHere();
+  void tellPeers("gathering-areas", { by });
 }
 
-/** One editor packet: answered to the admin; a change reloads the spawner and tells the other open editors. */
-export async function handleEditorPacket(admin: any, type: string, data: any): Promise<void> {
-  const wt = admin?.wt;
-  if (!wt) return;
-  const answer = await editor.handleEditorPacket(admin, type, data, editorWorld(admin));
-  if (answer.kind === "data") return send(wt, packetManager.gatheringEditorData(answer.data));
-  if (answer.kind === "preview") return send(wt, packetManager.gatheringEditorPreview({ spots: answer.spots, wanted: answer.wanted, note: answer.note }));
-  if (answer.denied) send(wt, packetManager.notify({ message: editor.DENIED }));
-  send(wt, packetManager.gatheringEditorResult({ ok: answer.ok, errors: answer.errors, fields: answer.fields, id: answer.id, notes: answer.notes, action: type, data: answer.data }));
-  if (!answer.changed) return;
-  await areasChangedHere(admin.username, admin.id);
-  void tellPeers("gathering-areas", { by: admin.username });
-}
-
-async function areasChangedHere(by: string, exceptId?: string): Promise<void> {
+async function areasChangedHere(): Promise<void> {
   try {
     await reloadAreas();
   } catch (error) {
     log.error(`[Gathering] Reloading the areas after an editor change failed: ${error}`);
   }
-  const updated = packetManager.gatheringEditorUpdated({ by });
-  for (const other of Object.values(playerCache.list()) as any[]) {
-    if (other?.wt && other.id !== exceptId && editor.mayHaveEditorOpen(other)) send(other.wt, updated);
-  }
 }
 
-onPeerNews("gathering-areas", (news) => {
-  return areasChangedHere(typeof news?.by === "string" ? news.by : "");
+onPeerNews("gathering-areas", async () => {
+  await Promise.all([forgetActivities(), forgetAreas()]);
+  await areasChangedHere();
 });
 
-export const canUseEditor = editor.canUseEditor;
-
-export default { init, reloadAreas, resyncPlayer, handleEditorPacket, canUseEditor, service, startGather, finishGather, spawner, sync, GATHER_CAST_MS };
+export default { init, reloadAreas, resyncPlayer, service, startGather, finishGather, remoteSnapshot, spawner, sync, areasChanged };

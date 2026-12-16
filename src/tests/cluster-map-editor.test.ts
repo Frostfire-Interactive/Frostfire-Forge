@@ -50,7 +50,7 @@ function node() {
     },
     getWorldMap: (name: string) => (name === "w" ? world : undefined),
     clearMapCache: (name: string) => done.push(["clearMapCache", name]),
-    fishing: { forgetMap: (name: string) => done.push(["forgetMap", name]) },
+    tiles: { forgetMap: (name: string) => done.push(["forgetMap", name]) },
     refreshWorldMap: async (name: string) => { done.push(["refreshWorldMap", name]); },
     syncMapFromAssetServer: async (name: string) => { done.push(["sync", name]); return true; },
     reloadMap: async (name: string) => { done.push(["reloadMap", name]); },

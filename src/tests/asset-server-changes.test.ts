@@ -318,9 +318,9 @@ describe("a map changed under this node's players", () => {
   test("has its caches here forgotten and its players load it again", async () => {
     const done: any[] = [];
     const history = new Map([["m", []], ["x", []]]);
-    const take = withNames(["clearMapCache", "fishing", "forgetMapGeometry", "editorEditHistory", "mapPropertiesCache", "clusterMapAdded", "refreshPlayersOnMap", "log"], `${fnOf(receiver, "export async function takeInMapChange(").replace("export ", "")}\nreturn takeInMapChange;`)({
+    const take = withNames(["clearMapCache", "tiles", "forgetMapGeometry", "editorEditHistory", "mapPropertiesCache", "clusterMapAdded", "refreshPlayersOnMap", "log"], `${fnOf(receiver, "export async function takeInMapChange(").replace("export ", "")}\nreturn takeInMapChange;`)({
       clearMapCache: (name: string) => done.push(["clearMapCache", name]),
-      fishing: { forgetMap: (name: string) => done.push(["fishing", name]) },
+      tiles: { forgetMap: (name: string) => done.push(["tiles", name]) },
       forgetMapGeometry: (name: string) => done.push(["geometry", name]),
       editorEditHistory: history,
       mapPropertiesCache: [{ name: "n.json", width: 10, height: 20, tileWidth: 32, tileHeight: 16 }],
@@ -329,7 +329,7 @@ describe("a map changed under this node's players", () => {
       log: quiet,
     });
     await take({ name: "m", added: false });
-    expect(done).toEqual([["clearMapCache", "m"], ["fishing", "m"], ["geometry", "m"], ["refresh", "m"]]);
+    expect(done).toEqual([["clearMapCache", "m"], ["tiles", "m"], ["geometry", "m"], ["refresh", "m"]]);
     expect([...history.keys()]).toEqual(["x"]);
     done.length = 0;
     // a new one joins the region's maps (cluster mode)

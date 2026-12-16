@@ -2,6 +2,15 @@ import packet from "../modules/packet";
 import type { TradeView } from "../systems/trades";
 import type { NodeTicket } from "./ticket";
 import type { MapZone } from "../modules/zones";
+import type { CraftProgress } from "./craftcast";
+import type { LineNews } from "./linecast";
+import type { TimingNews } from "./timingcast";
+import type { BodyUse } from "../systems/activities/bodies";
+import type { TileChoices } from "./tilecast";
+import type { PublicTiles } from "../systems/activities/tiles";
+import type { ProfessionsView } from "../systems/professionsview";
+import type { TrainerOffer } from "../systems/trainers";
+import type { TileEditorData } from "../systems/editors/tilerecords";
 import type { PortalPreviewData } from "../systems/dungeons/types";
 import { TICK_RATE } from "../services/tickrate";
 import { clientSettings } from "../systems/gamesettings/store";
@@ -263,7 +272,7 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "QUEST_MARKERS", data: { ...data, map: forClient(data.map) } })),
     ] as any[];
   },
-  npcGossip: (data: { npcId: number; name: string | null; gossipText: string | null; quests: QuestOffer[]; vendor?: boolean; innkeeper?: boolean }) => {
+  npcGossip: (data: { npcId: number; name: string | null; gossipText: string | null; quests: QuestOffer[]; vendor?: boolean; innkeeper?: boolean; trainer?: boolean }) => {
     return [
       packet.encode(JSON.stringify({ type: "NPC_GOSSIP", data })),
     ] as any[];
@@ -355,6 +364,7 @@ export const packetManager = {
             id: data.id,
             last_updated: data.last_updated,
             name: data.name || null,
+            subname: data.subname || null,
             location: {
               x: data.position.x,
               y: data.position.y,
@@ -375,6 +385,8 @@ export const packetManager = {
             innkeeper: data.innkeeper === true,
             // Whether the auction house is used through it, a reason to talk to it as well.
             auctioneer: data.auctioneer === true,
+            // Whether it teaches a profession, as well.
+            trainer: data.trainer === true || !!data.trainer_profession,
           },
         })
       )
@@ -692,21 +704,34 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "TILE_SOUNDS", data })),
     ] as any[];
   },
-  fishing: (data: { id: string; state: "cast" | "bite" | "reel" | "escape" | "catch" | "end"; x?: number; y?: number; item?: string; icon?: string | null; quality?: string }) => {
+  /** A player's line, as it goes (socket/linecast.ts). */
+  line: (data: { id: string } & LineNews) => {
     return [
-      packet.encode(JSON.stringify({ type: "FISHING", data })),
+      packet.encode(JSON.stringify({ type: "LINE", data })),
     ] as any[];
   },
-  /** Which tiles are fishable, by tileset key: sent at login and after every save. */
-  fishingTiles: (data: { tilesets: Record<string, number[]> }) => {
+  /** A player's timing bar, as it goes (socket/timingcast.ts): for them alone. */
+  timingBar: (data: TimingNews) => {
     return [
-      packet.encode(JSON.stringify({ type: "FISHING_TILES", data })),
+      packet.encode(JSON.stringify({ type: "TIMING_BAR", data })),
     ] as any[];
   },
-  /** The map editor's Fishing tab: every fishable tile with what it gives, and the material items to pick from. */
-  fishingEditorData: (data: { tiles: Record<string, Record<string, Array<{ item: string; chance: number }>>>; items: Array<{ name: string; image: string | null; quality: string | null }> }) => {
+  /** A tile can be used for more than one activity: the player picks. */
+  tileChoices: (data: TileChoices) => {
     return [
-      packet.encode(JSON.stringify({ type: "FISHING_EDITOR_DATA", data })),
+      packet.encode(JSON.stringify({ type: "TILE_CHOICES", data })),
+    ] as any[];
+  },
+  /** Which tiles can be used, and for what: sent at login and after every save. */
+  activityTiles: (data: PublicTiles) => {
+    return [
+      packet.encode(JSON.stringify({ type: "ACTIVITY_TILES", data })),
+    ] as any[];
+  },
+  /** The map editor's Activities tab: every marked tile, and what can be picked for one. */
+  tileActivityData: (data: TileEditorData) => {
+    return [
+      packet.encode(JSON.stringify({ type: "TILE_ACTIVITY_DATA", data })),
     ] as any[];
   },
   /** The footprints the map editor has set on tiles, all of them (systems/footprints.ts): sent at login and after a save. */
@@ -882,9 +907,9 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "TOGGLE_NPC_EDITOR", data: null })),
     ] as any[];
   },
-  npcList: (npcs: any[], quests?: Array<{ id: number; name: string }>, assets?: { spriteSheets: Record<string, Array<{ name: string; image: string | null }>>; icons: Array<{ name: string; image: string | null }>; items?: Array<{ name: string; icon: string | null; quality: string; sell_price: number; buy_price: number }> }) => {
+  npcList: (npcs: any[], quests?: Array<{ id: number; name: string }>, assets?: { spriteSheets: Record<string, Array<{ name: string; image: string | null }>>; icons: Array<{ name: string; image: string | null }>; items?: Array<{ name: string; icon: string | null; quality: string; sell_price: number; buy_price: number }>; professions?: Array<{ id: number; name: string; ranks: string[] }> }) => {
     return [
-      packet.encode(JSON.stringify({ type: "NPC_LIST", data: npcs, quests: quests || [], spriteSheets: assets?.spriteSheets || {}, icons: assets?.icons || [], items: assets?.items || [] })),
+      packet.encode(JSON.stringify({ type: "NPC_LIST", data: npcs, quests: quests || [], spriteSheets: assets?.spriteSheets || {}, icons: assets?.icons || [], items: assets?.items || [], professions: assets?.professions || [] })),
     ] as any[];
   },
   npcUpdated: (npc: any) => {
@@ -1096,6 +1121,42 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "MAILBOXES", data: { ...data, map: forClient(data.map) } })),
     ] as any[];
   },
+  /** Where the crafting stations of a map stand, what each kind is drawn with, and how near one has to be to craft there. */
+  craftStations: (data: { map: string; stations: Array<{ x: number; y: number; station: string }>; kinds: Array<{ id: string; label: string; spriteUrl: string; size: number }>; range: number }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "CRAFT_STATIONS", data: { ...data, map: forClient(data.map) } })),
+    ] as any[];
+  },
+  /** What a station offers its player: the recipes they know there, with what they hold of each material. */
+  craftRecipes: (data: { station: string; label: string; recipes: any[]; countMax: number }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "CRAFT_RECIPES", data })),
+    ] as any[];
+  },
+  /** How a craft went: made, or why not. */
+  craftResult: (data: { ok: boolean; message: string }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "CRAFT_RESULT", data })),
+    ] as any[];
+  },
+  /** How far a count being made is; `active` false once it has ended. */
+  craftProgress: (data: CraftProgress) => {
+    return [
+      packet.encode(JSON.stringify({ type: "CRAFT_PROGRESS", data })),
+    ] as any[];
+  },
+  /** A player's professions, the recipes they know and what each recipe item asks for. */
+  professions: (data: ProfessionsView) => {
+    return [
+      packet.encode(JSON.stringify({ type: "PROFESSIONS", data })),
+    ] as any[];
+  },
+  /** What a trainer teaches the player: this opens their trainer window, or brings it up to date. */
+  trainerOffers: (data: { npcId: number; name: string | null; profession: string; skill: number | null; cap: number; range: number; offers: TrainerOffer[] }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "TRAINER_OFFERS", data })),
+    ] as any[];
+  },
   /** A player's mail, the newest first: this opens their mail window, or brings it up to date. */
   mailInbox: (data: { mail: any[]; postage: number; itemsMax: number; subjectMax: number; bodyMax: number }) => {
     return [
@@ -1144,6 +1205,34 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "TOGGLE_MAILBOX_EDITOR", data: null })),
     ] as any[];
   },
+  /** Opens the profession editor (/professions), or closes it. */
+  toggleProfessionEditor: () => {
+    return [
+      packet.encode(JSON.stringify({ type: "TOGGLE_PROFESSION_EDITOR", data: null })),
+    ] as any[];
+  },
+  professionEditorData: (data: any) => {
+    return [
+      packet.encode(JSON.stringify({ type: "PROFESSION_EDITOR_DATA", data })),
+    ] as any[];
+  },
+  professionEditorResult: (data: { ok: boolean; errors: string[]; fields?: Record<string, string>; id?: number | null; notes: string[]; action?: string; data: any }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "PROFESSION_EDITOR_RESULT", data })),
+    ] as any[];
+  },
+  /** Where the nodes of the gathering area being edited would stand. */
+  professionEditorSpots: (data: { spots: Array<{ x: number; y: number }>; wanted: number; note: string | null }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "PROFESSION_EDITOR_PREVIEW_SPOTS", data })),
+    ] as any[];
+  },
+  /** Someone saved in the profession editor: an open one asks for its data again. */
+  professionEditorUpdated: (data: { by: string }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "PROFESSION_EDITOR_UPDATED", data })),
+    ] as any[];
+  },
   mailboxEditorData: (data: any) => {
     return [
       packet.encode(JSON.stringify({ type: "MAILBOX_EDITOR_DATA", data })),
@@ -1160,7 +1249,7 @@ export const packetManager = {
     ] as any[];
   },
   /** Gathering nodes coming into view (systems/gathering). */
-  gatherNodeSpawn: (nodes: Array<{ id: number; x: number; y: number; item: string; icon: string | null; size: number }>) => {
+  gatherNodeSpawn: (nodes: Array<{ id: number; x: number; y: number; item: string; icon: string | null; size: number; reach: number }>) => {
     return [
       packet.encode(JSON.stringify({ type: "GATHER_NODE_SPAWN", data: { nodes } })),
     ] as any[];
@@ -1168,32 +1257,6 @@ export const packetManager = {
   gatherNodeDespawn: (ids: number[]) => {
     return [
       packet.encode(JSON.stringify({ type: "GATHER_NODE_DESPAWN", data: { ids } })),
-    ] as any[];
-  },
-  /** Opens the gathering editor (/gathering), or closes it. */
-  toggleGatheringEditor: () => {
-    return [
-      packet.encode(JSON.stringify({ type: "TOGGLE_GATHERING_EDITOR", data: null })),
-    ] as any[];
-  },
-  gatheringEditorData: (data: any) => {
-    return [
-      packet.encode(JSON.stringify({ type: "GATHERING_EDITOR_DATA", data })),
-    ] as any[];
-  },
-  gatheringEditorPreview: (data: { spots: Array<{ x: number; y: number }>; wanted: number; note: string | null }) => {
-    return [
-      packet.encode(JSON.stringify({ type: "GATHERING_EDITOR_PREVIEW_SPOTS", data })),
-    ] as any[];
-  },
-  gatheringEditorResult: (data: { ok: boolean; errors: string[]; fields?: Record<string, string>; id: number | null; notes: string[]; action?: string; data: any }) => {
-    return [
-      packet.encode(JSON.stringify({ type: "GATHERING_EDITOR_RESULT", data })),
-    ] as any[];
-  },
-  gatheringEditorUpdated: (data: { by: string }) => {
-    return [
-      packet.encode(JSON.stringify({ type: "GATHERING_EDITOR_UPDATED", data })),
     ] as any[];
   },
   /** An achievement was just earned (systems/achievements): the earner's popup. */
@@ -1299,6 +1362,12 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "CREATURE_LOOTABLE", data })),
     ] as any[];
   },
+  /** What a player can do on a dead creature (systems/activities/bodies.ts). */
+  creatureUses: (data: { id: number; uses: BodyUse[] }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "CREATURE_USES", data })),
+    ] as any[];
+  },
   creatureLootContents: (data: { id: number; items: any[]; copper: number }) => {
     return [
       packet.encode(JSON.stringify({ type: "CREATURE_LOOT_CONTENTS", data })),
@@ -1310,7 +1379,7 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "LOOT_RECEIVED", data })),
     ] as any[];
   },
-  creatureXp: (data: { creatureId: number; amount: number }) => {
+  creatureXp: (data: { creatureId: number | null; amount: number }) => {
     return [
       packet.encode(JSON.stringify({ type: "CREATURE_XP", data })),
     ] as any[];

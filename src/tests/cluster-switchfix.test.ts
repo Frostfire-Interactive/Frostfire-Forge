@@ -7,12 +7,8 @@ mock.module("../controllers/sqldatabase", () => databaseModule({ default: async 
 
 const { resumeSelfSpawn, recoverResumedWalk, waitFor, RESUME_WALK_WAIT_MS, RESUME_WALK_RECOVER_MS } = await import("../socket/arrival");
 
-// The same naming as getAnimationNameForDirection (receiver.ts), which a test cannot import.
-const nameOf = (direction: string, walking: boolean, mounted: boolean, mountType: string | undefined, casting: boolean) => {
-  if (casting) return `player_${walking ? "cast_walk" : "cast_idle"}_${direction}.png`;
-  const action = walking ? "walk" : "idle";
-  return mounted ? `mount_${mountType || "unicorn"}_${action}_${direction}.png` : `player_${action}_${direction}.png`;
-};
+const { playerAnimation: nameOf } = await import("../systems/activities/animations");
+
 const at = (extra: any = {}) => ({ location: { position: { x: 640, y: 480, direction: "right" } }, ...extra });
 
 test("a resumed walk spawns walking, at the current point", () => {

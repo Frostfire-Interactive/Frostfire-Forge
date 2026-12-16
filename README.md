@@ -1280,6 +1280,17 @@ import { listener } from "@engine/systems/events";
 | `onPlayerLootDespawned` | `{ player, itemName, quantity, mapName, x, y }` | After loot despawns from the ground (timeout or cleanup). |
 | `onPlayerLootRetrieved` | `{ player, itemName, quantity, mapName, x, y }` | After a player picks up loot. |
 
+##### Crafting and Professions
+
+| Event | Payload | When |
+|-------|---------|------|
+| `onItemCrafted` | `{ username, recipe, item, quantity, profession }` | After something is made and is in the player's bags. `profession` is the recipe's, or null. A count fires once for each craft that takes time. |
+| `onGatherCompleted` | `{ player, item, quantity }` | After an activity at a node gives an item and it is in the player's bags. Fires once for each kind of item. What is done on tiles (fishing among it), on dead creatures or anywhere sends `onActivityCompleted` only. |
+| `onActivityCompleted` | `{ player, activity, profession, items }` | After an activity succeeds: at a node or an object, on a tile, on a dead creature, anywhere, or at a station. `activity` is its name, `profession` the name of the one its rule set or recipe asks for, or null, and `items` what it gave. |
+| `onProfessionLearned` | `{ username, profession, rank }` | After a rank of a profession is trained. The first one is learning the profession. |
+| `onProfessionSkillUp` | `{ username, profession, skill }` | After a player's skill rises to `skill`. |
+| `onProfessionDropped` | `{ username, profession }` | After a player gives up a profession. |
+
 ##### Quests
 
 | Event | Payload | When |

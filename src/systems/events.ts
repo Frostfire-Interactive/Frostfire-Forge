@@ -88,6 +88,15 @@ export const Events = {
     QUEST_ABANDONED: "onQuestAbandoned",
     // Achievements (systems/achievements) count these; plugins may listen too.
     GATHER_COMPLETED: "onGatherCompleted",
+    // A try at an activity succeeded (systems/activities), once it is written, whatever number of items it gave.
+    ACTIVITY_COMPLETED: "onActivityCompleted",
+    // Something was made at a crafting station (systems/crafting.ts), once it is written.
+    ITEM_CRAFTED: "onItemCrafted",
+    // Professions (systems/professions.ts), each once it is written: a rank trained (the first is learning the
+    // profession), a profession given up, and skill gained.
+    PROFESSION_LEARNED: "onProfessionLearned",
+    PROFESSION_DROPPED: "onProfessionDropped",
+    PROFESSION_SKILL_UP: "onProfessionSkillUp",
     COLLECTABLE_ADDED: "onCollectableAdded",
     CUTSCENE_STARTED: "onCutsceneStarted",
     CUTSCENE_ENDED: "onCutsceneEnded",
@@ -317,11 +326,27 @@ export interface PlayerLootEvent {
     y: number;
 }
 
-/** A gather succeeded: the items are in the player's bags (socket/receiver.ts castGather). */
+/** Something was made at a crafting station (systems/crafting.ts), once it is written. */
+export interface ItemCraftedEvent {
+    username: string;
+    recipe: string;
+    item: string;
+    quantity: number;
+}
+
+/** A gather succeeded: one of the items it put in the player's bags (socket/receiver.ts castGather). */
 export interface GatherCompletedEvent {
     player: any;
     item: string;
     quantity: number;
+}
+
+/** A try at an activity succeeded: everything it gave. `profession`: the one it was done by, if any. */
+export interface ActivityCompletedEvent {
+    player: any;
+    activity: string;
+    profession: string | null;
+    items: Array<{ item: string; quantity: number }>;
 }
 
 /** Something was added to a player's collectables (systems/collectables.ts), once it is written. */

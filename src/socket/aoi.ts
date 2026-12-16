@@ -1,3 +1,4 @@
+import { playerAnimation, poseOf } from "../systems/activities/animations";
 import AOI_CONFIG from "../config/aoi.json";
 import log from "../modules/logger";
 import { notePoseViewer, notePoseRelay, notePoseDatagram } from "./posestats";
@@ -1382,25 +1383,8 @@ export async function syncPartyLayers(
             const spawnedPlayer = entityById(spawnData.id);
             if (spawnedPlayer && spawnedPlayer.location?.position?.direction) {
 
-              const direction = spawnedPlayer.location.position.direction;
-              const walking = spawnedPlayer.moving || false;
-              const mounted = spawnedPlayer.mounted || false;
-              const mountType = spawnedPlayer.mount_type || "unicorn";
-              const casting = spawnedPlayer.casting || false;
-
-              let animationName: string;
-
-              if (casting) {
-                const castAction = walking ? "cast_walk" : "cast_idle";
-                animationName = `player_${castAction}_${direction}.png`;
-              } else if (mounted) {
-                const action = walking ? "walk" : "idle";
-                animationName = `mount_${mountType}_${action}_${direction}.png`;
-              } else {
-                const action = walking ? "walk" : "idle";
-                animationName = `player_${action}_${direction}.png`;
-              }
-
+              const { location, moving, mounted, mount_type } = spawnedPlayer;
+              const animationName = playerAnimation(location.position.direction, !!moving, !!mounted, mount_type, poseOf(spawnedPlayer));
               await sendAnimationToFn(player.wt, animationName, spawnedPlayer.id);
             }
           }
@@ -1549,24 +1533,8 @@ export async function condenseLayers(
               // A mirror that came into view is drawn too.
               const spawnedPlayer = entityById(spawnData.id);
               if (spawnedPlayer && spawnedPlayer.location?.position?.direction) {
-                const direction = spawnedPlayer.location.position.direction;
-                const walking = spawnedPlayer.moving || false;
-                const mounted = spawnedPlayer.mounted || false;
-                const mountType = spawnedPlayer.mount_type || "unicorn";
-                const casting = spawnedPlayer.casting || false;
-
-                let animationName: string;
-                if (casting) {
-                  const castAction = walking ? "cast_walk" : "cast_idle";
-                  animationName = `player_${castAction}_${direction}.png`;
-                } else if (mounted) {
-                  const action = walking ? "walk" : "idle";
-                  animationName = `mount_${mountType}_${action}_${direction}.png`;
-                } else {
-                  const action = walking ? "walk" : "idle";
-                  animationName = `player_${action}_${direction}.png`;
-                }
-
+                const { location, moving, mounted, mount_type } = spawnedPlayer;
+                const animationName = playerAnimation(location.position.direction, !!moving, !!mounted, mount_type, poseOf(spawnedPlayer));
                 await sendAnimationToFn(player.wt, animationName, spawnedPlayer.id);
               }
             }
