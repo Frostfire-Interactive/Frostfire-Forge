@@ -82,7 +82,17 @@ export interface SyncPlayer {
   x: number;
   y: number;
   radius: number;
+  /** A ghost's sight (systems/ghostsight.ts): only creatures inside it are shown. None: no limit. */
+  sight?: { x: number; y: number; r2: number } | null;
 }
+
+const inSightOf = (player: SyncPlayer, x: number, y: number): boolean => {
+  const s = player.sight;
+  if (!s) return true;
+  const dx = x - s.x;
+  const dy = y - s.y;
+  return dx * dx + dy * dy <= s.r2;
+};
 
 export interface SyncDeps {
   registry: CreatureRegistry;
@@ -188,12 +198,12 @@ export class CreatureSync {
 
     const nearby = this.deps.registry
       .queryRadius(player.map, player.x, player.y, player.radius)
-      .filter((c) => visibleOnLayer(c, player.layerId));
+      .filter((c) => visibleOnLayer(c, player.layerId) && inSightOf(player, c.x, c.y));
     const exitR = player.radius * SYNC_EXIT_HYSTERESIS;
     const exitR2 = exitR * exitR;
     const { enter, exit } = diffVisibility(state.ids, nearby, (id) => {
       const c = this.deps.registry.get(id);
-      if (!c || c.map !== player.map || !visibleOnLayer(c, player.layerId)) return false;
+      if (!c || c.map !== player.map || !visibleOnLayer(c, player.layerId) || !inSightOf(player, c.x, c.y)) return false;
       const dx = c.x - player.x;
       const dy = c.y - player.y;
       return dx * dx + dy * dy <= exitR2;

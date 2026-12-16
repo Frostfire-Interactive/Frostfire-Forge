@@ -162,6 +162,7 @@ function apply(rows: Row[]): void {
   numbersTaken = true;
   ctx.maxLevel = Number(nextValues.maxLevel) || 0;
   for (const d of SETTINGS) if (d.kind === "formula") take(d.key);
+  for (const d of SETTINGS) if (d.kind === "sheet") take(d.key);
 
   values = nextValues;
   formulas = nextFormulas;
@@ -246,7 +247,15 @@ export function setting(key: string): number {
   const def = defOf(key);
   if (!def) throw new Error(`Unknown game setting "${key}".`);
   if (def.kind === "formula") throw new Error(`Game setting "${key}" is a formula; use formula().`);
+  if (def.kind === "sheet") throw new Error(`Game setting "${key}" is a sprite sheet; use sheetSetting().`);
   return Number(values[key] ?? def.default);
+}
+
+/** A sprite sheet setting: the sheet's name, or "" when none is picked. */
+export function sheetSetting(key: string): string {
+  const def = defOf(key);
+  if (!def || def.kind !== "sheet") throw new Error(`Game setting "${key}" is not a sprite sheet.`);
+  return String(values[key] ?? def.default);
 }
 
 /** Formulas whose result goes into an INT column of the stats table, so it is held to that column at run time. */

@@ -460,6 +460,8 @@ export const packetManager = {
             ...(data.combat ? { combat: true } : {}),
             ...(data.arrived ? { arrived: true } : {}),
             corpse: corpseForClient(data.corpse || null),
+            // A ghost's own Spirit Healer (the graveyard it was sent to): only it is shown one, only there.
+            ...(data.spiritHealer ? { spiritHealer: { ...data.spiritHealer, map: forClient(data.spiritHealer.map) } } : {}),
             stats: shownStats(data.stats),
             sprite: data.sprite,
             mounted: data.mounted,
@@ -1093,6 +1095,18 @@ export const packetManager = {
   playerGhost: (data: any) => {
     return [
       packet.encode(JSON.stringify({ type: "PLAYER_GHOST", data: data && "map" in data ? { ...data, map: forClient(data.map) } : data })),
+    ] as any[];
+  },
+  /** A ghost's own Spirit Healer (where it stands and what it wears), sent again when its look is changed. */
+  spiritHealer: (data: { map: string; x: number; y: number; sprite: unknown } | null) => {
+    return [
+      packet.encode(JSON.stringify({ type: "SPIRIT_HEALER", data: data ? { ...data, map: forClient(data.map) } : null })),
+    ] as any[];
+  },
+  /** The screen goes black over `ms` before a jump on the same map; the client fades back in at the new spot. */
+  warpFade: (data: { ms: number }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "WARP_FADE", data })),
     ] as any[];
   },
   reviveOffer: (data: any) => {

@@ -19,6 +19,7 @@ import { forgetProfessions } from "../../systems/professions";
 import { forgetStationKinds } from "../../systems/stationkinds";
 import * as mountEditor from "../../systems/mounteditor";
 import * as gameSettingsEditor from "../../systems/gamesettingseditor";
+import { listSpriteSheets } from "../../systems/creatures/editor";
 import * as playerEditor from "../../systems/playereditor";
 import * as questEditor from "../../systems/quests/editor";
 import * as spellEditor from "../../systems/spelleditor";
@@ -55,7 +56,7 @@ import { packetManager } from "../packet_manager";
 import { respawnMapChests } from "../../systems/placedchestsglue";
 import { saveMapChunks, saveMapProperties, applyChunksWithRebase, reloadMap, syncMapFromAssetServer } from "../../modules/assetloader";
 import { serverFetch } from "../../modules/https_servers.ts";
-import { activeEditorsByMap, despawnBatchQueue, editorEditHistory, filterPlayersByMap, professionEditorWorld, mailboxEditorWorld, mapPropertiesCache, maps, placePlayer, runForControlPanel, sendCraftStations, sendMailboxes, sendPacket, spawnBatchQueue, transitionPlayerToMap } from "../receiver";
+import { activeEditorsByMap, despawnBatchQueue, editorEditHistory, filterPlayersByMap, professionEditorWorld, mailboxEditorWorld, mapPropertiesCache, maps, placePlayer, runForControlPanel, sendCraftStations, sendMailboxes, sendPacket, spawnBatchQueue, spiritHealerFor, spiritHealerSprite, transitionPlayerToMap } from "../receiver";
 import type { PacketContext } from "./context";
 import { COPY_EDITOR_NOTICE, editorRefusedInCopy } from "../../systems/dungeons/rules";
 import { applyZones, sizeAfterSave, zonesForSave, type MapZone } from "../../modules/zones";
@@ -170,10 +171,20 @@ const editorNudges = {
 export type EditorKind = keyof typeof editorNudges;
 
 /** A game setting loaded, saved here or saved on another node: every player here gets the live values the client mirrors. */
+let spiritHealerLook = "";
 onSettingsChanged(() => {
   const settings = packetManager.gameSettings(clientSettings());
+  // The Spirit Healer's look changed: every ghost here sees its own healer in the new one at once.
+  const look = JSON.stringify(spiritHealerSprite());
+  const restyled = look !== spiritHealerLook;
+  spiritHealerLook = look;
   for (const other of Object.values(playerCache.list()) as any[]) {
-    if (other?.wt) sendPacket(other.wt, settings);
+    if (!other?.wt) continue;
+    sendPacket(other.wt, settings);
+    if (restyled && other.isGhost) {
+      const healer = spiritHealerFor(other);
+      if (healer) sendPacket(other.wt, packetManager.spiritHealer(healer));
+    }
   }
 });
 
@@ -809,7 +820,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         // The handler checks permission first, on every one of these, not just on /gamesettings.
         const result = await gameSettingsEditor.handleEditorPacket(currentPlayer, type, data);
         if (result.kind === "data") {
-          sendPacket(wt, packetManager.gameSettingsEditorData(result.data));
+          // The sheets a sprite sheet setting is picked from, as the NPC editor offers them.
+          const spriteSheets = await listSpriteSheets().catch(() => ({}));
+          sendPacket(wt, packetManager.gameSettingsEditorData({ ...result.data, spriteSheets }));
           break;
         }
         if (result.denied) sendPacket(wt, packetManager.notify({ message: gameSettingsEditor.DENIED }));

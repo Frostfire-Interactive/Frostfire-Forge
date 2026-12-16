@@ -38,7 +38,7 @@ import player, { clearMapCache } from "../systems/player";
 import skeletons from "../systems/skeletons";
 import { nextEntityId } from "../cluster/entityids";
 import { packetManager } from "./packet_manager";
-import { bumpStateRevision, defaultMap, despawnBatchQueue, editorEditHistory, forceStopPlayerMovement, mapPropertiesCache, maps, placePlayer, ownedByAnotherNode, resyncNpcChunks, sendPacket, spawnBatchQueue, stateRevision, transitionPlayerToMap } from "./receiver";
+import { bumpStateRevision, defaultMap, despawnBatchQueue, editorEditHistory, fadeOutForWarp, forceStopPlayerMovement, mapPropertiesCache, maps, placePlayer, ownedByAnotherNode, resyncNpcChunks, sendPacket, spawnBatchQueue, stateRevision, transitionPlayerToMap } from "./receiver";
 
 const NESTED = ["collision", "nopvp"] as const;
 
@@ -110,7 +110,8 @@ export async function sendToPortal(target: any): Promise<void> {
         arriveAt: (p, map, at) => player.arriveAt(p.id, map, at),
         place: (p, map, x, y) => {
             markPortalArrival(p, Date.now());
-            return placePlayer(p, map, x, y);
+            // Out through the portal: a return to a spot on this same map fades to black as a warp does.
+            return placePlayer(p, map, x, y, { fade: true });
         },
         warn: (message) => log.warn(message),
     }, target);
@@ -216,6 +217,8 @@ async function teleportPlayer(p: any, spot: PortalSpot): Promise<boolean> {
         await transitionPlayerToMap(p, spot.map, at, p.wt, spawnBatchQueue, despawnBatchQueue);
         return true;
     }
+    // A place on this same map has no loading screen: the screen fades to black, then the player is moved.
+    await fadeOutForWarp(p);
     await handleMapChangeAOI(p, spot.map, at, spawnBatchQueue, despawnBatchQueue);
     p.location.position.direction = direction;
     bumpStateRevision();

@@ -1548,7 +1548,7 @@ import * as tiles from "../systems/activities/tiles";
 import type { Attempt, Written } from "../systems/activities/attempt";
 import { checkBars, forgetBar } from "./timingcast";
 import { castingLine, checkLines, dropLine, forgetLine, type LineNews } from "./linecast";
-import { setting } from "../systems/gamesettings/store";
+import { setting, sheetSetting } from "../systems/gamesettings/store";
 import { castTile, type TileHooks } from "./tilecast";
 import { castAnywhere, castBody, type BodyHooks } from "./bodycast";
 import footprints from "../systems/footprints";
@@ -2948,6 +2948,11 @@ export async function transitionPlayerToMap(
       isGuest: p.isGuest,
       isStealth: p.isStealth,
       isNoclip: p.isNoclip,
+      // A ghost changing map (out of a cave, or back to its body) stays one there, and keeps its body's marker.
+      isDead: p.isDead || false,
+      isGhost: p.isGhost || false,
+      corpse: p.corpse || null,
+      spiritHealer: spiritHealerFor(p),
       stats: p.stats || {},
       animation: null,
       spriteData,
@@ -3110,7 +3115,22 @@ export async function teleportPlayerWrapper(playerObj: any, mapName: string, x: 
   );
 }
 
-export async function placePlayer(playerObj: any, mapName: string, x: number, y: number): Promise<void> {
+/**
+ * ms: how long the screen takes to go black before a jump on the same map (a warp or portal that leads there). A move to
+ * another map has the loading screen or its own fade instead.
+ */
+export const WARP_FADE_MS = 300;
+
+/** Stops the player and fades their screen to black, resolving once it is black: the jump on the same map comes next. */
+export async function fadeOutForWarp(playerObj: any): Promise<void> {
+  const wt = playerObj?.wt;
+  if (!wt) return;
+  if (playerObj.moving || gameLoop.isPlayerMoving(playerObj.id)) await forceStopPlayerMovement(playerObj);
+  sendPacket(wt, packetManager.warpFade({ ms: WARP_FADE_MS }));
+  await new Promise((resolve) => setTimeout(resolve, WARP_FADE_MS));
+}
+
+export async function placePlayer(playerObj: any, mapName: string, x: number, y: number, options?: { fade?: boolean }): Promise<void> {
   const wt = playerObj.wt;
   if (!wt) return;
   const destMap = String(mapName).replace(".json", "");
@@ -3119,6 +3139,7 @@ export async function placePlayer(playerObj: any, mapName: string, x: number, y:
     await teleportPlayerWrapper(playerObj, mapName, x, y);
     return;
   }
+  if (options?.fade) await fadeOutForWarp(playerObj);
   const direction = playerObj.location.position?.direction || "down";
   playerObj.location.position = {
     ...playerObj.location.position,
@@ -3780,6 +3801,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
         mounted: currentPlayer.mounted === true,
         ghostTeleportPending: currentPlayer.ghostTeleportPending || false,
         corpse: currentPlayer.corpse || null,
+        spiritHealer: spiritHealerFor(currentPlayer),
         stats: currentPlayer.stats || {},
         animation: null,
         spriteData: spriteDataForSelf,
@@ -4472,27 +4494,75 @@ export function checkGhostReviveProximity(player: any): void {
   // Between offer and hide radius: sticky, neither offer nor re-arm.
 }
 
-export function findGraveyardSpawn(mapName: string, x: number, y: number): { x: number; y: number } {
-  const mapProps = mapPropertiesCache.find((m: any) => m.name === `${mapName}.json`);
-  if (mapProps?.graveyards && Array.isArray(mapProps.graveyards) && mapProps.graveyards.length > 0) {
-    let closest = mapProps.graveyards[0];
-    let closestDistance = Math.sqrt(
-      Math.pow(x - closest.position.x, 2) + Math.pow(y - closest.position.y, 2)
-    );
-    for (const graveyard of mapProps.graveyards) {
-      const distance = Math.sqrt(
-        Math.pow(x - graveyard.position.x, 2) + Math.pow(y - graveyard.position.y, 2)
-      );
-      if (distance < closestDistance) {
-        closestDistance = distance;
-        closest = graveyard;
-      }
+const mapPropsOf = (mapName: string): any =>
+  mapPropertiesCache.find((m: any) => m.name === `${String(mapName).replace(".json", "")}.json`);
+
+function nearestGraveyard(mapProps: any, x: number, y: number): { x: number; y: number } | null {
+  const graveyards = Array.isArray(mapProps?.graveyards) ? mapProps.graveyards : [];
+  let closest: any = null;
+  let closestDistance = Infinity;
+  for (const graveyard of graveyards) {
+    if (!graveyard?.position) continue;
+    const distance = (x - graveyard.position.x) ** 2 + (y - graveyard.position.y) ** 2;
+    if (distance < closestDistance) {
+      closestDistance = distance;
+      closest = graveyard;
     }
-    return { x: Math.round(closest.position.x), y: Math.round(closest.position.y) };
   }
-  const defaultMapProps = mapPropertiesCache.find((m: any) => m.name === `${defaultMap}.json`);
-  if (defaultMapProps?.spawn) return { x: Math.round(defaultMapProps.spawn.x), y: Math.round(defaultMapProps.spawn.y) };
+  return closest ? { x: Math.round(closest.position.x), y: Math.round(closest.position.y) } : null;
+}
+
+/**
+ * Where a released spirit goes: the nearest graveyard on its own map. A map with none (a cave) sends it out through
+ * its nearest warp to a map that has graveyards, to the graveyard nearest where that warp comes out. With neither, the
+ * default map's spawn, on the default map (never the other map's coordinates on this one).
+ */
+/**
+ * The Spirit Healer a ghost may be resurrected by: the one at the graveyard its spirit was sent to, worked out again
+ * from where its body lies (the same graveyard after a relog). Null for anyone who is not a ghost with a body.
+ */
+export function spiritHealerFor(player: any): { map: string; x: number; y: number; sprite: unknown } | null {
+  const corpse = player?.isGhost ? player.corpse : null;
+  if (!corpse || typeof corpse.x !== "number" || typeof corpse.y !== "number" || !corpse.map) return null;
+  const spot = findGraveyardSpawn(corpse.map, corpse.x, corpse.y);
+  return spot ? { ...spot, sprite: spiritHealerSprite() } : null;
+}
+
+/** The sheets the Spirit Healer wears (game settings), as an NPC's; null when none is picked. */
+export function spiritHealerSprite(): unknown {
+  const body = sheetSetting("spiritHealerBody");
+  const head = sheetSetting("spiritHealerHead");
+  if (!body && !head) return null;
+  return getNpcSpriteLayers({ sprite_type: "animated", sprite_body: body || null, sprite_head: head || null });
+}
+
+export function findGraveyardSpawn(mapName: string, x: number, y: number): { map: string; x: number; y: number } {
+  const here = String(mapName).replace(".json", "");
+  const mapProps = mapPropsOf(here);
+  const onThisMap = nearestGraveyard(mapProps, x, y);
+  if (onThisMap) return { map: here, ...onThisMap };
+
+  let viaWarp: { map: string; x: number; y: number } | null = null;
+  let warpDistance = Infinity;
+  for (const warp of Array.isArray(mapProps?.warps) ? mapProps.warps : []) {
+    const to = String(warp?.map ?? "").replace(".json", "");
+    if (!to || to === here || !warp.position) continue;
+    const exit = nearestGraveyard(mapPropsOf(to), Number(warp.x), Number(warp.y));
+    if (!exit) continue;
+    const cx = warp.position.x + (warp.size?.width ?? 0) / 2;
+    const cy = warp.position.y + (warp.size?.height ?? 0) / 2;
+    const distance = (x - cx) ** 2 + (y - cy) ** 2;
+    if (distance < warpDistance) {
+      warpDistance = distance;
+      viaWarp = { map: to, ...exit };
+    }
+  }
+  if (viaWarp) return viaWarp;
+
+  const defaultMapProps = mapPropsOf(defaultMap);
+  if (defaultMapProps?.spawn) return { map: defaultMap, x: Math.round(defaultMapProps.spawn.x), y: Math.round(defaultMapProps.spawn.y) };
   return {
+    map: defaultMap,
     x: defaultMapProps ? Math.round((defaultMapProps.width * defaultMapProps.tileWidth) / 2) : 0,
     y: defaultMapProps ? Math.round((defaultMapProps.height * defaultMapProps.tileHeight) / 2) : 0,
   };

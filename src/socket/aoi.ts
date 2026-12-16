@@ -18,6 +18,7 @@ import { entityById, playerLayer } from "../cluster/mirrors";
 import { isRecentAttacker } from "../cluster/attackers";
 import { forgetLook, holdsLook, noteLook } from "./looks";
 import { inParty } from "./partystate.ts";
+import { ghostSight, inSight } from "../systems/ghostsight";
 
 const AOI_EXIT_HYSTERESIS = (AOI_CONFIG as any).EXIT_HYSTERESIS ?? 1.25;
 
@@ -183,12 +184,24 @@ function filterPlayersByDistance(
 
     const dx = player.location.position.x - sourcePos.x;
     const dy = player.location.position.y - sourcePos.y;
-    if (dx * dx + dy * dy <= radiusSquared) {
+    if (dx * dx + dy * dy <= radiusSquared && ghostMaySee(sourcePlayer, player)) {
       result.push(player);
     }
   }
 
   return result;
+}
+
+/**
+ * Whether `viewer` may be shown `other` at all: a ghost only sees players near its body (systems/ghostsight.ts), its
+ * party and other ghosts always.
+ */
+function ghostMaySee(viewer: any, other: any): boolean {
+  const sight = ghostSight(viewer);
+  if (!sight) return true;
+  if (String(other.id) === String(viewer.id) || other.isGhost || inParty(viewer, other.username)) return true;
+  const pos = other.location?.position;
+  return !!pos && inSight(sight, pos.x, pos.y);
 }
 
 function isPriorityFor(viewer: any, other: any): boolean {
@@ -277,6 +290,7 @@ function evictFarthestFor(
 }
 
 function keepsInView(viewer: any, target: any): boolean {
+  if (!ghostMaySee(viewer, target)) return false;
   const layerId = viewer.aoi?.layerId;
   if (!layerId || layerId !== target.aoi?.layerId) return false;
   if (!viewer.location || !target.location) return false;
@@ -479,7 +493,7 @@ export async function updatePlayerAOI(
           const ex = other.location.position.x - currentPos.x;
           const ey = other.location.position.y - currentPos.y;
           const d2 = ex * ex + ey * ey;
-          if (d2 <= exitRadiusSq) {
+          if (d2 <= exitRadiusSq && ghostMaySee(player, other)) {
             inBand.push({ id: id as string, d2, priority: isPriorityFor(player, other) });
             continue;
           }
@@ -525,6 +539,8 @@ export async function updatePlayerAOI(
       // Already seen by the entered player: nothing to add or spawn again.
       const enteredSet = enteredPlayer.aoi?.playersInAOI;
       if (enteredSet?.has(player.id)) continue;
+      // A ghost does not see `player` from where it is (away from its body), however near.
+      if (!ghostMaySee(enteredPlayer, player)) continue;
 
       const seenBack = !enteredSet || enteredSet.size < cap || isPriorityFor(enteredPlayer, player) ||
         evictFarthestFor(enteredPlayer, player, spawnBatchQueue, despawnBatchQueue);
@@ -610,7 +626,7 @@ export async function updatePlayerAOI(
     for (const viewerId of [...aoiReverse.getViewers(player.id)]) {
       if (viewerId === String(player.id)) continue;
       const viewer = playerCache.get(viewerId);
-      if (newAOISet.has(viewer?.id ?? viewerId)) continue;
+      if (newAOISet.has(viewer?.id ?? viewerId) && (!viewer || ghostMaySee(viewer, player))) continue;
       if (viewer?.aoi && !wholesaleChange && keepsInView(viewer, player)) continue;
 
       aoiReverse.removeViewer(player.id, viewerId);
@@ -939,6 +955,8 @@ export function broadcastToAOIAtPosition(
     (p) => p.aoi?.aoiRadius || AOI_CONFIG.DEFAULT_RADIUS
   );
   for (const p of viewers) {
+    // A ghost is not told of what happens away from its body.
+    if (!inSight(ghostSight(p), x, y)) continue;
     if (options?.bestEffort) sendPacketBestEffort(p.wt, packetData);
     else sendPacket(p.wt, packetData);
   }

@@ -1,3 +1,4 @@
+import { ghostSight } from "../ghostsight";
 import AOI_CONFIG from "../../config/aoi.json";
 import { clusterBlocks, onBlocksChanged, reportCreaturesFrom, spawnsHere, usePeerDeathHandlers } from "../../cluster";
 import { blockAt } from "../../cluster/blocks";
@@ -110,6 +111,7 @@ function resolvePlayer(id: string): SyncPlayer | null {
     x: pos.x,
     y: pos.y,
     radius: p.wt.data?.creatureRadius || p.aoi?.aoiRadius || (AOI_CONFIG as any).DEFAULT_RADIUS || 1000,
+    sight: ghostSight(p),
   };
 }
 

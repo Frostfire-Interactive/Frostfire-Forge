@@ -7,7 +7,8 @@ import { Events } from "../../systems/events";
 import { listener } from "../../modules/event_bus";
 import { packetManager } from "../packet_manager";
 import { relayToMirrorViewers } from "../aoi";
-import { GHOST_TELEPORT_DELAY_MS, REVIVE_OFFER_RADIUS, bumpStateRevision, filterPlayersByMap, findGraveyardSpawn, forceStopPlayerMovement, placePlayer, resyncNpcChunks, sendPacket, sendStatsToPartyMembers, stateRevision } from "../receiver";
+import { GHOST_TELEPORT_DELAY_MS, REVIVE_OFFER_RADIUS, bumpStateRevision, filterPlayersByMap, findGraveyardSpawn, forceStopPlayerMovement, placePlayer, resyncNpcChunks, sendPacket, sendStatsToPartyMembers, spiritHealerFor, spiritHealerSprite, stateRevision } from "../receiver";
+import { setting } from "../../systems/gamesettings/store";
 import { isCopyKey } from "../../systems/dungeons/copykey";
 import { releasePlan } from "../../systems/dungeons/rules";
 import { copyEntrance, sendToPortal } from "../dungeons";
@@ -96,7 +97,10 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         currentPlayer.reviveOffered = false;
         currentPlayer.ghostTeleportPending = true;
         await forceStopPlayerMovement(currentPlayer);
-        currentPlayer.location.position = { x: spawn.x, y: spawn.y, direction: "down" };
+        // A graveyard on another map (out of a cave): the spirit stays at its body until the teleport below.
+        const spawnMap = spawn.map ?? String(currentPlayer.location.map).replace(".json", "");
+        const otherMap = spawnMap !== String(currentPlayer.location.map).replace(".json", "");
+        if (!otherMap) currentPlayer.location.position = { x: spawn.x, y: spawn.y, direction: "down" };
         playerCache.set(currentPlayer.id, currentPlayer);
         try {
           await player.setDeadState(currentPlayer.username, 2, currentPlayer.corpse);
@@ -107,7 +111,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         bumpStateRevision();
         const releaseMap = currentPlayer.location.map;
         const releaseId = currentPlayer.id;
-        const releasePacket = packetManager.playerGhost({ id: releaseId, ghost: true, x: spawn.x, y: spawn.y, map: releaseMap, pendingTeleport: true });
+        // The graveyard it goes to has its Spirit Healer: the one place this ghost can be resurrected without its body.
+        const spiritHealer = { map: spawnMap, x: spawn.x, y: spawn.y, sprite: spiritHealerSprite() };
+        const releasePacket = packetManager.playerGhost({ id: releaseId, ghost: true, x: spawn.x, y: spawn.y, map: otherMap ? spawnMap : releaseMap, pendingTeleport: true, spiritHealer });
         filterPlayersByMap(releaseMap).forEach((p) => {
           sendPacket(p.wt, releasePacket);
         });
@@ -120,6 +126,14 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           if (!p || !p.isGhost || !p.ghostTeleportPending) return;
           p.ghostTeleportPending = false;
           playerCache.set(p.id, p);
+          if (otherMap) {
+            // The map change spawns the ghost there (its spawn packets carry the ghost state).
+            p.location.position = { ...p.location.position, direction: "down" };
+            void placePlayer(p, spawnMap, spawn.x, spawn.y).catch((e: any) => {
+              log.error(`Release of ${p.username} to the graveyard on ${spawnMap} failed: ${e?.message || e}`);
+            });
+            return;
+          }
           void resyncNpcChunks(p, p.wt); // the graveyard's NPCs
           bumpStateRevision();
           const arrivalMove = packetManager.moveXY({
@@ -129,7 +143,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             s: p.isStealth ? 1 : 0
           });
           // Ghost spawn signal: render from here, at the graveyard.
-          const arrivalGhost = packetManager.playerGhost({ id: p.id, ghost: true, x: spawn.x, y: spawn.y, map: p.location.map });
+          const arrivalGhost = packetManager.playerGhost({ id: p.id, ghost: true, x: spawn.x, y: spawn.y, map: p.location.map, spiritHealer });
           filterPlayersByMap(p.location.map).forEach((v) => {
             sendPacket(v.wt, arrivalMove);
             sendPacket(v.wt, arrivalGhost);
@@ -194,6 +208,15 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
       case "CONFIRM_GRAVEYARD_REVIVE": {
         if (!currentPlayer) return;
         if (!currentPlayer.isGhost || currentPlayer.isDead) return;
+        // Only at its own Spirit Healer: the graveyard its spirit was sent to, never another one run to.
+        const healer = spiritHealerFor(currentPlayer);
+        const at = currentPlayer.location?.position;
+        const reach = setting("spiritHealerRange");
+        const here = String(currentPlayer.location?.map ?? "").replace(".json", "");
+        if (!healer || !at || healer.map !== here || (at.x - healer.x) ** 2 + (at.y - healer.y) ** 2 > reach * reach) {
+          if (currentPlayer.wt) sendPacket(currentPlayer.wt, packetManager.notify({ message: "You are too far from your Spirit Healer." }));
+          return;
+        }
 
         resurrection.applySickness(currentPlayer);
         const synced = await player.synchronizeStats(currentPlayer.username);

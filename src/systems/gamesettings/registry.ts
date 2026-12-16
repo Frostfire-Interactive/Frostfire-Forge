@@ -9,8 +9,10 @@ export type SettingDef = {
   section: string;
   label: string;
   help: string;
-  kind: "number" | "formula";
+  kind: "number" | "formula" | "sheet";
   default: number | string;
+  /** For "sheet": the sprite sheet slot it is picked from (body, head). */
+  slot?: string;
   min?: number;
   max?: number;
   integer?: boolean;
@@ -166,6 +168,14 @@ export const SETTINGS: readonly SettingDef[] = [
     help: "How long a creature corpse with loot left on it stays; applies to creatures killed from now on." },
   { key: "corpseEmptySeconds", section: "Loot and corpses", label: "Empty corpse (seconds)", kind: "number", default: 60, min: 10, max: 3600,
     help: "How long a looted or empty creature corpse stays; applies to creatures killed from now on." },
+  { key: "spiritHealerBody", section: "Loot and corpses", label: "Spirit Healer body", kind: "sheet", slot: "body", default: "",
+    help: "The body sprite sheet the Spirit Healer wears, as an NPC's; with neither body nor head the default NPC image is drawn. Ghosts released after the change see it." },
+  { key: "spiritHealerHead", section: "Loot and corpses", label: "Spirit Healer head", kind: "sheet", slot: "head", default: "",
+    help: "The head sprite sheet the Spirit Healer wears, as an NPC's. Ghosts released after the change see it." },
+  { key: "spiritHealerRange", section: "Loot and corpses", label: "Spirit Healer reach (px)", kind: "number", default: 120, min: 10, max: 1000, integer: true,
+    help: "How close a ghost must stand to its Spirit Healer (at the graveyard it was sent to) to be resurrected there; applies from the next try." },
+  { key: "ghostSightRadius", section: "Loot and corpses", label: "Ghost sight from body (px)", kind: "number", default: 800, min: 0, max: 10000, integer: true,
+    help: "A ghost is shown only the players and creatures this close to its body (its party and other ghosts always); with its body on another map, none. 0 shows a ghost everything. Applies at once." },
   { key: "respawnMultiplier", section: "Loot and corpses", label: "Respawn time multiplier", kind: "number", default: DEFAULT_RESPAWN_MULTIPLIER, min: 0.05, max: 20,
     help: "Multiplies every creature respawn time; applies to the next respawn scheduled." },
 
@@ -271,7 +281,17 @@ function statFormulasMisfit(ctx: SettingContext, cap: number): string | undefine
   return undefined;
 }
 
+/** The longest sprite sheet name a "sheet" setting holds (the NPC sprite columns are VARCHAR(255)). */
+export const SHEET_NAME_MAX = 255;
+
 export function validateValue(def: SettingDef, raw: unknown, ctx: SettingContext): ValidateResult {
+  if (def.kind === "sheet") {
+    if (typeof raw !== "string") return { ok: false, error: `${def.label} must be a sprite sheet name.` };
+    const name = String(raw ?? "").trim();
+    if (name.length > SHEET_NAME_MAX) return { ok: false, error: `${def.label} is ${SHEET_NAME_MAX} characters at most.` };
+    if (/[\u0000-\u001f]/.test(name)) return { ok: false, error: `${def.label} has a character a sprite sheet name cannot.` };
+    return { ok: true, value: name };
+  }
   if (def.kind === "formula") {
     const result = validateFormula(def, raw as string, ctx);
     if (!result.ok || def.key !== "xpToNextLevel" || ctx.maxLevel > 0) return result;

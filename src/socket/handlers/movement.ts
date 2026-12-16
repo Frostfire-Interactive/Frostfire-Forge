@@ -17,7 +17,7 @@ import { packetManager } from "../packet_manager";
 import { syncNpcChunks, preloadNpcsAt } from "../../systems/npcStreaming";
 import { updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, handleMapChangeAOI } from "../aoi";
 import packetReceiver from "../receiver";
-import { PROFILE, VALID_DIRECTIONS, WARP_SCAN_MS, applyLateGap, bumpStateRevision, checkGhostReviveProximity, despawnBatchQueue, forceStopPlayerMovement, getDirectionOffsets, getInventorySlots, interruptPlayerCast, isInteriorMap, mapPropertiesCache, maps, movementBatchQueue, prof, queueFinalMovement, resyncNpcChunks, sendPacket, sendPositionAnimation, spawnBatchQueue, stateRevision, subscriptionLocked, transitionPlayerToMap, warpInterceptors } from "../receiver";
+import { PROFILE, VALID_DIRECTIONS, WARP_SCAN_MS, applyLateGap, bumpStateRevision, checkGhostReviveProximity, despawnBatchQueue, fadeOutForWarp, forceStopPlayerMovement, getDirectionOffsets, getInventorySlots, interruptPlayerCast, isInteriorMap, mapPropertiesCache, maps, movementBatchQueue, prof, queueFinalMovement, resyncNpcChunks, sendPacket, sendPositionAnimation, spawnBatchQueue, stateRevision, subscriptionLocked, transitionPlayerToMap, warpInterceptors } from "../receiver";
 import { gapUpdateOf, newerGap, recoverResumedWalk, resumeCatchUpSteps } from "../arrival";
 import { dungeonPortalStep, dungeonPortalWalk, portalsOn, stonesOn } from "../dungeons";
 import { archBlocksStep, archesOf } from "../../systems/portalarch";
@@ -375,9 +375,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             }
 
             if (reason === "warp_collision" && collision?.warp) {
-              // Corpses and ghosts cannot use warps.
-              if (currentPlayer.isDead || currentPlayer.isGhost) {
-                return;
+              // Corpses cannot use warps. A ghost can only while its body is on another map (released out of a cave
+              // with no graveyard): it walks back to it through them.
+              if (currentPlayer.isDead) return;
+              if (currentPlayer.isGhost) {
+                const corpseMap = currentPlayer.corpse?.map;
+                if (!corpseMap || withoutJson(corpseMap) === withoutJson(currentPlayer.location.map)) return;
               }
               // Players in combat cannot use warps (admin summons bypass this path entirely)
               if (currentPlayer.combat) {
@@ -443,6 +446,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
                 if (currentMap !== warp.map) {
                   await transitionPlayerToMap(currentPlayer, newMap, newPosition, wt, spawnBatchQueue, despawnBatchQueue);
                 } else {
+                  // No loading screen on the same map: the screen fades to black, then the player is moved.
+                  await fadeOutForWarp(currentPlayer);
                   await handleMapChangeAOI(currentPlayer, newMap, newPosition, spawnBatchQueue, despawnBatchQueue);
 
                   currentPlayer.location.position.direction = currentPlayer.location.position?.direction || "down";
