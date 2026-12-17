@@ -83,6 +83,18 @@ describe("item validation", () => {
     expect(editor.validateItem(weapon(), names(), null)).toEqual([]);
   });
 
+  test("an off hand item, such as a shield, is a drawn slot of its own", () => {
+    expect(editor.ITEM_SLOTS).toContain("off_hand_weapon");
+    expect(editor.DRAWN_SLOTS.off_hand_weapon).toBe("off_hand_weapon");
+    expect(editor.validateItem(weapon({ name: "oak shield", equipment_slot: "off_hand_weapon" }), names(), null)).toEqual([]);
+  });
+
+  test("belts, capes and wristguards are drawn slots", () => {
+    expect(editor.DRAWN_SLOTS.belt).toBe("belt");
+    expect(editor.DRAWN_SLOTS.cape).toBe("cape");
+    expect(editor.DRAWN_SLOTS.wristguards).toBe("wristguards");
+  });
+
   test("names are required and cannot collide with an existing item", () => {
     expect(editor.validateItem(weapon({ name: "  " }), names(), null)).toContain("Name is required.");
     // New item taking a used name.

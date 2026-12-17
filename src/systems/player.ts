@@ -2129,7 +2129,7 @@ const player = {
       query("SELECT * FROM clientconfig WHERE character_id = ?", [characterId]) as Promise<any[]>,
       query("SELECT quest_id, state, accepted_at, completed_at, times_completed FROM quest_log WHERE character_id = ?", [characterId]) as Promise<any[]>,
       query("SELECT quest_id, objective_id, count FROM quest_objective_progress WHERE character_id = ?", [characterId]) as Promise<any[]>,
-      query("SELECT head, body, helmet, necklace, shoulderguards, chestplate, wristguards, gloves, belt, pants, boots, ring_1, ring_2, trinket_1, trinket_2, weapon FROM equipment WHERE character_id = ?", [characterId]) as Promise<any[]>,
+      query("SELECT head, body, helmet, necklace, shoulderguards, cape, chestplate, wristguards, gloves, belt, pants, boots, ring_1, ring_2, trinket_1, trinket_2, weapon, off_hand_weapon FROM equipment WHERE character_id = ?", [characterId]) as Promise<any[]>,
       data.guild_id ? query("SELECT name AS guild_name FROM guilds WHERE id = ?", [data.guild_id]) as Promise<any[]> : Promise.resolve([]),
       readSubscribed(accountUsername),
     ]);
@@ -2248,6 +2248,7 @@ const player = {
         helmet: equip.helmet,
         necklace: equip.necklace,
         shoulderguards: equip.shoulderguards,
+        cape: equip.cape,
         chestplate: equip.chestplate,
         wristguards: equip.wristguards,
         gloves: equip.gloves,
@@ -2258,7 +2259,8 @@ const player = {
         ring_2: equip.ring_2,
         trinket_1: equip.trinket_1,
         trinket_2: equip.trinket_2,
-        weapon: equip.weapon
+        weapon: equip.weapon,
+        off_hand_weapon: equip.off_hand_weapon
       }
     };
   },

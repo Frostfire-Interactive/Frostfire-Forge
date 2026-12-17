@@ -250,7 +250,7 @@ declare interface InventoryItem {
 
 type ItemType = "consumable" | "equipment" | "material" | "quest" | "miscellaneous";
 type ItemQuality = "common" | "uncommon" | "rare" | "epic" | "legendary";
-type ItemSlot = "helmet" | "necklace" | "shoulderguards" | "cape" | "chestplate" | "wristguards" | "gloves" | "belt" | "pants" | "boots" | "ring_1" | "ring_2" | "trinket_1" | "trinket_2" | "weapon" | "bag";
+type ItemSlot = "helmet" | "necklace" | "shoulderguards" | "cape" | "chestplate" | "wristguards" | "gloves" | "belt" | "pants" | "boots" | "ring_1" | "ring_2" | "trinket_1" | "trinket_2" | "weapon" | "off_hand_weapon" | "bag";
 
 declare interface Item {
   name: string;
@@ -372,6 +372,10 @@ declare interface Npc {
   sprite_feet: Nullable<string>;
   sprite_legs: Nullable<string>;
   sprite_weapon: Nullable<string>;
+  sprite_off_hand_weapon?: Nullable<string>;
+  sprite_belt?: Nullable<string>;
+  sprite_cape?: Nullable<string>;
+  sprite_wristguards?: Nullable<string>;
 }
 
 declare interface LocationData {

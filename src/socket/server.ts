@@ -16,6 +16,9 @@ import { pvpFlagExpired, regenTo } from "../systems/regen";
 import { setting } from "../systems/gamesettings/store";
 const event = new eventEmitter();
 import log from "../modules/logger.ts";
+import { heldIdFor, shouldHold } from "../systems/logout";
+import { saveEveryPlayer } from "./shutdownsave";
+import { nearInn } from "./logout_runtime";
 import player, { ensureAmbienceColumn, ensureLoginColumns, SESSION_HEARTBEAT_MS } from "../systems/player.ts";
 import { ensureCloudsColumn } from "../systems/weather.ts";
 import { ensureClassSchema } from "../systems/classes.ts";
@@ -573,6 +576,34 @@ setInterval(() => {
   }
 }, 10000);
 
+/**
+ * A lost connection: the character stays in the world (held) until the disconnect hold and its combat are over, so a
+ * closed tab is no way out of a fight. A close this node chose, or one inside an inn, leaves at once.
+ */
+async function holdOrLeave(connection: TransportConnection, id: string): Promise<void> {
+  const p = playerCache.get(id);
+  try {
+    const hold = !!p && setting("disconnectHoldSeconds") > 0 && shouldHold({
+      closedByServer: connection.endedByServer || !!p.handoff || !!connection.data?.handedOff,
+      nearInn: await nearInn(p),
+      finishedLogout: !!p.finishedLogout,
+    });
+    // Still the same session: a reconnect that took the character back meanwhile has a connection of its own.
+    if (hold && playerCache.get(id) === p && p.wt === connection) {
+      // The ticket account binding: a reconnect of the same account takes this character back (transport heldIdFor).
+      p.held = { since: Date.now(), account: String(connection.data?.ticketAccount ?? "") };
+      p.loggingOut = undefined;
+      gameLoop.unregisterMovingPlayer(id);
+      await forceStopPlayerMovement(p);
+      log.info(`[Hold] ${p.username} lost the connection and is held in the world`);
+      return;
+    }
+  } catch (error) {
+    log.error(`The character of connection ${id} could not be held, so it leaves: ${error}`);
+  }
+  listener.emit("onDisconnect", { id, reason: "player_left" });
+}
+
 function onTransportClose(connection: TransportConnection) {
   const id = connection.data.id;
   if (!id) return;
@@ -590,7 +621,7 @@ function onTransportClose(connection: TransportConnection) {
   if (clientToDelete) {
     const deleted = connections.delete(clientToDelete);
     if (deleted) {
-      listener.emit("onDisconnect", { id, reason: "player_left" });
+      void holdOrLeave(connection, id);
 
       broadcastConnectionCount();
       connection.unsubscribe("CONNECTION_COUNT");
@@ -736,7 +767,7 @@ function connectionOpen(id: string): boolean {
   return false;
 }
 
-function handoffState(p: any): {
+export function handoffState(p: any): {
   dots: any[]; barriers: any[]; stuns: any[]; slows: any[];
   cooldowns: Record<string, number>;
   lockoutMs: number;
@@ -1084,6 +1115,8 @@ if (cluster) void refreshNodeAddresses();
 
 const webTransportServer = await startWebTransportServer({
   port: gamePort,
+  // A reconnect gets the id of its account's held character back, so the client keeps its world (systems/logout.ts).
+  heldIdFor: (account: string) => heldIdFor(account, Object.values(playerCache.list())),
   allocateId: cluster
     ? (token: string) => {
         const kept = arrivalId(playerHandoff.claimArrivalId(token), connectionOpen);
@@ -1344,7 +1377,8 @@ listener.on(Events.SERVER_TICK, async () => {
 
     const wsClosed = !p.wt || p.wt.readyState !== 1;
 
-    if (wsClosed) {
+    // A held character (lost connection, systems/logout.ts) still regenerates and its combat still runs out.
+    if (wsClosed && !p.held) {
       inactiveSet.set(p.id, "inactive");
     }
   }
@@ -1792,6 +1826,14 @@ function handleBackpressure(wt: any, action: () => void, retryCount = 0) {
   }
 }
 
+/** Every player on this node saved as they stand, with the same save as a leave (shutdownsave.ts). */
+async function savePlayersForShutdown(): Promise<void> {
+  const saved = await saveEveryPlayer(Object.values(playerCache.list()), saveKickedPlayer, (p, error) => {
+    log.error(`Shutdown: ${p?.username} was not saved: ${error}`);
+  });
+  log.info(`Shutdown: saved ${saved} player(s)`);
+}
+
 async function gracefulShutdown(signal: string) {
   const deadline = Date.now() + SHUTDOWN_DEADLINE_MS;
   const stepsDeadline = cluster ? deadline - STOP_MS : deadline;
@@ -1806,6 +1848,10 @@ async function gracefulShutdown(signal: string) {
     playerHandoff.stop();
     await boundedStep("waiting for the running handoffs (their saves may be lost)", () => playerHandoff.idle(), stepsDeadline, HANDOFF_IDLE_MS);
   }
+
+  // Every player is saved as they stand (the same save as a leave), so a restart brings them back where they were and
+  // not where the last save tick left them. Before the connections close, which would hold or let them go.
+  await boundedStep("saving the players", () => savePlayersForShutdown(), stepsDeadline);
 
   if (gatewayClient) {
     const client = gatewayClient;

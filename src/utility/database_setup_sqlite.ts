@@ -562,6 +562,10 @@ const createNpcTable = async () => {
         sprite_feet TEXT DEFAULT NULL,
         sprite_legs TEXT DEFAULT NULL,
         sprite_weapon TEXT DEFAULT NULL,
+        sprite_off_hand_weapon TEXT DEFAULT NULL,
+        sprite_belt TEXT DEFAULT NULL,
+        sprite_cape TEXT DEFAULT NULL,
+        sprite_wristguards TEXT DEFAULT NULL,
         vendor_items TEXT DEFAULT NULL,
         innkeeper INTEGER NOT NULL DEFAULT 0,
         auctioneer INTEGER NOT NULL DEFAULT 0,
@@ -601,6 +605,11 @@ const createNpcTable = async () => {
   }
   if (npcRows[0] && !String(npcRows[0].sql || "").includes("gossip")) {
     await query(`ALTER TABLE npcs ADD COLUMN gossip TEXT DEFAULT NULL`);
+  }
+  for (const column of ["sprite_off_hand_weapon", "sprite_belt", "sprite_cape", "sprite_wristguards"]) {
+    if (npcRows[0] && !String(npcRows[0].sql || "").includes(column)) {
+      await query(`ALTER TABLE npcs ADD COLUMN ${column} TEXT DEFAULT NULL`);
+    }
   }
 };
 
@@ -1151,6 +1160,10 @@ const addCreatureTemplateColumns = async () => {
     { name: "sprite_feet", type: "TEXT DEFAULT NULL" },
     { name: "sprite_legs", type: "TEXT DEFAULT NULL" },
     { name: "sprite_weapon", type: "TEXT DEFAULT NULL" },
+    { name: "sprite_off_hand_weapon", type: "TEXT DEFAULT NULL" },
+    { name: "sprite_belt", type: "TEXT DEFAULT NULL" },
+    { name: "sprite_cape", type: "TEXT DEFAULT NULL" },
+    { name: "sprite_wristguards", type: "TEXT DEFAULT NULL" },
     { name: "can_move", type: "INTEGER NOT NULL DEFAULT 1" },
   ]);
 };

@@ -64,7 +64,7 @@ function goodDoc(): any {
       { id: "a2", name: "Hero", showName: false, look: { kind: "viewer" }, x: 0, y: 0, direction: "up", visible: true },
       {
         id: "a3", name: "Wraith", showName: false, x: 50, y: 60, direction: "left", visible: false,
-        look: { kind: "layers", sprite_type: "animated", body: "npc_body_1", head: "npc_head_1", helmet: null, shoulderguards: null, neck: null, hands: null, chest: "chest_1", feet: null, legs: null, weapon: null },
+        look: { kind: "layers", sprite_type: "animated", body: "npc_body_1", head: "npc_head_1", helmet: null, shoulderguards: null, neck: null, hands: null, chest: "chest_1", feet: null, legs: null, weapon: null, off_hand_weapon: null, belt: null, cape: null, wristguards: null },
       },
     ],
     tracks: [

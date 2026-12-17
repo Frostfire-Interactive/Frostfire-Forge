@@ -1,7 +1,7 @@
 /** The sheets an NPC is drawn from, as the npcs table names them. */
 const SHEETS = [
   "sprite_body", "sprite_head", "sprite_helmet", "sprite_shoulderguards", "sprite_neck",
-  "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon",
+  "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "sprite_off_hand_weapon", "sprite_belt", "sprite_cape", "sprite_wristguards",
 ] as const;
 
 const DIRECTIONS = ["up", "down", "left", "right", "upleft", "upright", "downleft", "downright"];

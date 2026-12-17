@@ -78,6 +78,10 @@ export async function getPlayerSpriteSheetData(
   armorFeetSprite: SpriteUrl | null;
   armorLegsSprite: SpriteUrl | null;
   armorWeaponSprite: SpriteUrl | null;
+  armorOffHandWeaponSprite: SpriteUrl | null;
+  armorBeltSprite: SpriteUrl | null;
+  armorCapeSprite: SpriteUrl | null;
+  armorWristguardsSprite: SpriteUrl | null;
   animationState: string;
 }> {
 
@@ -147,6 +151,26 @@ export async function getPlayerSpriteSheetData(
     armorWeaponSprite = generateEquipmentSpriteUrl(equipment.weapon);
   }
 
+  let armorOffHandWeaponSprite: SpriteUrl | null = null;
+  if (equipment?.off_hand_weapon && equipment.off_hand_weapon !== 'null') {
+    armorOffHandWeaponSprite = generateEquipmentSpriteUrl(equipment.off_hand_weapon);
+  }
+
+  let armorBeltSprite: SpriteUrl | null = null;
+  if (equipment?.belt && equipment.belt !== 'null') {
+    armorBeltSprite = generateEquipmentSpriteUrl(equipment.belt);
+  }
+
+  let armorCapeSprite: SpriteUrl | null = null;
+  if (equipment?.cape && equipment.cape !== 'null') {
+    armorCapeSprite = generateEquipmentSpriteUrl(equipment.cape);
+  }
+
+  let armorWristguardsSprite: SpriteUrl | null = null;
+  if (equipment?.wristguards && equipment.wristguards !== 'null') {
+    armorWristguardsSprite = generateEquipmentSpriteUrl(equipment.wristguards);
+  }
+
   return {
     bodySprite,
     headSprite,
@@ -158,6 +182,10 @@ export async function getPlayerSpriteSheetData(
     armorFeetSprite,
     armorLegsSprite,
     armorWeaponSprite,
+    armorOffHandWeaponSprite,
+    armorBeltSprite,
+    armorCapeSprite,
+    armorWristguardsSprite,
     animationState
   };
 }
@@ -185,6 +213,10 @@ export interface Equipment {
   boots?: string;
   pants?: string;
   weapon?: string;
+  off_hand_weapon?: string;
+  belt?: string;
+  cape?: string;
+  wristguards?: string;
 }
 
 // Generate icon URLs for items, spells, and other assets
@@ -223,6 +255,10 @@ export interface NpcSpriteLayers {
   feet: SpriteUrl | null;
   legs: SpriteUrl | null;
   weapon: SpriteUrl | null;
+  offHandWeapon: SpriteUrl | null;
+  belt: SpriteUrl | null;
+  cape: SpriteUrl | null;
+  wristguards: SpriteUrl | null;
 }
 
 export function getNpcSpriteLayers(npc: {
@@ -237,6 +273,10 @@ export function getNpcSpriteLayers(npc: {
   sprite_feet?: string | null;
   sprite_legs?: string | null;
   sprite_weapon?: string | null;
+  sprite_off_hand_weapon?: string | null;
+  sprite_belt?: string | null;
+  sprite_cape?: string | null;
+  sprite_wristguards?: string | null;
 }): NpcSpriteLayers | null {
   const spriteType = npc.sprite_type || 'animated';
   if (spriteType === 'static') {
@@ -244,7 +284,7 @@ export function getNpcSpriteLayers(npc: {
     return {
       body: npc.sprite_body ? { name: npc.sprite_body, templateUrl: null, imageUrl: `${assetServerUrl}/icon?name=${encodeURIComponent(npc.sprite_body)}` } : null,
       head: null, helmet: null, shoulderguards: null, neck: null,
-      hands: null, chest: null, feet: null, legs: null, weapon: null,
+      hands: null, chest: null, feet: null, legs: null, weapon: null, offHandWeapon: null, belt: null, cape: null, wristguards: null,
     };
   }
 
@@ -275,6 +315,10 @@ export function getNpcSpriteLayers(npc: {
     feet: npc.sprite_feet ? equipUrl(npc.sprite_feet) : null,
     legs: npc.sprite_legs ? equipUrl(npc.sprite_legs) : null,
     weapon: npc.sprite_weapon ? equipUrl(npc.sprite_weapon) : null,
+    offHandWeapon: npc.sprite_off_hand_weapon ? equipUrl(npc.sprite_off_hand_weapon) : null,
+    belt: npc.sprite_belt ? equipUrl(npc.sprite_belt) : null,
+    cape: npc.sprite_cape ? equipUrl(npc.sprite_cape) : null,
+    wristguards: npc.sprite_wristguards ? equipUrl(npc.sprite_wristguards) : null,
   };
 }
 

@@ -634,6 +634,8 @@ test("a shutdown keeps to one deadline: each step is bounded by its cap and the 
     'const achievementsFlushed = boundedStep("", () => achievements.onSave(), stepsDeadline, ACHIEVEMENT_FLUSH_MS);',
     "playerHandoff.stop();",
     'await boundedStep("", () => playerHandoff.idle(), stepsDeadline, HANDOFF_IDLE_MS);',
+    // Every player is saved before the connections close (shutdownsave.ts).
+    'await boundedStep("", () => savePlayersForShutdown(), stepsDeadline);',
     'await boundedStep("", () => client.unregister(), stepsDeadline, UNREGISTER_MS);',
     "webTransportServer.stop();",
     "await achievementsFlushed;",
@@ -648,7 +650,7 @@ test("a shutdown keeps to one deadline: each step is bounded by its cap and the 
     last = where;
   }
   // Nothing in the shutdown waits outside a bounded step.
-  expect(shutdown.match(/await /g)?.length).toBe(5);
+  expect(shutdown.match(/await /g)?.length).toBe(6);
   // The achievement write starts with the shutdown, and is waited for before the process exits.
   expect(at(shutdown, "achievementsFlushed")).toBeLessThan(at(shutdown, "playerHandoff.stop();"));
   // The caps are real waits, and the deadline sits under the compose files' 20 s stop grace.

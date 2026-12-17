@@ -388,7 +388,7 @@ async function peekLook(o: any): Promise<any> {
         armorHelmetSprite: sheet.armorHelmetSprite || null, armorShoulderguardsSprite: sheet.armorShoulderguardsSprite || null,
         armorNeckSprite: sheet.armorNeckSprite || null, armorHandsSprite: sheet.armorHandsSprite || null,
         armorChestSprite: sheet.armorChestSprite || null, armorFeetSprite: sheet.armorFeetSprite || null,
-        armorLegsSprite: sheet.armorLegsSprite || null, armorWeaponSprite: sheet.armorWeaponSprite || null,
+        armorLegsSprite: sheet.armorLegsSprite || null, armorWeaponSprite: sheet.armorWeaponSprite || null, armorOffHandWeaponSprite: sheet.armorOffHandWeaponSprite || null, armorBeltSprite: sheet.armorBeltSprite || null, armorCapeSprite: sheet.armorCapeSprite || null, armorWristguardsSprite: sheet.armorWristguardsSprite || null,
         animationState: sheet.animationState,
     };
 }

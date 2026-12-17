@@ -102,7 +102,7 @@ export async function summonMove(target: any, to: SummonSpot, by: any | null): P
         armorChestSprite: targetSpriteData.armorChestSprite || null,
         armorFeetSprite: targetSpriteData.armorFeetSprite || null,
         armorLegsSprite: targetSpriteData.armorLegsSprite || null,
-        armorWeaponSprite: targetSpriteData.armorWeaponSprite || null,
+        armorWeaponSprite: targetSpriteData.armorWeaponSprite || null, armorOffHandWeaponSprite: targetSpriteData.armorOffHandWeaponSprite || null, armorBeltSprite: targetSpriteData.armorBeltSprite || null, armorCapeSprite: targetSpriteData.armorCapeSprite || null, armorWristguardsSprite: targetSpriteData.armorWristguardsSprite || null,
         animationState: targetSpriteData.animationState,
       };
     }

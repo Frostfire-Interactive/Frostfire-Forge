@@ -1540,6 +1540,8 @@ import spellEffects, { registerSpellEffect, cancelEffect, setStunsForPlayer, set
 import dots from "../systems/dots";
 import { spellManaCost } from "../systems/spellmath";
 import creatures from "../systems/creatures";
+import { logoutFlow } from "./logout_runtime";
+import { takeBackInto } from "../systems/logout";
 import gathering, { previewArea } from "../systems/gathering";
 import { showXp } from "../systems/xpgain";
 import { fill } from "../systems/activities/model";
@@ -1617,7 +1619,7 @@ import { equipmentSheetsToken, getPlayerSpriteSheetData, isSpriteSheetSystemAvai
 import { notePoseCall, notePoseSelf } from "./posestats";
 import { setLayerChangeHandler, initializePlayerAOI, updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastPoseToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastToAOIBestEffortAtPosition, broadcastCastToAOI, clearGroundPreviewForAOI, getPlayersNearPoint, handleMapChangeAOI, syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate, broadcastCombatState, sendLoadPlayersChunked, cleanupKickedSession, findPlayersWithTargetInAOI, aoiProf, updateMirrorViewers, relayToMirrorViewers, canSee } from "./aoi";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
-import { leaveKickedPlayer, saveKickedPlayer } from "./server.ts";
+import { handoffState, leaveKickedPlayer, saveKickedPlayer } from "./server.ts";
 import { realmWhitelist, isWhitelistEnabled } from "../services/whitelist";
 import { restartState } from "./serverorders";
 import { refusal as subscriptionRefusal } from "../systems/subscriptions";
@@ -2551,7 +2553,7 @@ async function flushOneSpawnBatch(
             armorChestSprite: playerSpriteData.armorChestSprite || null,
             armorFeetSprite: playerSpriteData.armorFeetSprite || null,
             armorLegsSprite: playerSpriteData.armorLegsSprite || null,
-            armorWeaponSprite: playerSpriteData.armorWeaponSprite || null,
+            armorWeaponSprite: playerSpriteData.armorWeaponSprite || null, armorOffHandWeaponSprite: playerSpriteData.armorOffHandWeaponSprite || null, armorBeltSprite: playerSpriteData.armorBeltSprite || null, armorCapeSprite: playerSpriteData.armorCapeSprite || null, armorWristguardsSprite: playerSpriteData.armorWristguardsSprite || null,
             animationState: playerSpriteData.animationState,
           };
         }
@@ -2926,7 +2928,7 @@ export async function transitionPlayerToMap(
           armorChestSprite: selfSpriteData.armorChestSprite || null,
           armorFeetSprite: selfSpriteData.armorFeetSprite || null,
           armorLegsSprite: selfSpriteData.armorLegsSprite || null,
-          armorWeaponSprite: selfSpriteData.armorWeaponSprite || null,
+          armorWeaponSprite: selfSpriteData.armorWeaponSprite || null, armorOffHandWeaponSprite: selfSpriteData.armorOffHandWeaponSprite || null, armorBeltSprite: selfSpriteData.armorBeltSprite || null, armorCapeSprite: selfSpriteData.armorCapeSprite || null, armorWristguardsSprite: selfSpriteData.armorWristguardsSprite || null,
           animationState: selfSpriteData.animationState,
         };
       }
@@ -3310,10 +3312,22 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     if (arrival) Object.assign(arriving, { wt, username: playerData.username, sessionId });
     // The first MOVEXY of this connection says the new node's line of marks (handlers/movement.ts).
     if (arrival) wt.data.handoffLanding = true;
-    const arrivalState = arrival
-      ? handoffStateOf(arrival.snapshot.state, arrivalLimits((await assetCache.get("spells")) as SpellData[] | null), playerData.username, {
+    // A reconnect within the disconnect hold takes its held character back (systems/logout.ts): its live state (effects,
+    // cooldowns, combat, corpse) is carried as a handoff carries it, and the duplicate kick below saves and drops the copy.
+    const heldHere = arrival ? null : playerCache.get(String(wt.data.id));
+    const heldState = heldHere?.held && String(heldHere.username ?? "").toLowerCase() === String(playerData.username ?? "").toLowerCase()
+      ? handoffState(heldHere)
+      : null;
+    if (heldState) {
+      log.info(`[Hold] ${playerData.username} reconnected and takes the held character back`);
+      // Where it stands and its stats come from the held character, not from the row (as old as the last save).
+      takeBackInto(playerData, heldHere);
+    }
+    const carriedState = arrival ? arrival.snapshot.state : heldState;
+    const arrivalState = carriedState
+      ? handoffStateOf(carriedState, arrivalLimits((await assetCache.get("spells")) as SpellData[] | null), playerData.username, {
         caster: knownDotCaster,
-        maps: await arrivalMaps(arrival.snapshot.state, maps as MapData[] | null, () => assetCache.get("maps") as Promise<MapData[] | null>),
+        maps: await arrivalMaps(carriedState, maps as MapData[] | null, () => assetCache.get("maps") as Promise<MapData[] | null>),
       })
       : null;
 
@@ -3776,7 +3790,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
           armorChestSprite: selfSpriteData.armorChestSprite || null,
           armorFeetSprite: selfSpriteData.armorFeetSprite || null,
           armorLegsSprite: selfSpriteData.armorLegsSprite || null,
-          armorWeaponSprite: selfSpriteData.armorWeaponSprite || null,
+          armorWeaponSprite: selfSpriteData.armorWeaponSprite || null, armorOffHandWeaponSprite: selfSpriteData.armorOffHandWeaponSprite || null, armorBeltSprite: selfSpriteData.armorBeltSprite || null, armorCapeSprite: selfSpriteData.armorCapeSprite || null, armorWristguardsSprite: selfSpriteData.armorWristguardsSprite || null,
           animationState: selfSpriteData.animationState,
         };
       }
@@ -3859,7 +3873,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
             armorChestSprite: playerSpriteData.armorChestSprite || null,
             armorFeetSprite: playerSpriteData.armorFeetSprite || null,
             armorLegsSprite: playerSpriteData.armorLegsSprite || null,
-            armorWeaponSprite: playerSpriteData.armorWeaponSprite || null,
+            armorWeaponSprite: playerSpriteData.armorWeaponSprite || null, armorOffHandWeaponSprite: playerSpriteData.armorOffHandWeaponSprite || null, armorBeltSprite: playerSpriteData.armorBeltSprite || null, armorCapeSprite: playerSpriteData.armorCapeSprite || null, armorWristguardsSprite: playerSpriteData.armorWristguardsSprite || null,
             animationState: playerSpriteData.animationState,
           };
         }
@@ -4276,6 +4290,9 @@ export default async function packetReceiver(
     if (CELLS_ON && (wt.data?.handedOff || currentPlayer?.handoff) && type !== "PING" && type !== "PONG") return;
 
     if (currentPlayer?.cutscene && refusedWhileHeld(String(type), data, currentPlayer)) return;
+
+    // A logout counting down: moves, casts and activities are refused, not taken as a cancel (logout_runtime.ts).
+    if (logoutFlow.blocked(currentPlayer, String(type))) return;
 
     for (const interceptor of packetInterceptors) {
       if (interceptor(type, data, wt, currentPlayer)) {
@@ -5092,7 +5109,7 @@ spellEffects.setVanishRemovedHandler(async (player) => {
       armorChestSprite: playerSpriteData.armorChestSprite || null,
       armorFeetSprite: playerSpriteData.armorFeetSprite || null,
       armorLegsSprite: playerSpriteData.armorLegsSprite || null,
-      armorWeaponSprite: playerSpriteData.armorWeaponSprite || null,
+      armorWeaponSprite: playerSpriteData.armorWeaponSprite || null, armorOffHandWeaponSprite: playerSpriteData.armorOffHandWeaponSprite || null, armorBeltSprite: playerSpriteData.armorBeltSprite || null, armorCapeSprite: playerSpriteData.armorCapeSprite || null, armorWristguardsSprite: playerSpriteData.armorWristguardsSprite || null,
       animationState: playerSpriteData.animationState,
     };
   }
@@ -5699,11 +5716,11 @@ export function reviveDeps(): ReviveDeps {
 
 const POSE_LAYER_FIELDS = [
   "mountSprite", "bodySprite", "headSprite", "armorHelmetSprite", "armorShoulderguardsSprite", "armorNeckSprite",
-  "armorHandsSprite", "armorChestSprite", "armorFeetSprite", "armorLegsSprite", "armorWeaponSprite",
+  "armorHandsSprite", "armorChestSprite", "armorFeetSprite", "armorLegsSprite", "armorWeaponSprite", "armorOffHandWeaponSprite", "armorBeltSprite", "armorCapeSprite", "armorWristguardsSprite",
 ] as const;
 
 /** The equipment slots getPlayerSpriteSheetData draws. */
-const POSE_EQUIPMENT_SLOTS = ["helmet", "shoulderguards", "necklace", "gloves", "chestplate", "boots", "pants", "weapon"] as const;
+const POSE_EQUIPMENT_SLOTS = ["helmet", "shoulderguards", "necklace", "gloves", "chestplate", "boots", "pants", "weapon", "off_hand_weapon", "belt", "cape", "wristguards"] as const;
 
 interface PoseEntry {
   key: string;
@@ -5876,7 +5893,7 @@ export async function getAnimationData(name: string, playerId: string, revision?
     armorChestSprite: spriteSheetData.armorChestSprite || null,
     armorFeetSprite: spriteSheetData.armorFeetSprite || null,
     armorLegsSprite: spriteSheetData.armorLegsSprite || null,
-    armorWeaponSprite: spriteSheetData.armorWeaponSprite || null,
+    armorWeaponSprite: spriteSheetData.armorWeaponSprite || null, armorOffHandWeaponSprite: spriteSheetData.armorOffHandWeaponSprite || null, armorBeltSprite: spriteSheetData.armorBeltSprite || null, armorCapeSprite: spriteSheetData.armorCapeSprite || null, armorWristguardsSprite: spriteSheetData.armorWristguardsSprite || null,
     animationState: spriteSheetData.animationState,
     revision: revision,
   };
@@ -5914,7 +5931,7 @@ export async function sendAnimationTo(targetWs: any, name: string, playerId?: st
     armorChestSprite: spriteSheetData.armorChestSprite || null,
     armorFeetSprite: spriteSheetData.armorFeetSprite || null,
     armorLegsSprite: spriteSheetData.armorLegsSprite || null,
-    armorWeaponSprite: spriteSheetData.armorWeaponSprite || null,
+    armorWeaponSprite: spriteSheetData.armorWeaponSprite || null, armorOffHandWeaponSprite: spriteSheetData.armorOffHandWeaponSprite || null, armorBeltSprite: spriteSheetData.armorBeltSprite || null, armorCapeSprite: spriteSheetData.armorCapeSprite || null, armorWristguardsSprite: spriteSheetData.armorWristguardsSprite || null,
     animationState: spriteSheetData.animationState,
     revision: revision,
   };

@@ -429,11 +429,13 @@ test("the login takes the arrival before the login switch, seeds it before the c
   expect(login).toContain("const loginDeadState = arrivalState ? arrivalState.deadState : Number(playerData.isDead) || 0;");
   expect(login).toContain("corpse: loginDeadState === 0 ? null : arrivalState ? arrivalState.corpse : playerData.corpse || null,");
   // The arrival record is checked against this node's spells before anything reads it (review I1).
-  expect(login).toContain('handoffStateOf(arrival.snapshot.state, arrivalLimits((await assetCache.get("spells")) as SpellData[] | null), playerData.username, {');
+  // A reconnect's held character is carried the same way (systems/logout.ts); an arrival's record comes first.
+  expect(login).toContain("const carriedState = arrival ? arrival.snapshot.state : heldState;");
+  expect(login).toContain('handoffStateOf(carriedState, arrivalLimits((await assetCache.get("spells")) as SpellData[] | null), playerData.username, {');
   // ... and against the players and maps this node knows (security review M2, L3).
   expect(login).toContain("caster: knownDotCaster,");
   // Perf fix 1: the startup list answers it; the 20 MB "maps" key is read only through arrivalMaps' fallback.
-  expect(login).toContain('maps: await arrivalMaps(arrival.snapshot.state, maps as MapData[] | null, () => assetCache.get("maps") as Promise<MapData[] | null>),');
+  expect(login).toContain('maps: await arrivalMaps(carriedState, maps as MapData[] | null, () => assetCache.get("maps") as Promise<MapData[] | null>),');
   expect(login).not.toContain('((await assetCache.get("maps")) || [])');
   // Guard: an arrival is never switched again (B owns the point; a second switch would loop).
   expect(login).toContain("if (!arrival && (await switchLoginIfElsewhere(");

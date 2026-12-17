@@ -1606,6 +1606,18 @@ export const packetManager = {
   handoffBegin: (at: { x: number; y: number } | null) => {
     return [packet.encode(JSON.stringify({ type: "HANDOFF_BEGIN", data: { report: true, gapUpdates: true, ...(at ?? {}) } }))] as any[];
   },
+  // A Log Out or Switch Character counting down (systems/logout.ts): `seconds` until it happens.
+  logoutCountdown: (mode: "logout" | "character", seconds: number) => {
+    return [packet.encode(JSON.stringify({ type: "LOGOUT_COUNTDOWN", data: { mode, seconds } }))] as any[];
+  },
+  // The countdown was cancelled: by the player (Esc, Cancel) or by combat.
+  logoutCancelled: (reason: "player" | "combat") => {
+    return [packet.encode(JSON.stringify({ type: "LOGOUT_CANCELLED", data: { reason } }))] as any[];
+  },
+  // The logout happens now: the node closes the connection next, and the client leaves for the start page or the character list.
+  logoutDone: (mode: "logout" | "character") => {
+    return [packet.encode(JSON.stringify({ type: "LOGOUT_DONE", data: { mode } }))] as any[];
+  },
   // The handoff was given up after HANDOFF_BEGIN: the node keeps the player, standing at this point (null: not known).
   handoffStay: (at: { x: number; y: number } | null) => {
     return [packet.encode(JSON.stringify({ type: "HANDOFF_STAY", data: at }))] as any[];

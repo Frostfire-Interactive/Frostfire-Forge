@@ -517,6 +517,19 @@ const addNpcGossipColumn = async () => {
   }
 };
 
+/** Worn sprites added to npcs after its first release: off hand (a shield), belt, cape and wristguards. */
+const addNpcWornSpriteColumns = async () => {
+  for (const column of ["sprite_off_hand_weapon", "sprite_belt", "sprite_cape", "sprite_wristguards"]) {
+    const exists = (await query(
+      `SELECT COUNT(*) as count FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'npcs' AND COLUMN_NAME = ?`,
+      [database, column]
+    )) as any[];
+    if (!exists[0] || Number(exists[0].count) === 0) {
+      await query(`ALTER TABLE npcs ADD COLUMN ${column} VARCHAR(255) DEFAULT NULL`);
+    }
+  }
+};
+
 const createNpcTable = async () => {
   log.info("Creating npcs table...");
   const sql = `
@@ -545,6 +558,10 @@ const createNpcTable = async () => {
       sprite_feet VARCHAR(255) DEFAULT NULL,
       sprite_legs VARCHAR(255) DEFAULT NULL,
       sprite_weapon VARCHAR(255) DEFAULT NULL,
+      sprite_off_hand_weapon VARCHAR(255) DEFAULT NULL,
+      sprite_belt VARCHAR(255) DEFAULT NULL,
+      sprite_cape VARCHAR(255) DEFAULT NULL,
+      sprite_wristguards VARCHAR(255) DEFAULT NULL,
       vendor_items TEXT,
       innkeeper INT NOT NULL DEFAULT 0,
       auctioneer INT NOT NULL DEFAULT 0,
@@ -1214,6 +1231,10 @@ const addCreatureTemplateColumns = async () => {
     { name: "sprite_feet", type: "VARCHAR(255) DEFAULT NULL" },
     { name: "sprite_legs", type: "VARCHAR(255) DEFAULT NULL" },
     { name: "sprite_weapon", type: "VARCHAR(255) DEFAULT NULL" },
+    { name: "sprite_off_hand_weapon", type: "VARCHAR(255) DEFAULT NULL" },
+    { name: "sprite_belt", type: "VARCHAR(255) DEFAULT NULL" },
+    { name: "sprite_cape", type: "VARCHAR(255) DEFAULT NULL" },
+    { name: "sprite_wristguards", type: "VARCHAR(255) DEFAULT NULL" },
     { name: "can_move", type: "TINYINT(1) NOT NULL DEFAULT 1" },
   ];
   for (const col of columns) {
@@ -1796,6 +1817,7 @@ const setupDatabase = async () => {
   await createNpcTable();
   await addNpcQuestGiverColumn();
   await addNpcGossipColumn();
+  await addNpcWornSpriteColumns();
   await createParticleTable();
   await createWeatherTable();
   await createDefaultWeather();

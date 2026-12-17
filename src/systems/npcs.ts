@@ -25,7 +25,7 @@ export async function ensureNpcTitleColumn(ask: Parameters<typeof addColumn>[0] 
 const COLUMNS = [
   "last_updated", "map", "name", "subname", "position", "direction", "hidden", "script", "dialog", "gossip", "particles", "quest_giver",
   "sprite_type", "sprite_body", "sprite_head", "sprite_helmet", "sprite_shoulderguards", "sprite_neck",
-  "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "vendor_items", "innkeeper", "auctioneer", "trainer_profession", "trainer_ranks",
+  "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "sprite_off_hand_weapon", "sprite_belt", "sprite_cape", "sprite_wristguards", "vendor_items", "innkeeper", "auctioneer", "trainer_profession", "trainer_ranks",
   "sound_npc", "sound", "sound_radius",
 ] as const;
 type Written = Record<(typeof COLUMNS)[number], unknown>;
@@ -91,6 +91,10 @@ function fromRow(npc: any): Npc {
     sprite_feet: npc?.sprite_feet || null,
     sprite_legs: npc?.sprite_legs || null,
     sprite_weapon: npc?.sprite_weapon || null,
+    sprite_off_hand_weapon: npc?.sprite_off_hand_weapon || null,
+    sprite_belt: npc?.sprite_belt || null,
+    sprite_cape: npc?.sprite_cape || null,
+    sprite_wristguards: npc?.sprite_wristguards || null,
     vendor_items: stockOf(npc?.vendor_items),
     innkeeper: npc?.innkeeper === 1 || npc?.innkeeper === true,
     auctioneer: npc?.auctioneer === 1 || npc?.auctioneer === true,
@@ -208,6 +212,10 @@ const npcs = {
       sprite_feet: npc.sprite_feet || null,
       sprite_legs: npc.sprite_legs || null,
       sprite_weapon: npc.sprite_weapon || null,
+      sprite_off_hand_weapon: npc.sprite_off_hand_weapon || null,
+      sprite_belt: npc.sprite_belt || null,
+      sprite_cape: npc.sprite_cape || null,
+      sprite_wristguards: npc.sprite_wristguards || null,
       vendor_items: stockText(npc.vendor_items),
       innkeeper: npc.innkeeper ? 1 : 0,
       auctioneer: npc.auctioneer ? 1 : 0,
@@ -220,9 +228,9 @@ const npcs = {
     return await write(
       `INSERT INTO npcs (last_updated, map, name, subname, position, direction, hidden, script, dialog, gossip, particles, quest_giver,
         sprite_type, sprite_body, sprite_head, sprite_helmet, sprite_shoulderguards, sprite_neck,
-        sprite_hands, sprite_chest, sprite_feet, sprite_legs, sprite_weapon, vendor_items, innkeeper, auctioneer,
+        sprite_hands, sprite_chest, sprite_feet, sprite_legs, sprite_weapon, sprite_off_hand_weapon, sprite_belt, sprite_cape, sprite_wristguards, vendor_items, innkeeper, auctioneer,
         trainer_profession, trainer_ranks, sound_npc, sound, sound_radius)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       COLUMNS.map((column) => written[column]),
       (rows, response) => {
         const id = Number(response?.lastInsertRowid);
@@ -281,6 +289,10 @@ const npcs = {
       sprite_feet: npc.sprite_feet || null,
       sprite_legs: npc.sprite_legs || null,
       sprite_weapon: npc.sprite_weapon || null,
+      sprite_off_hand_weapon: npc.sprite_off_hand_weapon || null,
+      sprite_belt: npc.sprite_belt || null,
+      sprite_cape: npc.sprite_cape || null,
+      sprite_wristguards: npc.sprite_wristguards || null,
       vendor_items: stockText(npc.vendor_items),
       innkeeper: npc.innkeeper ? 1 : 0,
       auctioneer: npc.auctioneer ? 1 : 0,
@@ -294,7 +306,7 @@ const npcs = {
       `UPDATE npcs SET last_updated = ?, map = ?, name = ?, subname = ?, position = ?, direction = ?, hidden = ?, script = ?,
         dialog = ?, gossip = ?, particles = ?, quest_giver = ?, sprite_type = ?, sprite_body = ?, sprite_head = ?,
         sprite_helmet = ?, sprite_shoulderguards = ?, sprite_neck = ?, sprite_hands = ?,
-        sprite_chest = ?, sprite_feet = ?, sprite_legs = ?, sprite_weapon = ?, vendor_items = ?, innkeeper = ?, auctioneer = ?,
+        sprite_chest = ?, sprite_feet = ?, sprite_legs = ?, sprite_weapon = ?, sprite_off_hand_weapon = ?, sprite_belt = ?, sprite_cape = ?, sprite_wristguards = ?, vendor_items = ?, innkeeper = ?, auctioneer = ?,
         trainer_profession = ?, trainer_ranks = ?, sound_npc = ?, sound = ?, sound_radius = ? WHERE id = ?`,
       [...COLUMNS.map((column) => written[column]), npc.id],
       (rows) => rows.map((held) => (sameId(npc.id)(held) ? asWritten(held.id, written) : held))

@@ -64,6 +64,10 @@ export interface CreatureTemplate {
   sprite_feet: string | null;
   sprite_legs: string | null;
   sprite_weapon: string | null;
+  sprite_off_hand_weapon: string | null;
+  sprite_belt: string | null;
+  sprite_cape: string | null;
+  sprite_wristguards: string | null;
   scale: number;
   flags: number;
 }

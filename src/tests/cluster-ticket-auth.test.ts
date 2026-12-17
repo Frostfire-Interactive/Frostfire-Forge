@@ -30,6 +30,8 @@ if (!INNER) {
     // No rows read ahead: every login here reads them itself.
     loginPrefetch: { take: () => null },
     releaseDraggedBy: () => {},
+    // The logout countdown (socket/logout_runtime.ts) stops a walk with it.
+    forceStopPlayerMovement: async () => {},
     sendPacket: (_wt: unknown, packet: unknown) => { sent.push(packet); },
   };
   mock.module("../socket/receiver", () => receiverStandIn);

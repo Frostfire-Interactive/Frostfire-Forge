@@ -1,7 +1,7 @@
 /** The sheet fields of a SPRITE_SHEET_ANIMATION packet, in the order they are written. */
 export const LOOK_FIELDS = [
   "mountSprite", "bodySprite", "headSprite", "armorHelmetSprite", "armorShoulderguardsSprite", "armorNeckSprite",
-  "armorHandsSprite", "armorChestSprite", "armorFeetSprite", "armorLegsSprite", "armorWeaponSprite",
+  "armorHandsSprite", "armorChestSprite", "armorFeetSprite", "armorLegsSprite", "armorWeaponSprite", "armorOffHandWeaponSprite", "armorBeltSprite", "armorCapeSprite", "armorWristguardsSprite",
 ] as const;
 
 /** More subjects than this per connection and the record starts again: the next poses go out in full. */

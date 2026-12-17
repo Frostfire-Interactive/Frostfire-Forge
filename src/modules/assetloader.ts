@@ -598,6 +598,10 @@ function extractAndCompressLayers(map: MapData) {
               sprite_feet: null,
               sprite_legs: null,
               sprite_weapon: null,
+              sprite_off_hand_weapon: null,
+              sprite_belt: null,
+              sprite_cape: null,
+              sprite_wristguards: null,
             });
             break;
           }

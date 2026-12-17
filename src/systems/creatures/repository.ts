@@ -98,6 +98,10 @@ export function normalizeTemplate(row: any): CreatureTemplate {
     sprite_feet: row.sprite_feet ? String(row.sprite_feet) : null,
     sprite_legs: row.sprite_legs ? String(row.sprite_legs) : null,
     sprite_weapon: row.sprite_weapon ? String(row.sprite_weapon) : null,
+    sprite_off_hand_weapon: row.sprite_off_hand_weapon ? String(row.sprite_off_hand_weapon) : null,
+    sprite_belt: row.sprite_belt ? String(row.sprite_belt) : null,
+    sprite_cape: row.sprite_cape ? String(row.sprite_cape) : null,
+    sprite_wristguards: row.sprite_wristguards ? String(row.sprite_wristguards) : null,
     scale: Math.max(0.1, num(row.scale, 1)),
     flags: Math.max(0, Math.trunc(num(row.flags, 0))),
   };
@@ -182,7 +186,7 @@ const TEMPLATE_COLUMNS = [
   "name", "subname", "level_min", "level_max", "rank", "creature_type", "stance", "health_base", "health_per_level",
   "armor", "resist_json", "damage_min", "damage_max", "attack_speed_ms", "ranged", "move_speed_walk", "move_speed_run", "can_move",
   "aggro_radius_override", "assist_radius", "call_for_help_radius", "flee_at_hp_pct", "flee_duration_ms",
-  "leash_override", "regen_ooc", "xp_mult", "loot_table_id", "gold_min", "gold_max", "sprite_type", "sprite", "sprite_head", "sprite_helmet", "sprite_shoulderguards", "sprite_neck", "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "scale", "flags",
+  "leash_override", "regen_ooc", "xp_mult", "loot_table_id", "gold_min", "gold_max", "sprite_type", "sprite", "sprite_head", "sprite_helmet", "sprite_shoulderguards", "sprite_neck", "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "sprite_off_hand_weapon", "sprite_belt", "sprite_cape", "sprite_wristguards", "scale", "flags",
 ] as const;
 
 const ABILITY_COLUMNS = [
@@ -207,7 +211,7 @@ function templateValues(t: CreatureTemplate): any[] {
     t.armor, JSON.stringify(t.resist || {}), t.damage_min, t.damage_max, t.attack_speed_ms, t.ranged ? 1 : 0,
     t.move_speed_walk, t.move_speed_run, t.can_move ? 1 : 0, t.aggro_radius_override, t.assist_radius, t.call_for_help_radius,
     t.flee_at_hp_pct, t.flee_duration_ms, t.leash_override, t.regen_ooc ? 1 : 0, t.xp_mult, t.loot_table_id,
-    t.gold_min, t.gold_max, t.sprite_type, t.sprite, t.sprite_head, t.sprite_helmet, t.sprite_shoulderguards, t.sprite_neck, t.sprite_hands, t.sprite_chest, t.sprite_feet, t.sprite_legs, t.sprite_weapon, t.scale, t.flags,
+    t.gold_min, t.gold_max, t.sprite_type, t.sprite, t.sprite_head, t.sprite_helmet, t.sprite_shoulderguards, t.sprite_neck, t.sprite_hands, t.sprite_chest, t.sprite_feet, t.sprite_legs, t.sprite_weapon, t.sprite_off_hand_weapon, t.sprite_belt, t.sprite_cape, t.sprite_wristguards, t.scale, t.flags,
   ];
 }
 

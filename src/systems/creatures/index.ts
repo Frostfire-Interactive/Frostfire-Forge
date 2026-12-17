@@ -565,6 +565,10 @@ async function buildSpawnerData(): Promise<SpawnerData> {
             sprite_feet: t.sprite_feet,
             sprite_legs: t.sprite_legs,
             sprite_weapon: t.sprite_weapon,
+            sprite_off_hand_weapon: t.sprite_off_hand_weapon,
+            sprite_belt: t.sprite_belt,
+            sprite_cape: t.sprite_cape,
+            sprite_wristguards: t.sprite_wristguards,
           }),
     ])
   );

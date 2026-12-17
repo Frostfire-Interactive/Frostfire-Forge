@@ -36,7 +36,7 @@ const ACTOR_ACTIONS = ["move", "place", "face", "animate", "say", "show", "hide"
 const WORLD_ACTIONS = ["weather", "time", "particles"] as const;
 const AUDIO_BUSES = ["music", "effects"] as const;
 const SPRITE_TYPES = ["animated", "static"] as const;
-const LAYER_SLOTS = ["body", "head", "helmet", "shoulderguards", "neck", "hands", "chest", "feet", "legs", "weapon"] as const;
+const LAYER_SLOTS = ["body", "head", "helmet", "shoulderguards", "neck", "hands", "chest", "feet", "legs", "weapon", "off_hand_weapon", "belt", "cape", "wristguards"] as const;
 
 export type Ease = typeof EASES[number];
 export type Dir = typeof DIRECTIONS[number];
@@ -66,7 +66,7 @@ export type ActorLook =
   | { kind: "viewer" }
   | { kind: "layers"; sprite_type: "animated" | "static"; body: string | null; head: string | null; helmet: string | null;
       shoulderguards: string | null; neck: string | null; hands: string | null; chest: string | null; feet: string | null;
-      legs: string | null; weapon: string | null };
+      legs: string | null; weapon: string | null; off_hand_weapon?: string | null; belt?: string | null; cape?: string | null; wristguards?: string | null; };
 
 export interface Actor {
   id: string;
@@ -417,7 +417,7 @@ function readLook(c: Check, path: string, raw: any, known: Known | undefined): A
   return {
     kind, sprite_type: c.oneOf(`${path}.sprite_type`, look.sprite_type, SPRITE_TYPES),
     body: slot("body"), head: slot("head"), helmet: slot("helmet"), shoulderguards: slot("shoulderguards"), neck: slot("neck"),
-    hands: slot("hands"), chest: slot("chest"), feet: slot("feet"), legs: slot("legs"), weapon: slot("weapon"),
+    hands: slot("hands"), chest: slot("chest"), feet: slot("feet"), legs: slot("legs"), weapon: slot("weapon"), off_hand_weapon: slot("off_hand_weapon"), belt: slot("belt"), cape: slot("cape"), wristguards: slot("wristguards"),
   };
 }
 
@@ -855,7 +855,7 @@ export async function resolveDoc<T extends CutsceneDoc>(doc: T): Promise<T> {
       actor.spriteLayers = getNpcSpriteLayers({
         sprite_type: look.sprite_type, sprite_body: look.body, sprite_head: look.head, sprite_helmet: look.helmet,
         sprite_shoulderguards: look.shoulderguards, sprite_neck: look.neck, sprite_hands: look.hands, sprite_chest: look.chest,
-        sprite_feet: look.feet, sprite_legs: look.legs, sprite_weapon: look.weapon,
+        sprite_feet: look.feet, sprite_legs: look.legs, sprite_weapon: look.weapon, sprite_off_hand_weapon: look.off_hand_weapon ?? null, sprite_belt: look.belt ?? null, sprite_cape: look.cape ?? null, sprite_wristguards: look.wristguards ?? null,
       });
     }
   }

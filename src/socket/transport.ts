@@ -96,6 +96,8 @@ export interface TransportServerOptions {
   maxSessions: number;
   rateLimits?: any;
   allocateId?: (token: string) => string | null;
+  /** The id of the held character of the ticket's account (systems/logout.ts), given back to its reconnect; null when none. */
+  heldIdFor?: (account: string) => string | null;
   handlers: TransportHandlers;
 }
 
@@ -127,6 +129,8 @@ export class TransportConnection {
   readonly session: any;
   data: any = {};
   readyState: number = 0;
+  /** This node closed the connection on purpose, with code 1000: its character is not held in the world. */
+  endedByServer: boolean = false;
   lastFrameReadAt: number = 0;
   private writer: any = null;
   private pendingWriteBytes: number = 0;
@@ -551,6 +555,9 @@ export class TransportConnection {
   close(code: number = 1000, reason: string = "", { drain = false, inFlight = drain }: { drain?: boolean; inFlight?: boolean } = {}): void {
     if (this.closedFlag) return;
     this.closedFlag = true;
+    // A normal close this node chose (logout done, kick, ban, restart, another login, a switch) ends the session at once;
+    // one for a broken or refused stream (1007 to 1011) is a lost connection, whose character is held (server.ts).
+    if (code === 1000) this.endedByServer = true;
     // Frames queued this turn are written before the session closes, as they were when each frame wrote at once.
     if (this.pendingFlush) this.flushFrames();
     this.readyState = 3;
@@ -793,7 +800,9 @@ function tryAuthenticate(
 
   let id: string;
   let attempts = 0;
-  do {
+  const heldId = options.heldIdFor?.(String(ticket.account ?? "")) ?? null;
+  if (heldId !== null && !activeConnectionIds.has(heldId)) id = heldId;
+  else do {
     const allocated = options.allocateId ? options.allocateId(String(data?.token ?? "")) : parseInt(crypto.randomBytes(4).toString("hex"), 16).toString();
     if (allocated === null) {
       logNoIds("transport", "[WebTransport] Refused a connection: this node has no world ids left to give it");

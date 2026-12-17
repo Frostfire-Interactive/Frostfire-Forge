@@ -249,8 +249,8 @@ return { sendSpriteSheetAnimation, poseData };
 )}
 return make;`)() as (given: Record<string, any>) => { sendSpriteSheetAnimation: (...a: any[]) => Promise<void>; poseData: (...a: any[]) => any };
 
-const LAYERS = ["mountSprite", "bodySprite", "headSprite", "armorHelmetSprite", "armorShoulderguardsSprite", "armorNeckSprite", "armorHandsSprite", "armorChestSprite", "armorFeetSprite", "armorLegsSprite", "armorWeaponSprite"];
-const SLOT_TO_FIELD: Record<string, string> = { helmet: "armorHelmetSprite", shoulderguards: "armorShoulderguardsSprite", necklace: "armorNeckSprite", gloves: "armorHandsSprite", chestplate: "armorChestSprite", boots: "armorFeetSprite", pants: "armorLegsSprite", weapon: "armorWeaponSprite" };
+const LAYERS = ["mountSprite", "bodySprite", "headSprite", "armorHelmetSprite", "armorShoulderguardsSprite", "armorNeckSprite", "armorHandsSprite", "armorChestSprite", "armorFeetSprite", "armorLegsSprite", "armorWeaponSprite", "armorOffHandWeaponSprite", "armorBeltSprite", "armorCapeSprite", "armorWristguardsSprite"];
+const SLOT_TO_FIELD: Record<string, string> = { helmet: "armorHelmetSprite", shoulderguards: "armorShoulderguardsSprite", necklace: "armorNeckSprite", gloves: "armorHandsSprite", chestplate: "armorChestSprite", boots: "armorFeetSprite", pants: "armorLegsSprite", weapon: "armorWeaponSprite", off_hand_weapon: "armorOffHandWeaponSprite", belt: "armorBeltSprite", cape: "armorCapeSprite", wristguards: "armorWristguardsSprite" };
 const sheet = (name: string) => ({ name, templateUrl: `t/${name}`, imageUrl: `i/${name}` });
 
 function poseWorld() {
@@ -448,6 +448,7 @@ describe("SPRITE_SHEET_ANIMATION", () => {
       bodySprite: spriteSheetData.bodySprite || null, headSprite: spriteSheetData.headSprite || null,
       armorHelmetSprite: null, armorShoulderguardsSprite: null, armorNeckSprite: null, armorHandsSprite: null,
       armorChestSprite: spriteSheetData.armorChestSprite, armorFeetSprite: null, armorLegsSprite: null, armorWeaponSprite: null,
+      armorOffHandWeaponSprite: null, armorBeltSprite: null, armorCapeSprite: null, armorWristguardsSprite: null,
       animationState: spriteSheetData.animationState, revision: undefined,
     };
     expect(dec.decode(w.self.sent[0][0])).toBe(dec.decode(packetManager.spriteSheetAnimation(old)[0]));

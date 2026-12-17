@@ -457,7 +457,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
               armorChestSprite: playerSpriteData.armorChestSprite || null,
               armorFeetSprite: playerSpriteData.armorFeetSprite || null,
               armorLegsSprite: playerSpriteData.armorLegsSprite || null,
-              armorWeaponSprite: playerSpriteData.armorWeaponSprite || null,
+              armorWeaponSprite: playerSpriteData.armorWeaponSprite || null, armorOffHandWeaponSprite: playerSpriteData.armorOffHandWeaponSprite || null, armorBeltSprite: playerSpriteData.armorBeltSprite || null, armorCapeSprite: playerSpriteData.armorCapeSprite || null, armorWristguardsSprite: playerSpriteData.armorWristguardsSprite || null,
               animationState: playerSpriteData.animationState,
             };
           }
@@ -1390,7 +1390,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
                   armorChestSprite: targetSpriteDataTeleport.armorChestSprite || null,
                   armorFeetSprite: targetSpriteDataTeleport.armorFeetSprite || null,
                   armorLegsSprite: targetSpriteDataTeleport.armorLegsSprite || null,
-                  armorWeaponSprite: targetSpriteDataTeleport.armorWeaponSprite || null,
+                  armorWeaponSprite: targetSpriteDataTeleport.armorWeaponSprite || null, armorOffHandWeaponSprite: targetSpriteDataTeleport.armorOffHandWeaponSprite || null, armorBeltSprite: targetSpriteDataTeleport.armorBeltSprite || null, armorCapeSprite: targetSpriteDataTeleport.armorCapeSprite || null, armorWristguardsSprite: targetSpriteDataTeleport.armorWristguardsSprite || null,
                   animationState: targetSpriteDataTeleport.animationState,
                 };
               }

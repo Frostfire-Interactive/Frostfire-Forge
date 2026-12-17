@@ -125,6 +125,14 @@ export const SETTINGS: readonly SettingDef[] = [
   limit("acceptDelayMs", "Trade accept delay (ms)", 2000, "How long after an offer changes before the trade can be accepted; applies from the next offer change.", 0),
   limit("craftStationRange", "Crafting station reach (px)", 120, "How far from a crafting station a player may stand and still craft at it; applies from the next crafting action."),
 
+  // Logout
+  { key: "logoutCountdownSeconds", section: "Logout", label: "Logout countdown (seconds)", kind: "number", default: 20, min: 0, max: 600, integer: true,
+    help: "How long Log Out and Switch Character count down away from an inn; applies from the next logout." },
+  { key: "disconnectHoldSeconds", section: "Logout", label: "Disconnect hold (seconds)", kind: "number", default: 20, min: 0, max: 600, integer: true,
+    help: "How long a character stays in the world after its connection is lost, and longer while in combat; applies from the next lost connection." },
+  { key: "logoutInnRange", section: "Logout", label: "Inn logout reach (px)", kind: "number", default: 120, min: 0, max: 2000, integer: true,
+    help: "How near an innkeeper counts as inside the inn, where logging out is immediate; applies from the next logout." },
+
   // Professions
   { key: "professionPrimaryMax", section: "Professions", label: "Primary professions", kind: "number", default: 2, min: 0, max: 20, integer: true,
     help: "How many primary professions a player can have at once; applies from the next one learned: nobody loses one they have." },

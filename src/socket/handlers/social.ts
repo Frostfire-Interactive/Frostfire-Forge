@@ -75,7 +75,7 @@ async function announceJoin(joinerName: string, leaderName: string, partyId: num
     const ss = await getPlayerSpriteSheetData(an, memberPlayer.equipment || null);
     const ms = memberPlayer.mount_type ? getMountSpriteUrl(memberPlayer.mount_type) : null;
     if (ss?.bodySprite || ss?.headSprite || ms) {
-      (sd as any).spriteData = { mountSprite: ms, bodySprite: ss.bodySprite || null, headSprite: ss.headSprite || null, armorHelmetSprite: ss.armorHelmetSprite || null, armorShoulderguardsSprite: ss.armorShoulderguardsSprite || null, armorNeckSprite: ss.armorNeckSprite || null, armorHandsSprite: ss.armorHandsSprite || null, armorChestSprite: ss.armorChestSprite || null, armorFeetSprite: ss.armorFeetSprite || null, armorLegsSprite: ss.armorLegsSprite || null, armorWeaponSprite: ss.armorWeaponSprite || null, animationState: ss.animationState };
+      (sd as any).spriteData = { mountSprite: ms, bodySprite: ss.bodySprite || null, headSprite: ss.headSprite || null, armorHelmetSprite: ss.armorHelmetSprite || null, armorShoulderguardsSprite: ss.armorShoulderguardsSprite || null, armorNeckSprite: ss.armorNeckSprite || null, armorHandsSprite: ss.armorHandsSprite || null, armorChestSprite: ss.armorChestSprite || null, armorFeetSprite: ss.armorFeetSprite || null, armorLegsSprite: ss.armorLegsSprite || null, armorWeaponSprite: ss.armorWeaponSprite || null, armorOffHandWeaponSprite: ss.armorOffHandWeaponSprite || null, armorBeltSprite: ss.armorBeltSprite || null, armorCapeSprite: ss.armorCapeSprite || null, armorWristguardsSprite: ss.armorWristguardsSprite || null, animationState: ss.animationState };
     }
     const fx = spellEffects.getEffectsPayload(memberPlayer);
     if (fx.length > 0) (sd as any).effects = fx;

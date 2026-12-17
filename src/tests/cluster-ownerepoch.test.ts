@@ -359,7 +359,8 @@ test("presence keeps the claimed epoch when onClaimed throws", async () => {
 
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 const serverSource = readFileSync(join(import.meta.dir, "..", "socket", "server.ts"), "utf8");
-const sessionSource = readFileSync(join(import.meta.dir, "..", "socket", "handlers", "session.ts"), "utf8");
+// LOGOUT and DISCONNECT save through logout_runtime.ts's saveLeaving once the logout happens (after its countdown).
+const logoutSource = readFileSync(join(import.meta.dir, "..", "socket", "logout_runtime.ts"), "utf8");
 
 /** `source` from where `from` starts up to the first match of `until` after it. */
 function cut(source: string, from: string, until: RegExp): string {
@@ -628,11 +629,12 @@ describe("the SAVE loop", () => {
 });
 
 describe("LOGOUT and DISCONNECT", () => {
-  /** A case of session.ts's switch, from its opening brace to its break, made into a function. */
-  function caseOf(name: string) {
-    const header = `case "${name}": {`;
-    const code = cut(sessionSource, header, /\r?\n\s*break;/).slice(header.length);
-    return withNames(["currentPlayer", "player", "fencedSaves", "log", "listener", "Events", "wt", "releaseDraggedBy"], code);
+  /** The save both make when the logout happens (logout_runtime.ts saveLeaving), made into a function of the player. */
+  function caseOf(_name: string) {
+    const header = "function saveLeaving(p: any): void {";
+    const code = cut(logoutSource, header, /\r?\n\}\r?\n/).slice(header.length);
+    const save = withNames(["p", "player", "fencedSaves", "log"], code);
+    return (given: Record<string, any>) => save({ ...given, p: given.currentPlayer });
   }
   const names = (currentPlayer: any) => ({
     currentPlayer,

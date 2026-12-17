@@ -1,20 +1,18 @@
 import log from "../../modules/logger";
 import player from "../../systems/player.ts";
-import { fencedSaves } from "../../cluster/ownerepoch";
 import { playerHandoff } from "../../cluster/handoff";
-import { Events } from "../../systems/events";
-import { listener } from "../../modules/event_bus";
 import { packetManager } from "../packet_manager";
 import { ticketAllows } from "../ticket";
 import { gapInputOf, newerGap } from "../arrival";
-import { authWorker, authentication_queue, authentication_session_queue, loginPrefetch, pendingAuthentications, releaseDraggedBy, sendPacket } from "../receiver";
+import { authWorker, authentication_queue, authentication_session_queue, loginPrefetch, pendingAuthentications, sendPacket } from "../receiver";
 import type { PacketContext } from "./context";
 import { creatureRadiusFor } from "../../systems/creatures/viewradius";
+import { logoutFlow } from "../logout_runtime";
 import AOI_CONFIG from "../../config/aoi.json";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
-export const handles: ReadonlySet<string> = new Set(["BENCHMARK", "PING", "PONG", "LOGIN", "AUTH", "LOGOUT", "DISCONNECT", "CLIENTCONFIG", "VIEW_SIZE"]);
+export const handles: ReadonlySet<string> = new Set(["BENCHMARK", "PING", "PONG", "LOGIN", "AUTH", "LOGOUT", "DISCONNECT", "LOGOUT_CANCEL", "CLIENTCONFIG", "VIEW_SIZE"]);
 
 export async function handle(ctx: PacketContext): Promise<unknown> {
   const { currentPlayer, data, parsedMessage, type, wt } = ctx;
@@ -98,45 +96,22 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
       }
 
 
+      // Log Out and Switch Character: at once inside an inn, refused in combat, else counted down (logout_runtime.ts).
       case "LOGOUT": {
         if (!currentPlayer) return;
-        if (fencedSaves(currentPlayer)) {
-          void player.saveFenced(currentPlayer, currentPlayer.ownerEpoch, null, currentPlayer.location)
-            .catch((error) => log.error(`Fenced save of ${currentPlayer.username} failed: ${error}`));
-        } else {
-          player.setLocation(
-            currentPlayer.id,
-            currentPlayer.location.map,
-            currentPlayer.location.position,
-            currentPlayer
-          );
-        }
-        player.logout(currentPlayer.id);
-        listener.emit(Events.PLAYER_LOGOUT, { player: currentPlayer });
-        if (wt.readyState === 1) {
-          wt.close(1000, "Player logout");
-        }
+        await logoutFlow.request(currentPlayer, "logout");
         break;
       }
 
       case "DISCONNECT": {
         if (!currentPlayer) return;
-        if (fencedSaves(currentPlayer)) {
-          void player.saveFenced(currentPlayer, currentPlayer.ownerEpoch, null, currentPlayer.location)
-            .catch((error) => log.error(`Fenced save of ${currentPlayer.username} failed: ${error}`));
-        } else {
-          player.setLocation(
-            currentPlayer.id,
-            currentPlayer.location.map,
-            currentPlayer.location.position,
-            currentPlayer
-          );
-        }
-        player.clearSessionId(currentPlayer.id);
+        await logoutFlow.request(currentPlayer, "character");
+        break;
+      }
 
-        // If this admin was dragging any players, release them
-        releaseDraggedBy(currentPlayer.id);
-
+      case "LOGOUT_CANCEL": {
+        if (!currentPlayer) return;
+        logoutFlow.cancel(currentPlayer, "player");
         break;
       }
 

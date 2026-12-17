@@ -18,12 +18,12 @@ export const ITEM_TYPES: ItemType[] = ["consumable", "equipment", "material", "q
 export const ITEM_QUALITIES: ItemQuality[] = ["common", "uncommon", "rare", "epic", "legendary"];
 export const ITEM_SLOTS: ItemSlot[] = [
   "helmet", "necklace", "shoulderguards", "cape", "chestplate", "wristguards", "gloves",
-  "belt", "pants", "boots", "ring_1", "ring_2", "trinket_1", "trinket_2", "weapon", "bag",
+  "belt", "pants", "boots", "ring_1", "ring_2", "trinket_1", "trinket_2", "weapon", "off_hand_weapon", "bag",
 ];
 
 export const DRAWN_SLOTS: Partial<Record<ItemSlot, string>> = {
   helmet: "helmet", shoulderguards: "shoulderguards", necklace: "neck", gloves: "hands",
-  chestplate: "chest", boots: "feet", pants: "legs", weapon: "weapon",
+  chestplate: "chest", boots: "feet", pants: "legs", weapon: "weapon", off_hand_weapon: "off_hand_weapon", belt: "belt", cape: "cape", wristguards: "wristguards",
 };
 
 /** Admins and holders of tools.item_editor / tools.* may use the editor. */
