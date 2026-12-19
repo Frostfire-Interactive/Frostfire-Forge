@@ -116,8 +116,9 @@ describe("stats, casts and drags", () => {
   });
 
   test("a drag's start and stop are relayed, by the commands and when the admin leaves", () => {
-    expect(caseOf("DRAG_PLAYER_START")).toContain("relayToMirrorViewers(targetPlayer, dragStartPacket, false)");
-    expect(caseOf("DRAG_PLAYER_STOP")).toContain("relayToMirrorViewers(targetPlayer, dragStopPacket, false)");
+    // The drag steps (handlers/commands.ts dragStep), for a local admin and for one on another node (cells-drag).
+    const step = cut(receiver, "export async function dragStep(", /\n}\r?\n/);
+    expect(step.split("relayToMirrorViewers(target, packet, false);").length - 1).toBe(2);
     expect(fn("export function releaseDraggedBy(")).toContain("relayToMirrorViewers(draggedPlayer, dragStopPacket, false)");
   });
 

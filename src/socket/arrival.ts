@@ -1,6 +1,7 @@
 import { poseOf, type Pose } from "../systems/activities/animations";
 import { ARRIVAL_TTL_MS } from "../cluster/handoff";
 import { bareMapName } from "../cluster/handoffwatch";
+import { tableOf } from "../cluster/layerkey";
 import type { LinkContext } from "../cluster/linkhooks";
 import log from "../modules/logger";
 import cooldownManager from "../services/cooldownmanager";
@@ -618,6 +619,32 @@ export function warpTarget(ctx: Pick<LinkContext, "ownerAt" | "self"> | null, ma
   if (!ctx) return null;
   const owner = ctx.ownerAt(bareMapName(map), x, y);
   return owner && owner !== ctx.self ? owner : null;
+}
+
+/** A seat on a map (cluster/seats.ts LayerSeats.find): the node holding it and its layer. */
+export type SeatFinder = (map: string, x: number, y: number, account: string) => Promise<{ nodeId: string; layer: number } | null>;
+
+/**
+ * Where a warp or teleport takes a player in a cluster: the node that plays them there (null: this one) and the layer
+ * they land on. On the same map they keep their layer, owned through its table. Onto another map they take a seat
+ * there, as a login does (the least-loaded layer with room): so a crowd going through one door is spread over the
+ * layers' nodes, and a handoff names the layer whose table its target owns. With no seat (none in time, no layers),
+ * layer 1 and its owner.
+ */
+export async function warpDestination(
+  ctx: Pick<LinkContext, "ownerAt" | "self"> | null,
+  move: { fromMap: string; fromLayer: number; map: string; x: number; y: number; account: string },
+  findSeat: SeatFinder | null,
+): Promise<{ owner: string | null; layer: number }> {
+  if (!ctx) return { owner: null, layer: move.fromLayer };
+  const map = bareMapName(move.map);
+  const other = (owner: string | null | undefined) => (owner && owner !== ctx.self ? owner : null);
+  if (map === bareMapName(move.fromMap)) {
+    return { owner: other(ctx.ownerAt(tableOf(map, move.fromLayer), move.x, move.y)), layer: move.fromLayer };
+  }
+  const seat = findSeat ? await findSeat(map, move.x, move.y, move.account).catch(() => null) : null;
+  if (seat) return { owner: other(seat.nodeId), layer: seat.layer };
+  return { owner: warpTarget(ctx, map, move.x, move.y), layer: 1 };
 }
 
 export function resumeSelfSpawn(

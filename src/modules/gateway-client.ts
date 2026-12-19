@@ -1,3 +1,4 @@
+import { clusterReady } from "../cluster/clusterready";
 
 
 import log from "./logger.ts";
@@ -97,6 +98,8 @@ class GatewayClient {
           maxConnections: this.config.maxConnections,
           authKey: process.env.GATEWAY_AUTH_KEY,
           whitelisted: isWhitelistEnabled(),
+          // Cluster mode: false until every node of the region is up; the Gateway's login queue holds logins until then.
+          clusterReady: clusterReady(),
           // The realm list shows a PvP badge from this; PVP is read once, at start.
           pvp: pvpEnabled()
         })
@@ -256,7 +259,8 @@ class GatewayClient {
           timestamp: sendTime,
           rtt: this.previousRtt ?? Date.now() - sendTime,
           // Sent every time: the whitelist can be switched while the server runs.
-          whitelisted: isWhitelistEnabled()
+          whitelisted: isWhitelistEnabled(),
+          clusterReady: clusterReady()
         })
       });
 
@@ -290,6 +294,23 @@ class GatewayClient {
   }
 
   // A heartbeat ahead of the timer, for a change the gateway should not wait to hear of.
+  /**
+   * Tells the gateway's login queue (Gateway src/gateway/loginqueue.ts) that these logins are done, by ticket token: their
+   * places go to the next players in line. A report that fails is not sent again: the gateway frees a place that is not
+   * reported after its hold time.
+   */
+  async reportLoginsDone(tokens: string[]): Promise<void> {
+    if (tokens.length === 0) return;
+    const gatewayUrl = await this.getGatewayUrl();
+    const response = await serverFetch(`${gatewayUrl}/logins-done`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: this.registrationId, authKey: process.env.GATEWAY_AUTH_KEY, tokens }),
+    });
+    // An older gateway has no login queue: nothing to tell it.
+    if (!response.ok && response.status !== 404) throw new Error(`gateway answered ${response.status}`);
+  }
+
   async heartbeatNow(): Promise<void> {
     if (this.registered) {
       await this.sendHeartbeat();

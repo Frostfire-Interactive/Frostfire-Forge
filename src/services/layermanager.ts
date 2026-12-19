@@ -38,6 +38,21 @@ export interface LayerNumberSource {
   take(mapName: string): number | null;
 }
 
+/**
+ * Cluster mode with a block table per layer (cluster/seats.ts): which layers a map has, and whether this node owns a
+ * layer at a spot. A player is only ever put on a layer this node owns where they stand.
+ */
+export interface LayerOwnership {
+  layersOf(mapName: string): readonly number[];
+  ownsHere(mapName: string, layer: number, x: number, y: number): boolean;
+}
+
+/** "main:layer_3" -> "main". */
+function mapOfLayer(layerId: string): string {
+  const at = layerId.lastIndexOf(":layer_");
+  return at === -1 ? layerId : layerId.slice(0, at);
+}
+
 export class LayerManager {
   private layers: Map<string, LayerInfo>;
   private playerToLayer: Map<string, string>;
@@ -47,6 +62,7 @@ export class LayerManager {
   private readonly MAX_PLAYERS_PER_LAYER: number;
   private readonly blockSizePx: number;
   private numbers: LayerNumberSource | null = null;
+  private ownership: LayerOwnership | null = null;
   private warnedNoNumber = false;
 
   constructor(options: LayerManagerOptions = {}) {
@@ -61,6 +77,29 @@ export class LayerManager {
   /** Cluster mode: layers above 1 take their numbers from `source`. Null: the lowest free number, as on one server. */
   useLayerNumbers(source: LayerNumberSource | null): void {
     this.numbers = source;
+  }
+
+  /** Cluster mode with a table per layer: players go only on layers this node owns where they stand. Null: any layer. */
+  useLayerOwnership(source: LayerOwnership | null): void {
+    this.ownership = source;
+  }
+
+  /** The middle of a block, where its owner is looked up. */
+  private blockMiddle(block: string): { x: number; y: number } {
+    const [bx, by] = block.split(",").map(Number);
+    return { x: ((bx ?? 0) + 0.5) * this.blockSizePx, y: ((by ?? 0) + 0.5) * this.blockSizePx };
+  }
+
+  /** Whether players may be put on `layerId` in `block` here: always, unless owned elsewhere (useLayerOwnership). */
+  private ownedIn(layerId: string, block: string): boolean {
+    if (!this.ownership) return true;
+    const { x, y } = this.blockMiddle(block);
+    return this.ownership.ownsHere(mapOfLayer(layerId), layerNumber(layerId), x, y);
+  }
+
+  private ensureLayer(layerId: string, mapName: string): void {
+    if (this.layers.has(layerId)) return;
+    this.layers.set(layerId, { layerId, mapName, playerCount: 0, players: new Set<string>() });
   }
 
   private generateLayerId(mapName: string): string {
@@ -90,11 +129,22 @@ export class LayerManager {
     let best: string | null = null;
     let bestNumber = below;
     for (const [layerId, layerInfo] of this.layers.entries()) {
-      if (layerInfo.mapName !== mapName || !this.hasRoom(layerId, block)) continue;
+      if (layerInfo.mapName !== mapName || !this.hasRoom(layerId, block) || !this.ownedIn(layerId, block)) continue;
       const n = layerNumber(layerId);
       if (n < bestNumber) {
         best = layerId;
         bestNumber = n;
+      }
+    }
+    // The map's layers this node owns here that no one is on yet: they are there to be used (cluster/seats.ts).
+    if (this.ownership) {
+      for (const n of this.ownership.layersOf(mapName)) {
+        if (n >= bestNumber) break;
+        const layerId = `${mapName}:layer_${n}`;
+        if (!this.layers.has(layerId) && this.ownedIn(layerId, block)) {
+          best = layerId;
+          bestNumber = n;
+        }
       }
     }
     return best;
@@ -102,7 +152,29 @@ export class LayerManager {
 
   private findAvailableLayer(mapName: string, block: string): string {
     const existing = this.lowestLayerWithRoom(mapName, block);
-    if (existing) return existing;
+    if (existing) {
+      this.ensureLayer(existing, mapName);
+      return existing;
+    }
+
+    if (this.ownership) {
+      // Every layer this node owns here is full: the least crowded of them takes the player over its cap (the seats
+      // send logins to other nodes first). Owning none here, layer 1, as without a table per layer.
+      let best: string | null = null;
+      let fewest = Infinity;
+      for (const n of this.ownership.layersOf(mapName)) {
+        const layerId = `${mapName}:layer_${n}`;
+        if (!this.ownedIn(layerId, block)) continue;
+        const count = this.countInBlock(layerId, block);
+        if (count < fewest) {
+          best = layerId;
+          fewest = count;
+        }
+      }
+      const layerId = best ?? `${mapName}:layer_1`;
+      this.ensureLayer(layerId, mapName);
+      return layerId;
+    }
 
     const newLayerId = this.generateLayerId(mapName);
     this.layers.set(newLayerId, {
@@ -144,7 +216,14 @@ export class LayerManager {
 
     if (preferredLayerId) {
       const preferredLayer = this.layers.get(preferredLayerId);
-      if (preferredLayer && preferredLayer.mapName === mapName && this.hasRoom(preferredLayerId, block)) {
+      if (preferredLayer && preferredLayer.mapName === mapName && this.hasRoom(preferredLayerId, block) && this.ownedIn(preferredLayerId, block)) {
+        this.addToLayer(playerId, preferredLayerId, block);
+        return preferredLayerId;
+      }
+      // A seat held for the player (cluster/seats.ts): its layer is theirs here even with no one on it yet, as the seat
+      // was counted against the layer's cap when it was given.
+      if (!preferredLayer && this.ownership && mapOfLayer(preferredLayerId) === mapName && this.ownedIn(preferredLayerId, block)) {
+        this.ensureLayer(preferredLayerId, mapName);
         this.addToLayer(playerId, preferredLayerId, block);
         return preferredLayerId;
       }
@@ -290,7 +369,7 @@ export class LayerManager {
       }
 
       const memberBlock = this.playerBlock.get(memberId);
-      if (memberBlock === undefined || !this.hasRoom(leaderLayerId, memberBlock)) {
+      if (memberBlock === undefined || !this.hasRoom(leaderLayerId, memberBlock) || !this.ownedIn(leaderLayerId, memberBlock)) {
         continue;
       }
 

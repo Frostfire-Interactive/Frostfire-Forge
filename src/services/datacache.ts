@@ -10,6 +10,10 @@ interface Store {
   setRow(hash: string, key: string, value: any): Promise<void>;
   dropRow(hash: string, key: string): Promise<void>;
   dropRows(hash: string): Promise<void>;
+  /** Every row of `hash` by key, or null when there is none. */
+  getRows(hash: string): Promise<Record<string, any> | null>;
+  /** `hash` made exactly `rows`, in one step. */
+  replaceRows(hash: string, rows: Array<[string, any]>): Promise<void>;
   getList(key: string): Promise<any[] | null>;
   setList(key: string, rows: any[]): Promise<void>;
   dropList(key: string): Promise<void>;
@@ -27,6 +31,11 @@ function memoryStore(): Store {
     },
     dropRow: async (hash, key) => { hashes.get(hash)?.delete(key); },
     dropRows: async (hash) => { hashes.delete(hash); },
+    getRows: async (hash) => {
+      const held = hashes.get(hash);
+      return held && held.size > 0 ? Object.fromEntries(held) : null;
+    },
+    replaceRows: async (hash, rows) => { hashes.set(hash, new Map(rows)); },
     getList: async (key) => lists.get(key) ?? null,
     setList: async (key, rows) => { lists.set(key, rows); },
     dropList: async (key) => { lists.delete(key); },
@@ -44,6 +53,8 @@ function sharedStore(): Store {
     setRow: async (hash, key, value) => (await service).setNested(hash, key, value),
     dropRow: async (hash, key) => (await service).removeNested(hash, key),
     dropRows: async (hash) => (await service).remove(hash),
+    getRows: async (hash) => (await service).getNestedAll(hash),
+    replaceRows: async (hash, rows) => (await service).replaceNested(hash, rows),
     getList: async (key) => (await service).get(key),
     setList: async (key, rows) => (await service).set(key, rows),
     dropList: async (key) => (await service).remove(key),
@@ -67,6 +78,11 @@ export interface RowCache<T> {
   patch(key: string | number, columns: Partial<T>): Promise<void>;
   /** Forget `key`, so the next get loads it again. For rows something else may have written. */
   drop(key: string | number): Promise<void>;
+  /**
+   * Read `key` from the database again and hold it: drop and get in one pass, without asking the store for what was just
+   * dropped. A get while it runs waits for it. Rejects as the load does, with the row dropped.
+   */
+  reload(key: string | number): Promise<void>;
   /** Forget every key. For a write that does not say which rows it changed. */
   clear(): Promise<void>;
 }
@@ -87,13 +103,25 @@ export interface TableCache<T> {
   drop(): Promise<void>;
 }
 
+export interface KeyedTableCache<T> {
+  /** The row under `key`, or null. One read of one row: the table is not read whole. A copy. */
+  get(key: string): Promise<T | null>;
+  /** Every row `match` accepts. Reads the table whole: for searches, not for each login. Copies. */
+  filter(match: (row: T) => boolean): Promise<T[]>;
+  /** After writing the database: `row` under its key, in place of what was there. */
+  put(row: T): Promise<void>;
+  /** Read the whole table again, and hold exactly that, in one step. */
+  reload(): Promise<void>;
+}
+
 const caching = Bun.isMainThread;
 
 const names: string[] = [];
 const rowCaches = new Map<string, RowCache<any>>();
 const tableCaches = new Map<string, TableCache<any>>();
 const playerCaches: RowCache<any>[] = [];
-const tables: TableCache<any>[] = [];
+/** What loadTables reads at startup. */
+const tables: Array<{ reload(): Promise<void> }> = [];
 /** What clearCaches also has to empty: the in-flight state of each row cache. */
 const resets: Array<() => void> = [];
 
@@ -184,6 +212,23 @@ export function rowCache<T>(name: string, load: (key: string) => Promise<T | nul
       touch(k);
       await store.dropRow(hash, k);
     },
+    async reload(key) {
+      if (!caching) return;
+      const k = keyOf(key);
+      touch(k);
+      const before = mark(k);
+      // The drop and the load together: the store is not asked for the row it is told to drop.
+      const mine = (async () => {
+        const [, loaded] = await Promise.all([store.dropRow(hash, k), load(k)]);
+        const value = loaded ?? null;
+        if (mark(k) === before) await store.setRow(hash, k, held(value));
+        return value;
+      })().finally(() => {
+        if (loading.get(k) === mine) loading.delete(k);
+      });
+      loading.set(k, mine);
+      await mine;
+    },
     async clear() {
       if (!caching) return;
       cleared++;
@@ -199,6 +244,62 @@ export function rowCache<T>(name: string, load: (key: string) => Promise<T | nul
 }
 
 /** A whole table, read at startup (loadTables) and kept in step by whatever writes it. */
+/** Marks a keyed table as filled: one that has it and no rows has none, and one without it was never read. */
+const FILLED = "\u0000filled";
+
+/**
+ * A table held one row per key (a hash in the shared cache), for a table each login looks itself up in and adds itself
+ * to. A tableCache reads and writes its whole list for that: one write at a time per node, the whole list each time,
+ * and two nodes adding at once leave one of them out. Here a lookup is one row and an addition one write.
+ */
+export function keyedTableCache<T>(name: string, load: () => Promise<T[]>, keyOf: (row: T) => string): KeyedTableCache<T> {
+  const hash = `rows:${name}`;
+  let filling: Promise<void> | null = null;
+  const fill = () =>
+    (filling ??= (async () => {
+      const rows = (await load()) ?? [];
+      const entries: Array<[string, any]> = rows.map((row) => [keyOf(row), row]);
+      entries.push([FILLED, true]);
+      await store.replaceRows(hash, entries);
+    })().finally(() => { filling = null; }));
+
+  const cache: KeyedTableCache<T> = {
+    async get(key) {
+      if (!caching) return (await load()).find((row) => keyOf(row) === key) ?? null;
+      const row = await store.getRow(hash, key);
+      return row === undefined || row === null ? null : copy(row as T);
+    },
+    async filter(match) {
+      if (!caching) return ((await load()) ?? []).filter(match);
+      let held = await store.getRows(hash);
+      if (!held || !(FILLED in held)) {
+        await fill();
+        held = (await store.getRows(hash)) ?? {};
+      }
+      const out: T[] = [];
+      for (const [key, row] of Object.entries(held)) if (key !== FILLED && match(row as T)) out.push(copy(row as T));
+      return out;
+    },
+    async put(row) {
+      if (!caching) return;
+      await store.setRow(hash, keyOf(row), copy(row));
+    },
+    async reload() {
+      if (!caching) return;
+      try {
+        await fill();
+      } catch (error) {
+        await store.dropRows(hash);
+        throw error;
+      }
+    },
+  };
+
+  names.push(hash);
+  tables.push(cache);
+  return cache;
+}
+
 export function tableCache<T>(name: string, load: () => Promise<T[]>): TableCache<T> {
   const key = `rows:${name}`;
   // One change at a time: each reads the list, changes it and stores it.
@@ -318,8 +419,7 @@ export async function refreshPlayer(username: string): Promise<void> {
       log.error(`The login gate of ${username} failed: ${error}`);
     }
   }
-  await Promise.all(playerCaches.map((cache) => cache.drop(username)));
-  const read = await Promise.allSettled(playerCaches.map((cache) => cache.get(username)));
+  const read = await Promise.allSettled(playerCaches.map((cache) => cache.reload(username)));
   for (const result of read) {
     if (result.status === "rejected") log.error(`Rows of ${username} could not be read at login: ${result.reason}`);
   }
@@ -336,3 +436,4 @@ export async function clearCaches(): Promise<void> {
   for (const reset of resets) reset();
   await store.clear(names);
 }
+

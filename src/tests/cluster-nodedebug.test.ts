@@ -96,6 +96,42 @@ test("with the cluster off the answer is { cluster: false } and nothing else, to
   expect(buildClusterDebug(await sourceOf([], null), admin())).toEqual({ cluster: false });
 });
 
+test("on a layer with its own block table, the owners, moves and epoch are that layer's, and the layer is named", async () => {
+  const { useLayerTables } = await import("../cluster/layerkey");
+  const blocks = new BlockTable(new MemoryStore());
+  blocks.useExtents([{ name: "main", blocksX: 3, blocksY: 2 }]);
+  await blocks.write("main", table);
+  // Layer 3 is laid out on other nodes: d owns all of it.
+  const layer3: MapBlocks = { epoch: 4, owners: Object.fromEntries(["0,0", "1,0", "2,0", "0,1", "1,1", "2,1"].map((k) => [k, { nodeId: "d", epoch: 4, since: 1 }])) };
+  await blocks.write("main@layer3", layer3);
+  const asked: string[] = [];
+  const source: ClusterDebugSource = {
+    self: () => "a",
+    ownersOf: (map) => blocks.ownersOf(map),
+    epochOf: (map) => blocks.epochOf(map),
+    extentOf: (map) => blocks.extentOf(map),
+    blockOf: (map, x, y) => blocks.blockOf(map, x, y),
+    givenAway: (map) => { asked.push(map); return false; },
+  };
+  useLayerTables(() => [1, 3]);
+  try {
+    const answer: any = buildClusterDebug(source, { location: { map: "main.json", position: { x: 100, y: 100 } }, aoi: { layerId: "main:layer_3" } });
+    expect(answer.layer).toBe(3);
+    expect(answer.epoch).toBe(4);
+    expect(answer.blocksX).toBe(3);
+    expect(answer.blocksY).toBe(2);
+    expect(new Set(answer.cells.map((i: number) => answer.nodes[i]))).toEqual(new Set(["d"]));
+    expect(answer.nodes[answer.here.owner]).toBe("d");
+    expect(new Set(asked)).toEqual(new Set(["main@layer3"]));
+    // Layer 1 is the map's own table.
+    const first: any = buildClusterDebug(source, { location: { map: "main.json", position: { x: 100, y: 100 } }, aoi: { layerId: "main:layer_1" } });
+    expect(first.layer).toBe(1);
+    expect(first.epoch).toBe(7);
+  } finally {
+    useLayerTables(null);
+  }
+});
+
 test("the answer names no host, port, secret or player", async () => {
   const text = JSON.stringify(buildClusterDebug(await sourceOf(), { ...admin(), username: "root", token: "secret", id: "9" } as any));
   for (const word of ["root", "secret", "host", "port", "username", "token"]) expect(text).not.toContain(word);

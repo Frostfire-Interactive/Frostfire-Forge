@@ -258,6 +258,19 @@ let simulationLifetimeBaseMs = 300000;
 const pendingTimeouts = new Map<any, Set<any>>();
 
 const openClients = new Set<any>();
+// How many times one login may be sent on to another node before it is given up (a seat moves at most once in practice).
+const MAX_LOGIN_SWITCHES = 3;
+// Handoffs followed to another node after login, and those that could not be.
+let handoffSwitches = 0;
+let handoffSwitchFailures = 0;
+let loginSwitches = 0;
+/** Each login's time from its first AUTH to its LOAD_MAP, switches to the node holding its seat included (ms). */
+const loginTimes: number[] = [];
+
+/** The p-th percentile of `sorted` (ascending). */
+function percentile(sorted: number[], p: number): number {
+    return sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]!;
+}
 
 let stopped = false;
 
@@ -274,6 +287,27 @@ function log(message: string, level: 'info' | 'error' | 'success' | 'warn' = 'in
         warn: chalk.yellow('⚠')
     }[level];
     console.log(`${timestamp} ${prefix} ${message}`);
+}
+
+/** The online nodes of the gateway's cluster regions, from its /status (each with nodeId, regionId, publicHost, wtPort). */
+async function fetchClusterNodes(gatewayUrl: string, quiet: boolean = false): Promise<any[]> {
+    try {
+        const response = await serverFetch(`${gatewayUrl.replace(/\/$/, '')}/status`, {
+            method: 'GET',
+            headers: { 'User-Agent': 'Frostfire-Forge-Benchmark-CLI/1.0' },
+            signal: AbortSignal.timeout(10000),
+        });
+        if (!response.ok) {
+            if (!quiet) log(`Gateway status HTTP ${response.status}`, 'warn');
+            return [];
+        }
+        const data: any = await response.json();
+        return (Array.isArray(data?.servers) ? data.servers : []).filter((server: any) =>
+            server.status === 'online' && typeof server.nodeId === 'string' && server.nodeId && server.regionId);
+    } catch (error: any) {
+        if (!quiet) log(`Failed to read the cluster's nodes from ${gatewayUrl}: ${error.message}`, 'warn');
+        return [];
+    }
 }
 
 async function fetchAvailableServers(host: string, quiet: boolean = false): Promise<any[]> {
@@ -630,6 +664,19 @@ async function getAvailableServers(host: string, gatewayEnabled: boolean, gatewa
                 }
             }
 
+            // A cluster realm is listed as one entry: its nodes come from the gateway's /status, and each client's ticket
+            // is bound to the node it opens on, as the gateway binds a player's (a node refuses a ticket for no node).
+            if (servers.some((server) => server.cluster === true)) {
+                const nodes = await fetchClusterNodes(process.env.GATEWAY_URL || gatewayUrl, quiet);
+                servers = servers.flatMap((server) => {
+                    if (server.cluster !== true) return [server];
+                    const own = nodes.filter((node) => node.regionId === server.id);
+                    if (own.length === 0 && !quiet) log(`No online node of cluster realm ${server.id} found at the gateway`, 'warn');
+                    return own;
+                });
+                if (!quiet && servers.length > 0) log(`Spreading clients over ${servers.length} node(s): ${servers.map((s) => s.nodeId ?? s.id).join(', ')}`, 'info');
+            }
+
             return servers;
         })();
     }
@@ -785,10 +832,12 @@ async function createClients(amount: number, host: string, clientUrl: string, co
                 const token = guestTokens[i];
 
                 let finalTransportUrl = clientUrl;
+                let ticketNode: string | undefined;
                 if (availableServers.length > 0) {
 
                     const serverIndex = i % availableServers.length;
                     const selectedServer = availableServers[serverIndex];
+                    ticketNode = typeof selectedServer.nodeId === 'string' ? selectedServer.nodeId : undefined;
 
                     const hostName = selectedServer.publicHost?.replace(/^https?:\/\//, '') || selectedServer.host;
                     finalTransportUrl = `https://${normalizeHost(hostName)}:${selectedServer.wtPort || 3000}`;
@@ -810,58 +859,112 @@ async function createClients(amount: number, host: string, clientUrl: string, co
                 }
 
                 // The ticket is for the guest this client logs in as: the server refuses any other.
-                const client = await BenchmarkConnection.connect(finalTransportUrl, sharedSecret, 'Frostfire-Forge-Benchmark-CLI/1.0', undefined, token);
+                const first = await BenchmarkConnection.connect(finalTransportUrl, sharedSecret, 'Frostfire-Forge-Benchmark-CLI/1.0', undefined, token, ticketNode);
 
-                allClients.push(client);
-                openClients.add(client);
+                allClients.push(first);
+                openClients.add(first);
                 openedCount++;
                 updateConnectionStatus();
 
-                const loginHandler = (rawMessage: string) => {
-                    try {
-                        const message = JSON.parse(rawMessage);
-                        if (message.type === 'LOAD_MAP') {
-                            loggedInCount++;
-                            loggedInClients.push(client);
-
-                            updateConnectionStatus();
-                            client.offMessage(loginHandler);
-
-                            if (config.onClientLoggedIn) {
-                                config.onClientLoggedIn(client);
-                            }
-
-                            settleClient(i);
-
-                            const randomDelay = Math.floor(Math.random() * 10000);
-                            startMovementSimulation(client, randomDelay);
-
-                            if (loggedInCount === amount && !config.quiet) {
-                                const finalBar = chalk.green('█'.repeat(50));
-                                process.stdout.write(`\r  ${chalk.bold.green('Logging in:')} [${finalBar}] ${chalk.bold('100%')} ${chalk.white(amount)}${chalk.gray('/')}${chalk.white(amount)} clients\n`);
-                                log(`All ${amount} clients logged in and moving`, 'success');
-                            }
-                        }
-                    } catch (e: any) {
-                        if (!quietMode) {
-                            console.error(chalk.red(`Error processing message for connection ${i}: ${e.message}`));
-                        }
-                    }
+                // A login logs in where its seat is (cluster/seats.ts): a node that does not hold it sends SWITCH with a
+                // ticket for the node that does, then closes. The client opens a session there and logs in again, as the
+                // game page does.
+                // In the world, a player that walks into another node's block is handed there (cluster/handoff.ts): the
+                // node sends SWITCH with a ticket for the new node and closes. The client carries on there with AUTH, as the
+                // game page does; without this every handoff counted as a lost client.
+                const followSwitches = (client: any) => {
+                    client.onMessage((rawMessage: string) => {
+                        let message: any;
+                        try { message = JSON.parse(rawMessage); } catch { return; }
+                        if (message?.type !== 'SWITCH') return;
+                        const target = message.data;
+                        if (!target?.ticket || !target.publicHost || !target.wtPort) return;
+                        const url = `https://${normalizeHost(String(target.publicHost).replace(/^https?:\/\//, ''))}:${target.wtPort}`;
+                        client.moveTo(url, target.ticket, 'Frostfire-Forge-Benchmark-CLI/1.0').then(() => {
+                            handoffSwitches++;
+                            client.send(packet.encode(JSON.stringify({ type: "AUTH", data: token, language: "en" })));
+                        }).catch((error: any) => {
+                            handoffSwitchFailures++;
+                            if (!quietMode) log(`Client could not follow its handoff to node ${target.nodeId}: ${error.message}`, 'error');
+                        });
+                    });
                 };
-                client.onMessage(loginHandler);
 
-                client.onClose((code: number) => {
-                    if (loggedInCount < amount && !config.quiet) {
-                        log(`Client disconnected during login (Code: ${code})`, 'error');
-                    }
-                    settleClient(i);
-                });
+                const logIn = (client: any, hops: number) => {
+                    let switching = false;
+                    const loginHandler = (rawMessage: string) => {
+                        try {
+                            const message = JSON.parse(rawMessage);
+                            if (message.type === 'SWITCH' && !message.data?.handoff) {
+                                const target = message.data;
+                                if (hops >= MAX_LOGIN_SWITCHES || !target?.ticket || !target.publicHost || !target.wtPort) return;
+                                switching = true;
+                                client.offMessage(loginHandler);
+                                const url = `https://${normalizeHost(String(target.publicHost).replace(/^https?:\/\//, ''))}:${target.wtPort}`;
+                                void BenchmarkConnection.connectWithTicket(url, target.ticket, 'Frostfire-Forge-Benchmark-CLI/1.0').then((next) => {
+                                    openClients.delete(client);
+                                    const at = allClients.indexOf(client);
+                                    if (at !== -1) allClients[at] = next; else allClients.push(next);
+                                    openClients.add(next);
+                                    loginSwitches++;
+                                    logIn(next, hops + 1);
+                                }).catch((error: any) => {
+                                    log(`Client could not follow its login to node ${target.nodeId}: ${error.message}`, 'error');
+                                    if (config.onClientFailed) config.onClientFailed();
+                                    settleClient(i);
+                                });
+                                return;
+                            }
+                            if (message.type === 'LOAD_MAP') {
+                                loginTimes.push(performance.now() - authSentAt);
+                                loggedInCount++;
+                                loggedInClients.push(client);
 
-                client.send(packet.encode(JSON.stringify({
-                    type: "AUTH",
-                    data: token,
-                    language: "en"
-                })));
+                                updateConnectionStatus();
+                                client.offMessage(loginHandler);
+                                followSwitches(client);
+
+                                if (config.onClientLoggedIn) {
+                                    config.onClientLoggedIn(client);
+                                }
+
+                                settleClient(i);
+
+                                const randomDelay = Math.floor(Math.random() * 10000);
+                                startMovementSimulation(client, randomDelay);
+
+                                if (loggedInCount === amount && !config.quiet) {
+                                    const finalBar = chalk.green('█'.repeat(50));
+                                    process.stdout.write(`\r  ${chalk.bold.green('Logging in:')} [${finalBar}] ${chalk.bold('100%')} ${chalk.white(amount)}${chalk.gray('/')}${chalk.white(amount)} clients\n`);
+                                    log(`All ${amount} clients logged in and moving`, 'success');
+                                    if (loginSwitches > 0) log(`${loginSwitches} logins were sent on to the node holding their seat`, 'info');
+                                }
+                            }
+                        } catch (e: any) {
+                            if (!quietMode) {
+                                console.error(chalk.red(`Error processing message for connection ${i}: ${e.message}`));
+                            }
+                        }
+                    };
+                    client.onMessage(loginHandler);
+
+                    client.onClose((code: number) => {
+                        // The close after a SWITCH is the old session ending, not a lost login.
+                        if (switching) return;
+                        if (loggedInCount < amount && !config.quiet) {
+                            log(`Client disconnected during login (Code: ${code})`, 'error');
+                        }
+                        settleClient(i);
+                    });
+
+                    client.send(packet.encode(JSON.stringify({
+                        type: "AUTH",
+                        data: token,
+                        language: "en"
+                    })));
+                };
+                const authSentAt = performance.now();
+                logIn(first, 0);
 
                 if (openedCount === amount && !stopped) {
                     startLoginTimeout();
@@ -1305,9 +1408,9 @@ async function runBenchmark(config: ReturnType<typeof parseArgs>) {
             }
         });
 
-        client.onClose((code: number) => {
+        client.onClose((code: number, reason?: string) => {
             if (!stopped) {
-                log(`Client disconnected (Code: ${code})`, 'warn');
+                log(`Client disconnected (Code: ${code}${reason ? `, ${reason}` : ""})`, "warn");
             }
             cleanupClient(client);
         });
@@ -1377,6 +1480,16 @@ async function runBenchmark(config: ReturnType<typeof parseArgs>) {
     } else {
         const disconnected = actualClientCount - finalActiveConnections;
         console.log(`  ${chalk.yellow('⚠')} ${chalk.yellow(finalActiveConnections + '/' + actualClientCount)} clients connected at end ${chalk.gray('(' + disconnected + ' disconnected)')}`);
+    }
+
+    if (loginTimes.length > 0) {
+        const sorted = [...loginTimes].sort((a, b) => a - b);
+        const s = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+        console.log(`  ${chalk.bold('Login time:')} p50 ${chalk.white(s(percentile(sorted, 0.5)))} | p95 ${chalk.white(s(percentile(sorted, 0.95)))} | max ${chalk.white(s(sorted[sorted.length - 1]!))} | over 10s: ${chalk.white(sorted.filter((ms) => ms > 10_000).length)}`);
+    }
+
+    if (handoffSwitches > 0 || handoffSwitchFailures > 0) {
+        console.log(`  ${chalk.bold('Handoffs followed:')} ${chalk.white(handoffSwitches)}${handoffSwitchFailures ? chalk.red(` (${handoffSwitchFailures} could not be followed)`) : ''}`);
     }
 
     printLatencySummary(finalLatency);

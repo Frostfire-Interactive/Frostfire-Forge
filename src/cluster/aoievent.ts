@@ -6,6 +6,7 @@ import type { LinkSender } from "./linktransport";
 import { mirrorByUsername } from "./mirrors";
 import { MIRROR_KEEP_PX, MIRROR_RADIUS_PX, nodesWithin, type Owners } from "./strip";
 import { inParty } from "../socket/partystate.ts";
+import { tablesSeeing } from "./layerkey";
 
 /** The largest radius a neighbour's AOI_EVENT is delivered with here. */
 const MAX_REMOTE_RADIUS_PX = MIRROR_KEEP_PX * 2;
@@ -41,7 +42,13 @@ export function aoiEvent(map: string, layerId: string | null, x: number, y: numb
 export function forwardAoiEvent(map: string, layerId: string | null, x: number, y: number, radius: number, packets: Uint8Array[], options: ForwardOptions = {}): void {
   if (!state || packets.length === 0) return;
   const bare = map.replace(/\.json$/, "");
-  const peers = nodesWithin(state.ownersOf(bare), x, y, radius, state.links.self);
+  // The owners there on the event's layer, or (an event on no layer) on every layer of the map.
+  const tables = tablesSeeing(bare, layerId);
+  let peers = nodesWithin(state.ownersOf(tables[0]!), x, y, radius, state.links.self);
+  for (let i = 1; i < tables.length; i++) {
+    const more = nodesWithin(state.ownersOf(tables[i]!), x, y, radius, state.links.self);
+    if (more.size > 0) peers = new Set([...peers, ...more]);
+  }
   if (peers.size === 0) return;
   const message = { map: bare, layerId, x, y, radius, packets: toWire(packets), bestEffort: !!options.bestEffort,
     ...(options.speaker ? { speaker: options.speaker } : {}),

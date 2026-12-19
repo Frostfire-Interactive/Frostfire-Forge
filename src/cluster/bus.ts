@@ -165,6 +165,9 @@ export class ClusterBus {
     return { kind, from, data: envelope.data };
   }
 
+  /** The kinds heard here with no handler, each logged once. */
+  private unhandledLogged = new Set<string>();
+
   private drop(why: string): null {
     const now = this.now();
     if (now - this.droppedLoggedAt >= DROP_LOG_MS) {
@@ -183,7 +186,11 @@ export class ClusterBus {
     if (!envelope) return;
     const handler = this.handlers.get(envelope.kind);
     if (!handler) {
-      log.debug(`Cluster bus: nothing handles "${envelope.kind}"`);
+      // Once per kind: a process that does not take a kind (the coordinator, world news) hears every one of it.
+      if (!this.unhandledLogged.has(envelope.kind)) {
+        this.unhandledLogged.add(envelope.kind);
+        log.debug(`Cluster bus: nothing handles "${envelope.kind}" here (said once)`);
+      }
       return;
     }
     try {

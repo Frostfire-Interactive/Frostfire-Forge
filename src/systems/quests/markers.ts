@@ -3,7 +3,7 @@ import log from "../../modules/logger";
 import { listener } from "../../modules/event_bus";
 import { Events } from "../events";
 import { packetManager } from "../../socket/packet_manager";
-import { readNpcList } from "../npcStreaming";
+import { readNpcsOn } from "../npcStreaming";
 import { find, questsGivenBy, questsEndedBy } from "./definitions";
 import { getCachedLog, MAX_ACTIVE_QUESTS } from "./log";
 
@@ -18,7 +18,6 @@ const PRECEDENCE: Record<MarkerState, number> = {
 };
 
 const lower = (s: unknown): string => String(s ?? "").toLowerCase();
-const normMap = (m: unknown): string => String(m ?? "").replaceAll(".json", "").toLowerCase();
 
 function cachedPlayerLevel(username: string): number {
   const target = lower(username);
@@ -73,16 +72,14 @@ function markerForQuest(username: string, questId: number, npcId: number): Marke
 
 /** NPC marker computation, purely from cached definitions + cached player log. */
 export async function markersFor(username: string, mapName: string): Promise<Record<number, MarkerState>> {
-  const normalized = normMap(mapName);
-  let npcs: Npc[] = [];
+  let npcs: readonly Npc[] = [];
   try {
-    npcs = await readNpcList();
+    npcs = await readNpcsOn(mapName);
   } catch {
     npcs = [];
   }
   const result: Record<number, MarkerState> = {};
-  for (const npc of npcs || []) {
-    if (normMap(npc.map) !== normalized) continue;
+  for (const npc of npcs) {
     const npcId = Number(npc.id);
     if (!Number.isFinite(npcId)) continue;
     const questIds = [...new Set([...questsGivenBy(npcId), ...questsEndedBy(npcId)])];

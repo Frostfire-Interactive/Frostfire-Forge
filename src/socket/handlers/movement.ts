@@ -1,6 +1,5 @@
 import { poseOf } from "../../systems/activities/animations";
 import AOI_CONFIG from "../../config/aoi.json";
-import { overriddenSpeed } from "../../systems/speedoverride";
 import { slideStep } from "../../systems/stepslide";
 import gameLoop from "../../services/gameloop";
 import layerManager from "../../services/layermanager";
@@ -11,7 +10,7 @@ import player from "../../systems/player.ts";
 import spatialGrid from "../../services/spatialgrid";
 import spellEffects from "../../systems/spelleffects";
 import { Events } from "../../systems/events";
-import { TICK_MS, cadenceDue, scaledStep } from "../../services/tickrate";
+import { TICK_MS, cadenceDue, scaledStep, scaledStepExact } from "../../services/tickrate";
 import { listener } from "../../modules/event_bus";
 import { packetManager } from "../packet_manager";
 import { syncNpcChunks, preloadNpcsAt } from "../../systems/npcStreaming";
@@ -23,10 +22,11 @@ import { dungeonPortalStep, dungeonPortalWalk, portalsOn, stonesOn } from "../du
 import { archBlocksStep, archesOf } from "../../systems/portalarch";
 import { arrivalChunks, chunkSizeFor, teleportsNear } from "../../systems/portalpreload";
 import { stoneBlocksStep, stonesAt } from "../../systems/stoneblock";
-import { setting } from "../../systems/gamesettings/store";
 import lootChest from "../../systems/lootChest";
 import { chestBlocksStep } from "../../systems/chestblock";
 import type { PacketContext } from "./context";
+import { agreedHandoff, handoffClaimOf, takeHandoffClaim, SUPERSEDED_WALK_MS, TIMED_STEP_MAX_TICKS, TURN_BLEND_MS, turnWeight, walkAheadOf, agreedStop, walkReachOf, moveInputOf, noteInput, predicts, selfEchoDue, sendSelfEcho, sendStopEcho, stopClaimOf, walkSpeedOf } from "../selfecho";
+import { setting } from "../../systems/gamesettings/store";
 import { WARP_COOLDOWN_MS, setWarpReadyIn, warpWait } from "../../systems/warpcooldown";
 
 const withoutJson = (map: unknown): string => String(map ?? "").replace(/\.json$/, "");
@@ -38,28 +38,8 @@ export const handles: ReadonlySet<string> = new Set(["MOVEXY", "TELEPORTXY", "MO
 const PLAYER_WIDTH = 24;
 const PLAYER_HEIGHT = 40;
 
-/** px per 30 Hz tick, from the live walk speed setting (180 px a second is 6); scaledStep keeps that speed at any TICK_RATE. */
-const baseSpeed = (): number => setting("walkSpeed") / 30;
-
-/** The px a 30 Hz tick of walking takes the player: more mounted or as a ghost, less when slowed. */
-function walkSpeedOf(currentPlayer: any): number {
-  // An admin's /speed: their whole speed, in place of mount, ghost and slows (overriddenSpeed holds it to 30 px a tick)
-  const override = overriddenSpeed(currentPlayer, baseSpeed());
-  if (override !== null) return override;
-  const multiplier = currentPlayer.mounted ? setting("mountSpeedMultiplier") : currentPlayer.isGhost ? setting("ghostSpeedMultiplier") : 1;
-  return baseSpeed() * multiplier * (currentPlayer.slowMultiplier || 1);
-}
-
-function takeStep(currentPlayer: any, direction: string, stepX: number, stepY: number) {
-  const tempPosition = { ...currentPlayer.location.position };
-
-  let moveX = scaledStep(stepX, currentPlayer._stepCarry?.x ?? 0);
-  let moveY = scaledStep(stepY, currentPlayer._stepCarry?.y ?? 0);
-  tempPosition.x = tempPosition.x + moveX.move;
-  tempPosition.y = tempPosition.y + moveY.move;
-
-  // Round for collision detection only
-  const _profCollStart = PROFILE ? performance.now() : 0;
+/** What blocks the player stepping from where they stand: wall tiles, and chests, portal arches and summoning stones. */
+function blockerFor(currentPlayer: any, direction: string) {
   const startX = currentPlayer.location.position.x;
   const startY = currentPlayer.location.position.y;
   const bareMap = String(currentPlayer.location.map).replace(".json", "");
@@ -87,6 +67,24 @@ function takeStep(currentPlayer: any, direction: string, stepX: number, stepY: n
     if (stoneBlocksStep(stonesHere, { x: startX, y: startY }, to)) return { value: true, reason: "tile_collision" as const };
     return archBlocksStep(archesHere, { x: startX, y: startY }, to) ? { value: true, reason: "tile_collision" as const } : tiles;
   };
+  return checkAt;
+}
+
+function takeStep(currentPlayer: any, direction: string, stepX: number, stepY: number, exact = false) {
+  const tempPosition = { ...currentPlayer.location.position };
+
+  // A blended turn's step is a share of two whole-px steps: taken as it is, not rounded to a whole px first.
+  const scale = exact ? scaledStepExact : scaledStep;
+  let moveX = scale(stepX, currentPlayer._stepCarry?.x ?? 0);
+  let moveY = scale(stepY, currentPlayer._stepCarry?.y ?? 0);
+  tempPosition.x = tempPosition.x + moveX.move;
+  tempPosition.y = tempPosition.y + moveY.move;
+
+  // Round for collision detection only
+  const _profCollStart = PROFILE ? performance.now() : 0;
+  const startX = currentPlayer.location.position.x;
+  const startY = currentPlayer.location.position.y;
+  const checkAt = blockerFor(currentPlayer, direction);
   const stepped = slideStep({ x: startX, y: startY }, tempPosition, stepX, stepY, !!currentPlayer.isNoclip, checkAt);
   tempPosition.x = stepped.x;
   tempPosition.y = stepped.y;
@@ -184,10 +182,16 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (!currentPlayer) return;
 
         const moveSeq = ++currentPlayer._moveSeq;
+        // When the input came: a turn is counted from here, as the client counts it from when it sent it.
+        const arrivedAt = performance.now();
+        currentPlayer._moveSeqAt = arrivedAt;
 
         await player.preloadMapCollision(currentPlayer.location.map);
 
-        const direction = data.toString().toLowerCase();
+        // A client that predicts its walk numbers each input; its echoes are counted from it (selfecho.ts).
+        const input = moveInputOf(data);
+        const direction = input.direction;
+        noteInput(wt, currentPlayer, input, performance.now());
 
         // The first move of a player who came by a handoff: the new node says how long taking them in took.
         if (wt.data?.handoffLanding && direction !== "abort") {
@@ -210,6 +214,23 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (direction === "abort") {
           // The key was let go: the next warp walked into is meant (see _warpHold below).
           currentPlayer._warpHold = undefined;
+          // A predicting client stopped its walk where it let go: the walk ends there when that is near and open, so
+          // neither it nor anyone watching sees the player move after they stopped (selfecho.ts agreedStop).
+          if (predicts(wt) && currentPlayer.moving && missed === 0) {
+            const position = currentPlayer.location.position;
+            const checkAt = blockerFor(currentPlayer, String(position.direction || "down"));
+            const stopAt = performance.now();
+            const at = agreedStop(position, stopClaimOf(data), setting("stopAgreementPx"), (x, y) => !currentPlayer.isNoclip && checkAt(x, y).value === true, walkReachOf(currentPlayer, stopAt), walkAheadOf(currentPlayer, stopAt, getDirectionOffsets(1)));
+            if (at && (at.x !== position.x || at.y !== position.y)) {
+              position.x = at.x;
+              position.y = at.y;
+              currentPlayer._lastStepAt = performance.now();
+              ghosts.touch("player", currentPlayer.id);
+              if (AOI_CONFIG.USE_SPATIAL_GRID && spatialGrid.hasPlayer(currentPlayer.id)) {
+                spatialGrid.updatePlayer(currentPlayer.id, Number(at.x), Number(at.y), String(currentPlayer.location.map).replaceAll(".json", ""));
+              }
+            }
+          }
           await forceStopPlayerMovement(currentPlayer);
           if (missed > 0) echoSelf(wt, currentPlayer);
           return;
@@ -228,12 +249,20 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           await interruptPlayerCast(currentPlayer);
         }
 
-        if (!VALID_DIRECTIONS.has(direction)) return;
+        if (!VALID_DIRECTIONS.has(direction)) {
+          sendStopEcho(wt, currentPlayer, sendPacket, stateRevision);
+          // The walk this input replaced is ended here: it no longer stops itself on a newer input (movePlayer).
+          await forceStopPlayerMovement(currentPlayer);
+          return;
+        }
 
         // Turning is new input too: a warp may take the player again.
         if (currentPlayer._warpHold && currentPlayer._warpHold !== direction) currentPlayer._warpHold = undefined;
 
         if (currentPlayer.stunnedUntil && currentPlayer.stunnedUntil > Date.now()) {
+          // Not walked: a predicting client is told so, or it would walk on alone.
+          sendStopEcho(wt, currentPlayer, sendPacket, stateRevision);
+          await forceStopPlayerMovement(currentPlayer);
           return;
         }
 
@@ -251,11 +280,14 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             targetDirection: direction,
             directionChangeTime: 0,
           };
-        } else {
+        } else if (currentPlayer._movementState.targetDirection !== direction) {
           // A new direction starts its own sub-px carry (scaledStep): the old one's would push the first step off.
-          if (currentPlayer._movementState.targetDirection !== direction) currentPlayer._stepCarry = undefined;
+          currentPlayer._stepCarry = undefined;
+          // A turn blends from the direction walked until now (a turn in the middle of a turn blends from the one it
+          // was turning to), counted from when the input came: as the client's walk turns (selfpredict.ts).
+          currentPlayer._movementState.currentDirection = currentPlayer._movementState.targetDirection;
           currentPlayer._movementState.targetDirection = direction;
-          currentPlayer._movementState.directionChangeTime = Date.now();
+          currentPlayer._movementState.directionChangeTime = arrivedAt;
         }
 
         bumpStateRevision();
@@ -274,6 +306,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
         // The steps of a resumed handoff walk's catch-up but the last are taken without the self-echo (below).
         let muteEcho = false;
+        // While a resumed handoff walk's catch-up is taken: whole steps, taken at once.
+        let catchingUp = false;
         const movePlayer = async () => {
 
           if (!wt || wt.readyState !== 1) {
@@ -281,7 +315,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             return;
           }
 
-          if (currentPlayer._moveSeq !== moveSeq) {
+          // A newer input is being handled: this walk goes on until it takes over (the handler awaits before it does),
+          // as the client walks on until its turn. Never taken over in time: the walk is stopped.
+          if (currentPlayer._moveSeq !== moveSeq && performance.now() - Number(currentPlayer._moveSeqAt ?? 0) > SUPERSEDED_WALK_MS) {
             await forceStopPlayerMovement(currentPlayer);
             return;
           }
@@ -299,26 +335,25 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
           // Handle direction transitions smoothly
           let activeDirection = direction;
+          let blended = false;
           if (currentPlayer._movementState) {
-            const timeSinceDirectionChange = Date.now() - currentPlayer._movementState.directionChangeTime;
-            const DIRECTION_TRANSITION_TIME = 50; // ms to blend direction changes
+            const stepAt = performance.now();
+            // This step covers the time since the last: the share of it after the turn walks the new direction, blended
+            // over TURN_BLEND_MS (turnWeight), as the client's frames do.
+            const lastStep = Number(currentPlayer._lastStepAt);
+            const stepFrom = Number.isFinite(lastStep) && stepAt - lastStep < 3 * TICK_MS ? lastStep : stepAt - TICK_MS;
+            const turnAt = Number(currentPlayer._movementState.directionChangeTime) || 0;
 
-            if (timeSinceDirectionChange < DIRECTION_TRANSITION_TIME &&
-                currentPlayer._movementState.currentDirection !== currentPlayer._movementState.targetDirection) {
-              // During transition: blend between old and new direction
-              const transitionProgress = Math.min(1, timeSinceDirectionChange / DIRECTION_TRANSITION_TIME);
-
+            if (currentPlayer._movementState.currentDirection !== currentPlayer._movementState.targetDirection &&
+                stepFrom < turnAt + TURN_BLEND_MS) {
+              const weight = turnWeight(stepFrom, stepAt, turnAt, TURN_BLEND_MS);
               const oldOffset = directionOffsets[currentPlayer._movementState.currentDirection] || directionOffsets.down;
               const newOffset = directionOffsets[currentPlayer._movementState.targetDirection] || directionOffsets.down;
-
-              // Smoothly interpolate between old and new direction offsets
-              const blendedOffset = {
-                dx: oldOffset.dx + (newOffset.dx - oldOffset.dx) * transitionProgress,
-                dy: oldOffset.dy + (newOffset.dy - oldOffset.dy) * transitionProgress,
-              };
-
-              stepX = blendedOffset.dx;
-              stepY = blendedOffset.dy;
+              // Each direction's whole-px step, then the share of each (taken exactly, takeStep).
+              const ox = Math.round(oldOffset.dx), oy = Math.round(oldOffset.dy);
+              stepX = ox + (Math.round(newOffset.dx) - ox) * weight;
+              stepY = oy + (Math.round(newOffset.dy) - oy) * weight;
+              blended = true;
             } else {
               // Direction transition complete, use target direction
               if (currentPlayer._movementState.currentDirection !== currentPlayer._movementState.targetDirection) {
@@ -339,8 +374,26 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             }
           }
 
+          // A client that plays its walk (selfecho.ts) has it walked by the time since the last step, not a whole step a
+          // tick: where the server has the player is then where the client's walk was the same time after the input.
+          // A catch-up after a handoff takes whole steps (they are taken at once).
+          let exactStep = blended;
+          if (predicts(wt) && !catchingUp) {
+            const stepAt = performance.now();
+            const lastStep = Number(currentPlayer._lastStepAt);
+            const stepFrom = Number.isFinite(lastStep) && stepAt - lastStep < TIMED_STEP_MAX_TICKS * TICK_MS ? lastStep : stepAt - TICK_MS;
+            const share = Math.max(0, Math.min(TIMED_STEP_MAX_TICKS, (stepAt - stepFrom) / TICK_MS));
+            if (!blended) {
+              stepX = Math.round(stepX);
+              stepY = Math.round(stepY);
+            }
+            stepX *= share;
+            stepY *= share;
+            exactStep = true;
+          }
+
           const before = { x: Number(currentPlayer.location.position.x), y: Number(currentPlayer.location.position.y) };
-          const { collision, isColliding } = takeStep(currentPlayer, direction, stepX, stepY);
+          const { collision, isColliding } = takeStep(currentPlayer, direction, stepX, stepY, exactStep);
 
           if (isColliding && !currentPlayer.isNoclip) {
             queueFinalMovement(currentPlayer);
@@ -352,6 +405,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
               currentPlayer._movementState = undefined;
             }
             currentPlayer._stepCarry = undefined;
+            // The walk ended on the wall (or a warp): a predicting client stops where the server has the player.
+            sendStopEcho(wt, currentPlayer, sendPacket, stateRevision);
 
             bumpStateRevision();
             await sendPositionAnimation(
@@ -674,7 +729,11 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           };
 
           if (wt.readyState === 1) {
-            if (!muteEcho) sendPacket(wt, packetManager.moveXY(movementData));
+            // Every step to a client that does not predict; now and then to one that does (selfecho.ts).
+            if (!muteEcho && selfEchoDue(wt, currentPlayer, performance.now())) {
+              if (predicts(wt)) sendSelfEcho(wt, currentPlayer, sendPacket, performance.now(), movementData.r);
+              else sendPacket(wt, packetManager.moveXY(movementData));
+            }
 
             const layerId = currentPlayer.aoi?.layerId || layerManager.getPlayerLayer(currentPlayer.id);
             const groupKey = layerId || currentPlayer.location.map;
@@ -709,16 +768,46 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         gameLoop.registerMovingPlayer(currentPlayer.id, movePlayer);
 
         if (!wasAlreadyMoving) {
+          // Where and when this walk began: a stop point the client says is held to what the walk can have reached.
+          currentPlayer._walkStart = { x: currentPlayer.location.position.x, y: currentPlayer.location.position.y, at: performance.now() };
           const catchUp = resumeCatchUpSteps(resumeCatchUp, direction, Date.now(), TICK_MS);
-          try {
-            muteEcho = catchUp > 0;
-            await movePlayer();
-            for (let i = 0; i < catchUp && currentPlayer._moveSeq === moveSeq && gameLoop.isPlayerMoving(currentPlayer.id); i++) {
-              muteEcho = i < catchUp - 1;
+          if (predicts(wt) && catchUp === 0) {
+            // A client that plays its walk showed the first step itself: the walk is timed from the input's arrival,
+            // and its first step is the next tick's (a step at once would put the server a tick ahead of the client).
+            currentPlayer._lastStepAt = arrivedAt;
+          } else {
+            try {
+              muteEcho = catchUp > 0;
+              catchingUp = catchUp > 0;
               await movePlayer();
+              for (let i = 0; i < catchUp && currentPlayer._moveSeq === moveSeq && gameLoop.isPlayerMoving(currentPlayer.id); i++) {
+                muteEcho = i < catchUp - 1;
+                await movePlayer();
+              }
+            } finally {
+              muteEcho = false;
+              catchingUp = false;
             }
-          } finally {
-            muteEcho = false;
+          }
+        }
+
+        // A node swap just ended: a predicting client says where its walk has the player. The walk goes on from there
+        // when it is near where this node has them and open (handoffAgreementPx), so the player does not slip back.
+        const handoffClaim = handoffClaimOf(data);
+        if (handoffClaim && predicts(wt) && currentPlayer._moveSeq === moveSeq && takeHandoffClaim(wt, performance.now())) {
+          const claimAt = performance.now();
+          const checkAt = blockerFor(currentPlayer, direction);
+          const at = agreedHandoff(walkAheadOf(currentPlayer, claimAt, getDirectionOffsets(1)), handoffClaim, setting("handoffAgreementPx"), (x, y) => !currentPlayer.isNoclip && checkAt(x, y).value === true);
+          if (at) {
+            const position = currentPlayer.location.position;
+            position.x = at.x;
+            position.y = at.y;
+            currentPlayer._stepCarry = undefined;
+            currentPlayer._lastStepAt = claimAt;
+            ghosts.touch("player", currentPlayer.id);
+            if (AOI_CONFIG.USE_SPATIAL_GRID && spatialGrid.hasPlayer(currentPlayer.id)) {
+              spatialGrid.updatePlayer(currentPlayer.id, at.x, at.y, String(currentPlayer.location.map).replaceAll(".json", ""));
+            }
           }
         }
         break;

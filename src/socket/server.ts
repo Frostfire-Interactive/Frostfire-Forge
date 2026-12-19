@@ -49,6 +49,9 @@ import { ensureActivitySchema } from "../systems/activities/store.ts";
 import mapIndex from "../services/mapindex";
 import spatialGrid from "../services/spatialgrid.ts";
 import layerManager from "../services/layermanager.ts";
+import { layerNumberOf } from "../cluster/layerkey.ts";
+import { loginFinished, setLoginReporter } from "./loginqueue.ts";
+import { onClusterReady } from "../cluster/clusterready";
 import gameLoop from "../services/gameloop";
 import language from "../systems/language";
 import packet from "../modules/packet.ts";
@@ -108,6 +111,7 @@ import achievements from "../systems/achievements";
 import cooldownManager from "../services/cooldownmanager";
 import { installUnhandledRejectionHandler } from "../services/unhandled";
 import { startDungeonTick } from "./dungeons";
+import { backedUpQueues } from "./streamqueue";
 installUnhandledRejectionHandler();
 
 // The translation model loads in the background while the server starts, so the first chat line does not wait for it.
@@ -551,26 +555,24 @@ setInterval(() => {
 }, 1000);
 
 let lastStreamQueueLogAt = 0;
+/** The queues over the line at the last look: one over it twice, and not draining, is backed up (streamqueue.ts). */
+let queuesOverLine = new Map<string, number>();
 setInterval(() => {
-  const backedUp: Array<{ id: string; kb: number }> = [];
-  let maxBytes = 0;
+  const now: Array<{ id: string; bytes: number }> = [];
   for (const playerData of Object.values(playerCache.list())) {
     const wt = playerData.wt;
     if (!wt || wt.readyState !== 1) continue;
-    const bytes = wt.bufferedAmount;
-    if (bytes > 256 * 1024) {
-      backedUp.push({ id: playerData.id, kb: Math.round(bytes / 1024) });
-      if (bytes > maxBytes) maxBytes = bytes;
-    }
+    now.push({ id: String(playerData.id), bytes: wt.bufferedAmount });
   }
+  const { backedUp, over } = backedUpQueues(queuesOverLine, now);
+  queuesOverLine = over;
   if (backedUp.length > 0) {
-    const now = Date.now();
-    if (now - lastStreamQueueLogAt > 60000) {
-      lastStreamQueueLogAt = now;
-      backedUp.sort((a, b) => b.kb - a.kb);
+    const at = Date.now();
+    if (at - lastStreamQueueLogAt > 60000) {
+      lastStreamQueueLogAt = at;
       log.warn(
-        `[StreamQueue] ${backedUp.length} connection(s) with backed-up stream queues (max ${Math.round(maxBytes / 1024)}KB): ` +
-        backedUp.slice(0, 5).map((p) => `${p.id}=${p.kb}KB`).join(", ")
+        `[StreamQueue] ${backedUp.length} connection(s) with backed-up stream queues (max ${Math.round(backedUp[0].bytes / 1024)}KB): ` +
+        backedUp.slice(0, 5).map((p) => `${p.id}=${Math.round(p.bytes / 1024)}KB`).join(", ")
       );
     }
   }
@@ -605,6 +607,8 @@ async function holdOrLeave(connection: TransportConnection, id: string): Promise
 }
 
 function onTransportClose(connection: TransportConnection) {
+  // A login closed before it was sent into the world (refused, or the player left) is done for the login queue too.
+  loginFinished(connection);
   const id = connection.data.id;
   if (!id) return;
 
@@ -1036,6 +1040,9 @@ onLinksAttached((ctx) => {
       // The character's name and id and its account's: node B logs in this character (never the active one again).
       ...snapshotIdentity(p),
       map: String(p.location?.map ?? "").replace(/\.json$/, ""),
+      // The layer goes with them: the new node keeps them on it (a seat held at the arrival, receiver.ts).
+      // A warp's, onto another map: the seat it took there (receiver.ts transitionPlayerToMap).
+      layer: Number.isInteger(p.handoffLayer) ? p.handoffLayer : layerNumberOf(p.aoi?.layerId ?? layerManager.getPlayerLayer(String(p.id))),
       x: Number(p.location?.position?.x) || 0,
       y: Number(p.location?.position?.y) || 0,
       direction: p.location?.position?.direction || "down",
@@ -1210,6 +1217,11 @@ gatewayClient = new GatewayClient({
   heartbeatInterval: settings?.gateway?.heartbeatInterval || 5000,
   assetServerUrl: process.env.ASSET_SERVER_INTERNAL_URL || process.env.ASSET_SERVER_URL || "http://localhost:8000",
 });
+
+// The gateway's login queue lets in the next players as logins here finish (socket/loginqueue.ts).
+setLoginReporter(async (tokens) => { await gatewayClient?.reportLoginsDone(tokens); });
+// The cluster came up: the Gateway's login queue lets the realm's logins in as soon as it hears (clusterready.ts).
+onClusterReady(() => { void gatewayClient?.heartbeatNow(); });
 
 const blockTable = cluster ? clusterBlocks() : null;
 if (blockTable) gatewayClient.reportBlocksFrom(blockTable);

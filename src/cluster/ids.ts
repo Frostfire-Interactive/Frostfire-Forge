@@ -2,7 +2,9 @@ import log from "../modules/logger";
 import type { ClusterStore } from "./store";
 
 export const ID_BLOCK = 65_536;
-const COUNTER = "cells:ids";
+/** The Redis key of the world id counter: kept when the cluster state is cleared (utility/cluster-redis.ts). */
+export const ID_COUNTER = "cells:ids";
+const COUNTER = ID_COUNTER;
 const U32_MAX = 0xffff_ffff;
 const RETRY_MAX_MS = 30_000;
 

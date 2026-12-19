@@ -52,6 +52,12 @@ const stampOf = (fullKey: string) => `{${fullKey}}#stamp`;
 
 const digestOf = (text: string) => `${text.length}:${Bun.hash(text)}`;
 
+/**
+ * Values at least this long (the NPC and map lists run to a hundred megabytes) are kept parsed by the Redis cache: read
+ * again whole on every get, each one held up every Redis command behind it on the shared connection for seconds.
+ */
+export const KEEP_PARSED_MIN = 64 * 1024;
+
 interface CacheService {
   add(key: string, value: any): Promise<void>;
   get(key: string): Promise<any>;
@@ -61,6 +67,10 @@ interface CacheService {
   addNested(key: string, nestedKey: string, value: RedisValue): Promise<void>;
   getNested(key: string, nestedKey: string): Promise<RedisValue>;
   removeNested(key: string, nestedKey: string): Promise<void>;
+  /** Every entry of the hash at `key`, or null when there is none. */
+  getNestedAll(key: string): Promise<Record<string, RedisValue> | null>;
+  /** The hash at `key` made exactly `entries`, in one step: a reader sees the old hash or the new one, never a part. */
+  replaceNested(key: string, entries: Array<[string, RedisValue]>): Promise<void>;
   set(key: string, value: any): Promise<void>;
   setNested(key: string, nestedKey: string, value: RedisValue): Promise<void>;
   getAll(): Promise<Record<string, RedisValue>>;
@@ -152,6 +162,15 @@ class MemoryCacheService implements CacheService {
     }
   }
 
+  async getNestedAll(key: string): Promise<Record<string, RedisValue> | null> {
+    const hash = this.hashes.get(this.prefixed(key));
+    return hash && hash.size > 0 ? Object.fromEntries(hash) : null;
+  }
+
+  async replaceNested(key: string, entries: Array<[string, RedisValue]>): Promise<void> {
+    this.hashes.set(this.prefixed(key), new Map(entries));
+  }
+
   async set(key: string, value: any): Promise<void> {
     await this.add(key, value);
   }
@@ -177,6 +196,16 @@ class MemoryCacheService implements CacheService {
 export class RedisCacheService implements CacheService {
   private client: any;
   private prefix: string;
+  /** Large values read here, parsed, with the stamp they were read under (see get). */
+  private kept = new Map<string, { stamp: string; length: number; value: any }>();
+  /**
+   * Counts writes made here, per key and (a clear) for all: a read that began before a write of its key does not hold
+   * what it read. Per key: a hundred-megabyte read outlasts many writes of other keys, and would never be held.
+   */
+  private writesOf = new Map<string, number>();
+  private allWrites = 0;
+  /** The whole read of each key under way, shared by every get that asks while it runs (with its write count). */
+  private reading = new Map<string, { generation: string; value: Promise<any> }>();
 
   constructor(prefix = "asset:", client: any = sharedRedis()) {
     this.prefix = prefix;
@@ -186,6 +215,16 @@ export class RedisCacheService implements CacheService {
 
   private prefixed(key: string) {
     return `${this.prefix}${key}`;
+  }
+
+  /**
+   * JSON text parsed, with the Buffers in it (JSON.stringify writes them as {"type":"Buffer","data":[...]}) made Buffers
+   * again. Text with no Buffer is not gone over a second time: making them again copies every object, which for the
+   * largest lists (the npcs list is well over 100 MB) held the loop for most of a second on every read.
+   */
+  private revive(text: string): any {
+    const parsed = JSON.parse(text);
+    return text.includes('"Buffer"') ? this.reconstructBuffers(parsed) : parsed;
   }
 
   private reconstructBuffers(obj: any, depth: number = 0): any {
@@ -228,29 +267,80 @@ export class RedisCacheService implements CacheService {
     }
   }
 
-  private async ensureHashKey(key: string): Promise<void> {
-    const type = await this.safeSend("TYPE", [this.prefixed(key)]);
-    if (type !== "none" && type !== "hash") {
-      await this.safeSend("DEL", [this.prefixed(key)]);
+  /**
+   * A command on the hash at `key`. A key that holds something else is deleted and the command sent again. A TYPE
+   * before every command used to check this; now it is done only when Redis answers WRONGTYPE. Per-player rows go
+   * through here (services/datacache.ts): a login sends sixty of these, and a TYPE each was half its round trips.
+   */
+  private async hashSend<T = any>(cmd: string, key: string, rest: string[]): Promise<T> {
+    const full = this.prefixed(key);
+    try {
+      return await this.client.send(cmd, [full, ...rest]);
+    } catch (error: any) {
+      if (!String(error?.message ?? error).includes("WRONGTYPE")) throw error;
+      this.forget(full);
+      await this.safeSend("DEL", [full]);
+      return await this.safeSend<T>(cmd, [full, ...rest]);
     }
   }
 
   async add(key: string, value: any) {
     const data = typeof value === "string" ? value : JSON.stringify(value);
+    this.forget(this.prefixed(key));
     await this.client.send("MSET", [this.prefixed(key), data, stampOf(this.prefixed(key)), digestOf(data)]);
+    this.forget(this.prefixed(key));
     changed(key);
   }
 
-  async get(key: string) {
-    const data = await this.client.get(this.prefixed(key));
-    if (!data) return null;
-    try {
-      const parsed = JSON.parse(data);
+  /** Drops what is held for `full` (every key when null), and marks reads under way as too old to be held. */
+  private forget(full: string | null): void {
+    if (full === null) {
+      this.allWrites++;
+      this.kept.clear();
+    } else {
+      this.writesOf.set(full, (this.writesOf.get(full) ?? 0) + 1);
+      this.kept.delete(full);
+    }
+  }
 
-      return this.reconstructBuffers(parsed);
+  private generationOf(full: string): string {
+    return `${this.allWrites}:${this.writesOf.get(full) ?? 0}`;
+  }
+
+  async get(key: string) {
+    const full = this.prefixed(key);
+    // A large value held here parsed: only its stamp is read, and the value again only once another write changed it.
+    const held = this.kept.get(full);
+    if (held) {
+      // Its length too: a write that kept no stamp still shows in it (as getIfChanged reads it).
+      const [stamp, length] = await Promise.all([this.client.get(stampOf(full)), this.client.send("STRLEN", [full])]);
+      if (stamp === held.stamp && Number(length) === held.length && this.kept.get(full) === held) return held.value;
+      if (this.kept.get(full) === held) this.kept.delete(full);
+    }
+    // One whole read at a time per key: the gets that ask while it runs (a crowd logging in) share it.
+    const generation = this.generationOf(full);
+    const flight = this.reading.get(full);
+    if (flight && flight.generation === generation) return flight.value;
+    const value = this.readWhole(full, generation).finally(() => {
+      if (this.reading.get(full)?.value === value) this.reading.delete(full);
+    });
+    this.reading.set(full, { generation, value });
+    return value;
+  }
+
+  /** Reads `full` whole and parses it; a large value is held, unless its key was written here while it was read. */
+  private async readWhole(full: string, generation: string): Promise<any> {
+    // The value and its stamp together: MSET wrote them together (add), so the stamp is the one of this text.
+    const [data, stamp] = (await this.client.send("MGET", [full, stampOf(full)])) as [string | null, string | null];
+    if (!data) return null;
+    let value: any;
+    try {
+      value = this.revive(data);
     } catch {
       return data;
     }
+    if (stamp && data.length >= KEEP_PARSED_MIN && generation === this.generationOf(full)) this.kept.set(full, { stamp, length: data.length, value });
+    return value;
   }
 
   async getIfChanged(key: string, digest: string | null): Promise<{ digest: string; same: boolean; value?: any }> {
@@ -273,7 +363,7 @@ export class RedisCacheService implements CacheService {
     if (!data) return { digest: now, same: false, value: null };
     let value: any;
     try {
-      value = this.reconstructBuffers(JSON.parse(data));
+      value = this.revive(data);
     } catch {
       value = data;
     }
@@ -281,12 +371,15 @@ export class RedisCacheService implements CacheService {
   }
 
   async remove(key: string): Promise<void> {
+    this.forget(this.prefixed(key));
     await this.safeSend("DEL", [this.prefixed(key), stampOf(this.prefixed(key))]);
+    this.forget(this.prefixed(key));
     changed(key);
   }
 
   async clear(): Promise<void> {
     const pattern = this.prefix + "*";
+    this.forget(null);
     const keys = (await this.safeSend<string[]>("KEYS", [pattern])) ?? [];
     if (keys.length === 0) return;
 
@@ -316,31 +409,57 @@ export class RedisCacheService implements CacheService {
       if (values[i] === null) {
         out[shortKey] = undefined;
       } else {
-        const parsed = JSON.parse(values[i] as string);
-
-        out[shortKey] = this.reconstructBuffers(parsed);
+        out[shortKey] = this.revive(values[i] as string);
       }
     }
     return out;
   }
 
   async addNested(key: string, nestedKey: string, value: RedisValue): Promise<void> {
-    await this.ensureHashKey(key);
-    await this.safeSend("HSET", [this.prefixed(key), nestedKey, JSON.stringify(value)]);
+    await this.hashSend("HSET", key, [nestedKey, JSON.stringify(value)]);
   }
 
   async getNested(key: string, nestedKey: string): Promise<RedisValue> {
-    await this.ensureHashKey(key);
-    const raw = await this.safeSend<string | null>("HGET", [this.prefixed(key), nestedKey]);
+    const raw = await this.hashSend<string | null>("HGET", key, [nestedKey]);
     if (raw === null) return undefined;
-    const parsed = JSON.parse(raw);
-
-    return this.reconstructBuffers(parsed);
+    return this.revive(raw);
   }
 
   async removeNested(key: string, nestedKey: string): Promise<void> {
-    await this.ensureHashKey(key);
-    await this.safeSend("HDEL", [this.prefixed(key), nestedKey]);
+    await this.hashSend("HDEL", key, [nestedKey]);
+  }
+
+  async getNestedAll(key: string): Promise<Record<string, RedisValue> | null> {
+    const raw = await this.hashSend<Record<string, string> | string[] | null>("HGETALL", key, []);
+    const pairs: Array<[string, string]> = Array.isArray(raw)
+      ? Array.from({ length: Math.floor(raw.length / 2) }, (_, i) => [raw[i * 2]!, raw[i * 2 + 1]!])
+      : Object.entries(raw ?? {});
+    if (pairs.length === 0) return null;
+    const out: Record<string, RedisValue> = {};
+    for (const [field, text] of pairs) out[field] = this.revive(text);
+    return out;
+  }
+
+  async replaceNested(key: string, entries: Array<[string, RedisValue]>): Promise<void> {
+    const full = this.prefixed(key);
+    if (entries.length === 0) {
+      await this.safeSend("DEL", [full]);
+      return;
+    }
+    // Built aside and renamed over the old one: RENAME is one step, so nobody reads a hash half written.
+    const building = `${full}#building:${process.pid}:${Math.random().toString(36).slice(2)}`;
+    try {
+      for (let at = 0; at < entries.length; at += 500) {
+        const args: string[] = [building];
+        for (const [field, value] of entries.slice(at, at + 500)) args.push(field, JSON.stringify(value));
+        await this.safeSend("HSET", args);
+      }
+      this.forget(full);
+      await this.safeSend("RENAME", [building, full]);
+    } catch (error) {
+      await this.client.send("DEL", [building]).catch(() => {});
+      throw error;
+    }
   }
 
   async set(key: string, value: any) {

@@ -91,6 +91,21 @@ export const SETTINGS: readonly SettingDef[] = [
     help: "How much faster a mounted player moves than walking; applies from their next step." },
   { key: "ghostSpeedMultiplier", section: "Movement", label: "Ghost speed multiplier", kind: "number", default: 1.35, min: 0.5, max: 5,
     help: "How much faster a ghost moves than walking; applies from their next step." },
+  { key: "selfPositionRate", section: "Movement", label: "Own position updates (per second)", kind: "number", default: 10, min: 1, max: 120, integer: true,
+    help: "How often a walking player is told where the server has them. Their game walks them at once and checks its walk "
+      + "against these, correcting it when they differ; a stop or a change of speed is always sent at once. More corrects "
+      + "sooner, fewer sends less. Applies from the next step." },
+  { key: "handoffAgreementPx", section: "Movement", label: "Node swap agreement (px)", kind: "number", default: 16, min: 0, max: 64, integer: true,
+    help: "Cluster mode: when a walking player moves to another node, their game says where it has them; the new node takes "
+      + "that spot when it is this close to where it has them and nothing is in the way, so the player does not slip back "
+      + "after the swap. Once per swap. 0 always keeps the new node's spot." },
+  { key: "stopAgreementPx", section: "Movement", label: "Stop agreement (px)", kind: "number", default: 6, min: 0, max: 32, integer: true,
+    help: "When a player lets go of a walk key, their game has already stopped them; the server stops them there too when it "
+      + "is this close to where the server has them and nothing is in the way, so they do not slide after stopping. 0 "
+      + "always stops them where the server has them." },
+  { key: "otherPlayersRate", section: "Movement", label: "Other players' movement (per second)", kind: "number", default: 30, min: 5, max: 120, integer: true,
+    help: "The most often other players' positions are sent to each player (the server sends less when it is busy). Players "
+      + "are drawn smoothly between updates, a little in the past. Applies from the next update." },
 
   // Combat and regen
   { key: "healthRegenPercent", section: "Combat and regen", label: "Health regen (% per tick)", kind: "number", default: 1, min: 0, max: 100,
@@ -188,6 +203,10 @@ export const SETTINGS: readonly SettingDef[] = [
     help: "Multiplies every creature respawn time; applies to the next respawn scheduled." },
 
   // World
+  { key: "layerReturnMinutes", section: "World", label: "Return to layer (minutes)", kind: "number", default: 30, min: 0, max: 1440, integer: true,
+    help: "Cluster mode: a player who leaves a map (into a house or a dungeon) and comes back to it within this time is put "
+      + "back on the layer they left when it has room, so they see the same players again. Their party's layer comes "
+      + "first. 0 seats them as anyone arriving." },
   { key: "weatherCycleMinutes", section: "World", label: "Weather cycle (minutes)", kind: "number", default: 30, min: 1, max: 1440, integer: true,
     help: "How long a random-weather world keeps the weather it settled on; applies from the next weather change." },
 ];

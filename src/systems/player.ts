@@ -11,7 +11,7 @@ import { isHeld } from "./cutsceneheld";
 import * as settings from "../config/settings.json";
 import playerCache from "../services/playermanager.ts";
 import { realmWhitelist, whitelistNameChanged, whitelistRealm } from "../services/whitelist";
-import { rowCache, tableCache, dropRows, dropAllRows, reloadTable, type RowCache } from "../services/datacache";
+import { rowCache, keyedTableCache, dropRows, dropAllRows, reloadTable, type RowCache } from "../services/datacache";
 import type { Batch } from "../services/batch";
 import { Events, listener } from "./events";
 import { isSick, applySicknessToStats } from "./resurrection";
@@ -46,8 +46,11 @@ interface AccountRow {
   guild_id: number | null;
 }
 
-const allAccounts = tableCache<{ id: number; username: string }>("account_names", async () =>
-  ((await query("SELECT account_id AS id, name AS username FROM characters WHERE deleted_at IS NULL")) as { id: number; username: string }[]) || []
+// One row per character name (lowercase): a login looks itself up and adds itself with one row each (keyedTableCache).
+const allAccounts = keyedTableCache<{ id: number; username: string }>(
+  "account_names",
+  async () => ((await query("SELECT account_id AS id, name AS username FROM characters WHERE deleted_at IS NULL")) as { id: number; username: string }[]) || [],
+  (account) => String(account.username).toLowerCase(),
 );
 
 const ACCOUNT_NAMES_REFRESH_MS = 5 * 60 * 1000;
@@ -74,9 +77,10 @@ async function listAccount(account: AccountRow): Promise<void> {
   const shown = String(account.character_name ?? account.username);
   const name = shown.toLowerCase();
   try {
-    if (await allAccounts.find((listed) => Number(listed.id) === Number(account.id) && listed.username === shown)) return;
+    const listed = await allAccounts.get(name);
+    if (listed && Number(listed.id) === Number(account.id) && listed.username === shown) return;
     // In place of whoever held the name before, if it was given to a new character.
-    await allAccounts.put({ id: account.id, username: shown }, (listed) => String(listed.username).toLowerCase() === name);
+    await allAccounts.put({ id: account.id, username: shown });
   } catch (error) {
     // The account itself was read: only a search is the poorer for this.
     log.error(`Failed to list the account ${name} for searches: ${error}`);

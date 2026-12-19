@@ -1,4 +1,5 @@
 import log from "../modules/logger";
+import { tablesSeeing } from "./layerkey";
 import {
   GHOST_MOVES_PER_DATAGRAM, decodeGhostMoves, encodeGhostMoves, fromWire, idNumber, toWire, type GhostMoveEntry,
 } from "./linkproto";
@@ -51,6 +52,24 @@ export interface GhostKind {
 }
 
 export type MirrorTargetsFn = (map: string, x: number, y: number, previous: ReadonlySet<string>) => ReadonlySet<string>;
+
+/** The targets over several block tables (a shared thing, seen from every layer): one table's set as it is, else the union. */
+function targetsOver(targets: MirrorTargetsFn, tables: readonly string[], x: number, y: number, previous: ReadonlySet<string>): ReadonlySet<string> {
+  if (tables.length === 1) return targets(tables[0]!, x, y, previous);
+  let union: Set<string> | null = null;
+  let only: ReadonlySet<string> | null = null;
+  for (const table of tables) {
+    const found = targets(table, x, y, previous);
+    if (found.size === 0) continue;
+    if (!only && !union) {
+      only = found;
+      continue;
+    }
+    union ??= new Set(only);
+    for (const peer of found) union.add(peer);
+  }
+  return union ?? only ?? new Set<string>();
+}
 
 export interface GhostTiming {
   scanMs?: number;
@@ -250,7 +269,8 @@ export class Ghosts {
           if (!(candidate.num >= 0)) continue;
           try {
             // Not seen, so released below if it was mirrored (it is out of reach of every peer now).
-            if (band && !band.near(candidate.map, candidate.x, candidate.y)) continue;
+            // Near another node on its layer's table, or (on no layer) on any layer's: owners on every layer see it.
+            if (band && !tablesSeeing(candidate.map, candidate.layerId).some((table) => band!.near(table, candidate.x, candidate.y))) continue;
             this.scanOne(kind, byId, candidate, links, targets, gen, slices);
           } catch (error) {
             log.error(`Mirrors: ${kind.name} ${candidate.id} failed: ${error}`);
@@ -284,7 +304,7 @@ export class Ghosts {
       this.untrack(tracked);
       tracked = undefined;
     }
-    const found = targets(candidate.map, candidate.x, candidate.y, tracked?.peers ?? NO_PEERS);
+    const found = targetsOver(targets, tablesSeeing(candidate.map, candidate.layerId), candidate.x, candidate.y, tracked?.peers ?? NO_PEERS);
     // Nothing near and nothing held: no Set, no state, no record. Most entities stop here.
     if (!tracked && found.size === 0) return;
     const wanted = new Set<string>();

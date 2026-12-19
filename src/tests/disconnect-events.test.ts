@@ -117,9 +117,13 @@ describe("an admin who leaves", () => {
 
 // ----------------------------------------------------------------- admin drag
 
+// The three drag packets share one case, and their steps one function (dragStep): a player here is dragged here.
 const dragCases = withNames(
   ["type", "data", "currentPlayer", "wt", "playerCache", "player", "log", "updatePlayerAOI", "spawnBatchQueue", "despawnBatchQueue", "packetManager", "broadcastToAOI", "draggedPlayersMap", "sendPacket", "filterPlayersByMap", "relayToMirrorViewers"],
-  `return (async () => { let globalStateRevision = 0; const bumpStateRevision = () => ++globalStateRevision; const stateRevision = () => globalStateRevision; switch (type) {${cut(receiver, '\n      case "DRAG_PLAYER_STOP": {', /\r?\n {6}}\r?\n/)}\n      }${cut(receiver, '\n      case "DRAG_UPDATE": {', /\r?\n {6}}\r?\n/)}\n      }\n} })();`,
+  `let globalStateRevision = 0; const bumpStateRevision = () => ++globalStateRevision; const stateRevision = () => globalStateRevision;
+  const heldInScene = () => false; const mirrorOwner = () => null; const delivery = null;
+  ${cut(receiver, "export async function dragStep(", /\r?\n}\r?\n/).replace("export ", "")}\n}
+  return (async () => { switch (type) {${cut(receiver, '\n      case "DRAG_PLAYER_START":', /\r?\n {6}case "COMMAND"/)}\n} })();`,
 );
 
 /** Where each session's player was last saved. */

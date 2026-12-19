@@ -508,7 +508,10 @@ export const packetManager = {
     const direction = DIRECTION_MAP[data.d?.dr as string] ?? 1;
     const stealth = data.s === 1 ? 1 : 0;
 
-    const packetData = new Uint8Array(21);
+    // A player's own position answering their numbered walk input (socket/selfecho.ts) carries 9 bytes more:
+    // [u16 input number][u32 ms walked since it was applied][u16 speed px/s x 10][u8 flags: 1 the walk stopped].
+    const self = data.self && typeof data.self === "object" ? data.self : null;
+    const packetData = new Uint8Array(self ? 30 : 21);
     const view = new DataView(packetData.buffer);
 
     packetData[0] = HEADER_BYTE;
@@ -522,6 +525,12 @@ export const packetManager = {
     const serverSendTime = Date.now();
     view.setUint32(15, Math.floor(serverSendTime / 1000), true);
     view.setUint16(19, serverSendTime % 1000, true);
+    if (self) {
+      view.setUint16(21, (Number(self.q) || 0) & 0xffff, true);
+      view.setUint32(23, Math.min(0xffffffff, Math.max(0, Math.round(Number(self.e) || 0))), true);
+      view.setUint16(27, Math.min(0xffff, Math.max(0, Math.round((Number(self.v) || 0) * 10))), true);
+      packetData[29] = self.stopped ? 1 : 0;
+    }
 
     return [packetData];
   },

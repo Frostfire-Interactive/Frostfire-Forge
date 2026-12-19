@@ -4,6 +4,7 @@ import { playerHandoff } from "../../cluster/handoff";
 import { packetManager } from "../packet_manager";
 import { ticketAllows } from "../ticket";
 import { gapInputOf, newerGap } from "../arrival";
+import { heldMapMeta } from "../mapmeta";
 import { authWorker, authentication_queue, authentication_session_queue, loginPrefetch, pendingAuthentications, sendPacket } from "../receiver";
 import type { PacketContext } from "./context";
 import { creatureRadiusFor } from "../../systems/creatures/viewradius";
@@ -50,6 +51,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
         // A handoff arrival's mark; any other connection has no arrival under its ticket and is ignored.
         playerHandoff.landed(String(wt.data?.ticketToken ?? ""), "auth_rx");
+
+        // The maps this page keeps (mapmeta.ts): only a page that names them is sent a map it keeps as its spawn only.
+        if (parsedMessage && typeof parsedMessage === "object" && "mapMeta" in parsedMessage) wt.data.mapMeta = heldMapMeta(parsedMessage.mapMeta);
 
         const authGap = gapInputOf(parsedMessage?.gap);
         wt.data.gapUpdate = newerGap(wt.data.gapUpdate, authGap ? { seq: 0, input: authGap } : null) ?? undefined;

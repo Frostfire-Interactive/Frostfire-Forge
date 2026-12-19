@@ -22,7 +22,7 @@ const stream = await import("../systems/npcStreaming");
 const { useStreamSource, readNpcList, heldStaticList, refreshStaticLists } = stream;
 const defs = await import("../systems/quests/definitions");
 const markers = await import("../systems/quests/markers");
-const { mapMarkers } = await import("../systems/mapmarkers");
+const { mapMarkers, keptMapMarkers } = await import("../systems/mapmarkers");
 const { mailboxesOn } = await import("../systems/mail");
 
 const base = {
@@ -170,5 +170,45 @@ describe("the login sends read the held list", () => {
     expect(JSON.stringify(held)).toBe(frozen);
     expect(await readNpcList()).toBe(held);
     expect(r.copiesOf("npcs")).toBe(1);
+  });
+});
+
+describe("NPCs by map and kept map markers (a crowd of logins does not go over every NPC each)", () => {
+  test("the NPCs of a map, by any spelling of its name, from one grouping per list", () => {
+    const byMap = stream.npcsByMap(LIST);
+    expect(byMap.get("overworld")!.map((n) => n.id)).toEqual([1, 2]);
+    expect(byMap.get("house_1")!.map((n) => n.id)).toEqual([3]);
+    expect(stream.npcsByMap(LIST)).toBe(byMap);
+    expect(stream.npcsByMap([...LIST])).not.toBe(byMap);
+    expect(stream.npcMapKey("Overworld.json")).toBe("overworld");
+  });
+
+  test("the NPCs on a map are read from the held list", async () => {
+    const r = redisLike({ npcs: LIST });
+    useStreamSource(r.cache, () => true);
+    expect((await stream.readNpcsOn("OVERWORLD.json")).map((n) => n.id)).toEqual([1, 2]);
+    expect(await stream.readNpcsOn("nowhere")).toEqual([]);
+  });
+
+  test("quest markers of a map named with its file name and another case are its own", async () => {
+    const r = redisLike({ npcs: LIST });
+    useStreamSource(r.cache, () => true);
+    const plain = await markers.markersFor("hero", "overworld");
+    expect(await markers.markersFor("hero", "Overworld.json")).toEqual(plain);
+  });
+
+  test("a map's markers are worked out once, and again for a new list, new warps or a new layout", () => {
+    const warps = [{ map: "house_1", position: { x: 100, y: 100 }, size: { width: 32, height: 32 } }] as any;
+    const outdoors = (map: string) => map === "overworld";
+    const first = keptMapMarkers("overworld", LIST, warps, outdoors);
+    expect(first).toEqual(mapMarkers("overworld", LIST, warps, outdoors));
+    expect(first.length).toBeGreaterThan(0);
+    expect(keptMapMarkers("overworld.json", LIST, warps, outdoors, null)).toBe(first);
+    expect(keptMapMarkers("overworld", [...LIST], warps, outdoors)).not.toBe(first);
+    expect(keptMapMarkers("overworld", LIST, [...warps], outdoors)).not.toBe(first);
+    const sections = [{ x: 0, y: 0, width: 10, height: 10 }];
+    const sectioned = keptMapMarkers("overworld", LIST, warps, outdoors, { sections, tileWidth: 32, tileHeight: 32 });
+    // A layout built again around the same sections is the same layout.
+    expect(keptMapMarkers("overworld", LIST, warps, outdoors, { sections, tileWidth: 32, tileHeight: 32 })).toBe(sectioned);
   });
 });

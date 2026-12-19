@@ -20,6 +20,16 @@ export function farUpdateEvery(flushMs: number = TICK_MS, every30: number = FAR_
 /** The far interval for a flush after every tick (collectReceiverEntries' default). */
 export const FAR_UPDATE_EVERY: number = farUpdateEvery(TICK_MS);
 
+/**
+ * The least spacing of other players' movement for a rate (the "otherPlayersRate" game setting): 0 when the rate is
+ * the tick rate or more, so every tick flushes. The clients draw other players a little in the past and smooth between
+ * updates (interpolationDelay follows the spacing), so fewer updates do not show as steps.
+ */
+export function otherPlayersSpacingMs(rate: number, tickMs: number = TICK_MS): number {
+  const spacing = 1000 / Math.max(1, Number(rate) || 1);
+  return spacing <= tickMs ? 0 : spacing;
+}
+
 /** When the next movement flush is due (flushDue); null before the first. */
 export interface FlushPacer {
   nextAt: number | null;

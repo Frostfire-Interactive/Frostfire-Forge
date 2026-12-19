@@ -1,4 +1,5 @@
 import { logNoIds, nextEntityId } from "../../cluster/entityids";
+import { tableOf } from "../../cluster/layerkey";
 import { isBaseLayer } from "../../services/layermanager";
 import log from "../../modules/logger";
 import { DEFAULT_POOL_SPACING_YD, POOL_RETRY_MS, respawnMultiplier, randInt, rng, yards, type Rng } from "./constants";
@@ -300,7 +301,7 @@ export class CreatureSpawner {
         continue;
       }
       if (this.outgoing.has(key)) continue;
-      if (!this.spawnsHere(spawn)) continue;
+      if (!this.spawnsHere(spawn, slot.layerId)) continue;
       this.elsewhere.delete(key);
       if (!this.isKnown(key)) this.schedule(slot.spawnId, slot.layerId, Math.max(now, slot.dueAt));
     }
@@ -311,10 +312,11 @@ export class CreatureSpawner {
     return this.live.has(key) || this.pending.has(key) || this.elsewhere.has(key) || this.away.has(key);
   }
 
-  private spawnsHere(spawn: CreatureSpawn): boolean {
+  /** Whether this node spawns the slot: it owns its spot on the slot's layer (a shared slot: on layer 1, cluster/layerkey.ts). */
+  private spawnsHere(spawn: CreatureSpawn, layerId: string | null): boolean {
     if (!this.hooks.spawnsHere) return true;
     const home = this.homeOf(spawn);
-    return this.hooks.spawnsHere(spawn.map, home.x, home.y);
+    return this.hooks.spawnsHere(tableOf(spawn.map, layerId), home.x, home.y);
   }
 
   /** Remove every creature and pending spawn belonging to a layer that is gone. */
@@ -353,7 +355,7 @@ export class CreatureSpawner {
       if (slot.dueAt > now) continue;
       const spawn = this.data.spawns.get(slot.spawnId);
       // Not this node's part of the map (or not yet): the slot waits, out of `pending`, until it is.
-      if (spawn && !this.spawnsHere(spawn)) {
+      if (spawn && !this.spawnsHere(spawn, slot.layerId)) {
         this.pending.delete(key);
         this.elsewhere.set(key, slot);
         continue;

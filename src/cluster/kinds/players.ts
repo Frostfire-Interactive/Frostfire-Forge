@@ -1,4 +1,5 @@
 import { poseOf } from "../../systems/activities/animations";
+import { tableOf } from "../layerkey";
 import AOI_CONFIG from "../../config/aoi.json";
 import { AOI_UPDATE_MS } from "../../services/gameloop";
 import playerCache from "../../services/playermanager";
@@ -104,7 +105,7 @@ export function playerGhostKind(deps: PlayerGhostDeps): GhostKind {
         if (!player?.aoi || !pos || player.remote) continue;
         const x = Number(pos.x);
         const y = Number(pos.y);
-        if (band && !band.near(String(player.location.map ?? ""), x, y)) continue;
+        if (band && !band.near(tableOf(String(player.location.map ?? ""), player.aoi.layerId), x, y)) continue;
         const map = bare(player.location.map);
         yield { id: String(player.id), num: Number(player.id), map, layerId: player.aoi.layerId ?? null, x, y };
       }

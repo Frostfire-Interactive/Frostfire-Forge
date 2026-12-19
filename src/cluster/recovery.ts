@@ -13,7 +13,7 @@ export interface RecoveryDeps {
   readMs?: number;
 }
 
-const clamp = (value: number, most: number) => Math.max(0, Math.min(value, most));
+const floorAt0 = (value: number) => Math.max(0, value);
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
 
 /** The snapshot read, or "late" when it takes longer than `ms`. A late answer is dropped (the race handles a late rejection). */
@@ -60,9 +60,11 @@ export async function recoverLogin(playerData: any, deps: RecoveryDeps): Promise
   const rowMaxStamina = Number(row?.max_stamina);
   // A row with no stats (or no maximums) has NaN here and keeps what it has.
   if (stats && stats.health > 0 && positive(rowMaxHealth) && positive(rowMaxStamina)) {
-    // The row's maximums stay: they are never older than the snapshot's.
-    row.health = clamp(stats.health, Math.min(stats.max_health, rowMaxHealth));
-    row.stamina = clamp(stats.stamina, Math.min(stats.max_stamina, rowMaxStamina));
+    // The row's maximums stay: they are never older than the snapshot's. Health and stamina are taken as they were: the
+    // maximums here are the level's alone, and gear adds to them, so a geared player at full health is above them. The
+    // spawn holds both to the whole maximum, gear and sickness counted (receiver.ts, after synchronizeStats).
+    row.health = floorAt0(stats.health);
+    row.stamina = floorAt0(stats.stamina);
   }
   log.info(`Login of ${username} plays from the snapshot of epoch ${chosen.epoch} at ${chosen.at}, newer than the last save at ${stamp!.savedAt}`);
   return chosen;

@@ -415,6 +415,35 @@ export async function readNpcList(): Promise<Npc[]> {
   return ((await staticList("npcs", true)) as Npc[] | null) ?? [];
 }
 
+/** The map an NPC stands on, as the by-map index keys it: lower case, without ".json". */
+export const npcMapKey = (map: unknown): string => String(map ?? "").replaceAll(".json", "").toLowerCase();
+
+const npcsByMapOf = new WeakMap<readonly Npc[], Map<string, Npc[]>>();
+
+/**
+ * The NPCs of `all` grouped by map (npcMapKey), worked out once per list: a list that changes is a new array. Every
+ * login asked for the NPCs of one map by going over the whole list, which in a crowd of logins held the loop.
+ */
+export function npcsByMap(all: readonly Npc[]): Map<string, Npc[]> {
+  let byMap = npcsByMapOf.get(all);
+  if (!byMap) {
+    byMap = new Map();
+    for (const npc of all) {
+      const key = npcMapKey(npc?.map);
+      let list = byMap.get(key);
+      if (!list) byMap.set(key, (list = []));
+      list.push(npc);
+    }
+    npcsByMapOf.set(all, byMap);
+  }
+  return byMap;
+}
+
+/** The NPCs standing on `map` (with or without ".json", any case). */
+export async function readNpcsOn(map: string): Promise<readonly Npc[]> {
+  return npcsByMap(await readNpcList()).get(npcMapKey(map)) ?? [];
+}
+
 export async function readHeldList<T = any>(key: ListKey): Promise<T[] | null> {
   return ((await staticList(key, true)) as T[] | null) ?? null;
 }

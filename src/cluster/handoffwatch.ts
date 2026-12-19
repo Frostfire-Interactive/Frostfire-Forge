@@ -1,6 +1,7 @@
 // src/cluster/handoffwatch.ts
 
 import { unsettled } from "./tradesettle";
+import { tableOf } from "./layerkey";
 import { storeIsUp } from "./health";
 
 /** How far inside the other node's block a point must be: a player on the border does not go back and forth. */
@@ -102,6 +103,12 @@ function isCoordinate(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+/** The block table the player is owned through: their layer's while each layer has its own (cluster/layerkey.ts). */
+function playerTable(player: any): string | undefined {
+  const map = player?.location?.map;
+  return typeof map === "string" ? tableOf(map, player?.aoi?.layerId) : undefined;
+}
+
 export function prepareWalkers(
   players: Iterable<any>,
   picks: ReadonlyArray<HandoffPick>,
@@ -115,7 +122,7 @@ export function prepareWalkers(
   for (const player of players) {
     if (player?.moving !== true || player.remote || picked.has(player)) continue;
     const walk = walkOf(player);
-    const map = player.location?.map;
+    const map = playerTable(player);
     const x = player.location?.position?.x;
     const y = player.location?.position?.y;
     if (!walk || typeof map !== "string" || !isCoordinate(x) || !isCoordinate(y)) continue;
@@ -133,7 +140,7 @@ export function pickHandoffs(players: Iterable<any>, ownerAt: OwnerAt, self: str
   const picks: HandoffPick[] = [];
   for (const player of players) {
     if (picks.length >= max) break;
-    const map = player?.location?.map;
+    const map = playerTable(player);
     const x = player?.location?.position?.x;
     const y = player?.location?.position?.y;
     // A missing or null coordinate is skipped: Number(null) is 0, which is a real point on the map.

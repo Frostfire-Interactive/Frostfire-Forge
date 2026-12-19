@@ -1,4 +1,5 @@
 import { ghostSight } from "../ghostsight";
+import { tableOf } from "../../cluster/layerkey";
 import AOI_CONFIG from "../../config/aoi.json";
 import { clusterBlocks, onBlocksChanged, reportCreaturesFrom, spawnsHere, usePeerDeathHandlers } from "../../cluster";
 import { blockAt } from "../../cluster/blocks";
@@ -1760,7 +1761,8 @@ export function watchHandoffs(
     if (started >= HANDOFFS_PER_TICK) break;
     if (creature.remote || creature.handoff || creature.casting || creature.state === AIState.DEAD) continue;
     if (creatureHandoff.coolingDown(creature.id)) continue;
-    const target = handoffTarget(creature.map, creature.x, creature.y, ctx.ownerAt, ctx.self);
+    // A creature of one layer goes where that layer is owned; a shared one where layer 1 is (cluster/layerkey.ts).
+    const target = handoffTarget(tableOf(creature.map, creature.layerId), creature.x, creature.y, ctx.ownerAt, ctx.self);
     if (!target || !ctx.calls.isUp(target)) continue;
     started++;
     void start(creature, target).catch((error) => {

@@ -1,5 +1,6 @@
 import type { BlockExtent, BlockOwner } from "./blocks";
 import { BLOCK_SIZE_PX, blockKey } from "./blocks";
+import { layerNumberOf, tableOf } from "./layerkey";
 
 /** Most blocks one answer lists: a 64 x 64 grid. The 40 x 40 overworld (1600 blocks) fits; a bigger grid is cut by rows. */
 export const MAX_DEBUG_CELLS = 4096;
@@ -14,6 +15,8 @@ export interface ClusterDebugData {
   /** This node's id. */
   self: string;
   map: string;
+  /** The layer the asking player is on: each layer of a map has its own block table, so its owners are shown. */
+  layer: number;
   /** A block's side in world pixels (the client divides by its tile size for tiles). */
   blockPx: number;
   blocksX: number;
@@ -52,6 +55,7 @@ export interface ClusterDebugSource {
 
 export interface DebugAsker {
   location?: { map?: string; position?: { x?: number; y?: number } };
+  aoi?: { layerId?: string | null };
 }
 
 export function buildClusterDebug(source: ClusterDebugSource | null, player: DebugAsker | null): ClusterDebugAnswer {
@@ -61,7 +65,11 @@ export function buildClusterDebug(source: ClusterDebugSource | null, player: Deb
   if (!player) return { cluster: true, allowed: false };
 
   const map = String(player.location?.map ?? "").replace(/\.json$/, "");
-  const owners = source.ownersOf(map);
+  // The table of the player's layer (layerkey.ts): the map's own while there is one table per map. The map's size and
+  // its blocks are the same on every layer.
+  const layerId = player.aoi?.layerId ?? null;
+  const table = tableOf(map, layerId);
+  const owners = source.ownersOf(table);
   const extent = source.extentOf(map) ?? extentFromOwners(owners);
   const blocksX = Math.max(1, Math.floor(extent.blocksX));
   const blocksY = Math.max(1, Math.floor(extent.blocksY));
@@ -87,7 +95,7 @@ export function buildClusterDebug(source: ClusterDebugSource | null, player: Deb
   for (let by = 0; by < rows; by++) {
     for (let bx = 0; bx < blocksX; bx++) {
       cells.push(indexOf(owners[blockKey(bx, by)]?.nodeId));
-      if (source.givenAway(map, bx, by)) moving.push(by * blocksX + bx);
+      if (source.givenAway(table, bx, by)) moving.push(by * blocksX + bx);
     }
   }
 
@@ -99,8 +107,8 @@ export function buildClusterDebug(source: ClusterDebugSource | null, player: Deb
   }
 
   return {
-    cluster: true, allowed: true, self, map, blockPx: BLOCK_SIZE_PX, blocksX, blocksY: rows,
-    epoch: source.epochOf(map), nodes, cells, moving, here,
+    cluster: true, allowed: true, self, map, layer: layerNumberOf(layerId), blockPx: BLOCK_SIZE_PX, blocksX, blocksY: rows,
+    epoch: source.epochOf(table), nodes, cells, moving, here,
   };
 }
 

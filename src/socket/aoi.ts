@@ -1,4 +1,5 @@
 import { playerAnimation, poseOf } from "../systems/activities/animations";
+import { layerSeats } from "../cluster/seats";
 import AOI_CONFIG from "../config/aoi.json";
 import log from "../modules/logger";
 import { notePoseViewer, notePoseRelay, notePoseDatagram } from "./posestats";
@@ -69,7 +70,12 @@ export async function initializePlayerAOI(player: any): Promise<void> {
 
   let layerId: string;
 
-  if (player.party_id) {
+  // A seat held here for the player (cluster/seats.ts: a login sent here, a handoff arrival): its layer is theirs.
+  const seat = layerSeats()?.take(String(player.username ?? "")) ?? null;
+
+  if (seat) {
+    layerId = layerManager.assignPlayerToLayer(player.id, mapName, pos.x, pos.y, seat);
+  } else if (player.party_id) {
     const partyId = player.party_id;
     const partyLeader = await parties.getPartyLeader(partyId);
     const partyMembers = await parties.getPartyMembers(partyId);
@@ -155,6 +161,7 @@ export async function initializePlayerAOI(player: any): Promise<void> {
     layerId: layerId,
     revision: 0,
   };
+  layerSet(player);
 
   if (AOI_CONFIG.USE_SPATIAL_GRID) {
     spatialGrid.addPlayer(player.id, pos.x, pos.y, mapName);
@@ -890,12 +897,27 @@ export function relayToMirrorViewers(player: any, packetData: any[], bestEffort:
 }
 
 let onLayerChanged: ((playerId: string) => void) | null = null;
+let onLayerSet: ((player: any) => void) | null = null;
+
+/** Told of every layer a player is put on, the first at login included (cluster/partylayers.ts records them). */
+export function setLayerSetHandler(fn: ((player: any) => void) | null): void {
+  onLayerSet = fn;
+}
+
+function layerSet(player: any): void {
+  try {
+    onLayerSet?.(player);
+  } catch {
+    // Recording a layer never breaks the layer move itself.
+  }
+}
 
 export function setLayerChangeHandler(fn: (playerId: string) => void): void {
   onLayerChanged = fn;
 }
 
 export function notifyLayerChanged(playerId: string): void {
+  layerSet(playerCache.get(playerId));
   try {
     onLayerChanged?.(playerId);
   } catch {
@@ -1225,7 +1247,10 @@ export async function handleMapChangeAOI(
 
       despawnPlayerFromAllAOI(player, "map_change", undefined);
 
-      const newLayerId = layerManager.assignPlayerToLayer(player.id, newMap, newPosition.x, newPosition.y);
+      // A seat a warp took here on the new map (receiver.ts transitionPlayerToMap, cluster/seats.ts): its layer is theirs.
+      const seat = layerSeats()?.take(String(player.username ?? "")) ?? null;
+      const seatHere = seat && seat.startsWith(`${String(newMap).replace(/\.json$/, "")}:layer_`) ? seat : undefined;
+      const newLayerId = layerManager.assignPlayerToLayer(player.id, newMap, newPosition.x, newPosition.y, seatHere);
       player.aoi.layerId = newLayerId;
       notifyLayerChanged(player.id);
 
@@ -1387,7 +1412,23 @@ export async function syncPartyLayers(
 
     let totalSpawns = 0;
     let totalDespawns = 0;
+    void totalSpawns;
+    void totalDespawns;
+    await flushLayerMoves(spawnBatchQueue, despawnBatchQueue, sendAnimationToFn);
+  } catch (error) {
+    // Silently ignore party layer sync errors
+  }
+}
 
+/** Sends what layer moves queued: the players each viewer now sees (drawn in their pose) and those it no longer does. */
+async function flushLayerMoves(
+  spawnBatchQueue: Map<string, Map<string, any>>,
+  despawnBatchQueue: Map<string, Set<string>>,
+  sendAnimationToFn: (targetWs: any, name: string, playerId: string) => Promise<void>
+): Promise<void> {
+  let totalSpawns = 0;
+  let totalDespawns = 0;
+  {
     for (const [playerId, spawnsMap] of spawnBatchQueue.entries()) {
       const player = playerCache.get(playerId);
       if (player && player.wt) {
@@ -1422,10 +1463,45 @@ export async function syncPartyLayers(
         }
       }
     }
-
-  } catch (error) {
-    // Silently ignore party layer sync errors
   }
+  void totalSpawns;
+  void totalDespawns;
+}
+
+/**
+ * Puts a player of this node on `layerId` of their map, which this node owns where they stand and which has room there
+ * (cluster/partylayers.ts brings a party together this way when its layer is played here). Whether they were moved.
+ */
+export async function movePlayerToLayerHere(
+  player: any,
+  layerId: string,
+  sendAnimationToFn: (targetWs: any, name: string, playerId: string) => Promise<void>
+): Promise<boolean> {
+  if (!player?.aoi || player.aoi.layerId === layerId) return false;
+  const pos = player.location?.position;
+  const mapName = String(player.location?.map ?? "").replaceAll(".json", "");
+  if (!pos || !layerId.startsWith(`${mapName}:layer_`)) return false;
+  if (layerManager.countInBlock(layerId, blockOf(pos.x, pos.y)) >= MAX_PLAYERS_PER_LAYER) return false;
+  const seats = layerSeats();
+  const n = Number(layerId.slice(layerId.lastIndexOf("_") + 1));
+  if (seats && !seats.ownsHere(mapName, n, pos.x, pos.y)) return false;
+  const spawnBatchQueue = new Map<string, Map<string, any>>();
+  const despawnBatchQueue = new Map<string, Set<string>>();
+  const got = layerManager.assignPlayerToLayer(player.id, mapName, pos.x, pos.y, layerId);
+  despawnPlayerFromAllAOI(player, "map_change", despawnBatchQueue);
+  player.aoi.layerId = got;
+  playerCache.set(player.id, player);
+  notifyLayerChanged(player.id);
+  await updatePlayerAOI(player, spawnBatchQueue, despawnBatchQueue);
+  await flushLayerMoves(spawnBatchQueue, despawnBatchQueue, sendAnimationToFn);
+  return got === layerId;
+}
+
+let remotePartySync: ((member: any, party: { leader: string; members: string[] }) => Promise<void>) | null = null;
+
+/** Cluster mode: what brings a member of this node onto the layer of a party whose leader plays on another node. */
+export function setRemotePartySync(fn: ((member: any, party: { leader: string; members: string[] }) => Promise<void>) | null): void {
+  remotePartySync = fn;
 }
 
 export function startAutoPartyLayerSync(
@@ -1457,6 +1533,13 @@ export function startAutoPartyLayerSync(
         const leaderPlayer = usernameIndex.get(party.leader.toLowerCase());
 
         if (!leaderPlayer || !leaderPlayer.aoi?.layerId) {
+          // The leader plays on another node (cluster mode): each member here is brought onto the party's layer.
+          if (!leaderPlayer && remotePartySync) {
+            for (const memberUsername of party.members) {
+              const member = usernameIndex.get(memberUsername.toLowerCase());
+              if (member?.aoi?.layerId && !member.remote) await remotePartySync(member, party).catch(() => {});
+            }
+          }
           continue;
         }
 

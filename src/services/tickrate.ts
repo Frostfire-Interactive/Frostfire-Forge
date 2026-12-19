@@ -29,6 +29,13 @@ export function cadenceDue(elapsedMs: number, intervalMs: number, tickMs: number
   return elapsedMs >= intervalMs - tickMs / 2;
 }
 
+/** As scaledStep, for a step that is not a whole px a 30 Hz tick by design (a blended turn): not rounded first. */
+export function scaledStepExact(step30: number, carry: number, tickRate: number = TICK_RATE): { move: number; carry: number } {
+  const exact = step30 * (BASE_TICK_RATE / tickRate) + carry;
+  const move = Math.round(exact);
+  return { move, carry: exact - move };
+}
+
 export function scaledStep(step30: number, carry: number, tickRate: number = TICK_RATE): { move: number; carry: number } {
   const exact = Math.round(step30) * (BASE_TICK_RATE / tickRate) + carry;
   const move = Math.round(exact);

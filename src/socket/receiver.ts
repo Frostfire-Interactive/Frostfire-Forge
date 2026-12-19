@@ -20,7 +20,7 @@ import { getAuthPool } from "./authentication_pool.ts";
 import { LoginPrefetch } from "./loginprefetch.ts";
 import { listener } from "../modules/event_bus";
 import { Events, setPlayerCombat } from "../systems/events";
-import { afterTickFlush, batchVolume, collectGroupReceivers, collectReceiverEntries, encodeBatch, farUpdateEvery, indexMovers, MovementVolume, NEAR_TIER_DISTANCE, type EntryTally, MoverSnapshot, ReceiverDiff, ReceiverInfo } from "./movement_batch.ts";
+import { afterTickFlush, batchVolume, collectGroupReceivers, collectReceiverEntries, encodeBatch, farUpdateEvery, indexMovers, MovementVolume, otherPlayersSpacingMs, NEAR_TIER_DISTANCE, type EntryTally, MoverSnapshot, ReceiverDiff, ReceiverInfo } from "./movement_batch.ts";
 import * as aoiReverse from "../services/aoiReverseIndex";
 import { queueLayerWorkerFlush, postToAllWorkers, setOnWorkerRetired } from "./movement_worker_pool.ts";
 import { requeueSpawnBatch, claimDespawnEntry, requeueDespawnEntry, setBounded, spawnsPerFlush, SPAWN_FLUSH_CONCURRENCY, flushSpawnQueue } from "./batch_queue_utils.ts";
@@ -178,6 +178,10 @@ registerPlayerAction("party-update", async (p, { members, notice, leader, raid }
   });
   // A party frame starts full for a member out of view: each member tells the others where its bars are now.
   if (p.stats) await sendStatsToPartyMembers(p.username, p.id, p.stats);
+  // Cluster mode: the member comes onto the party's layer, on whichever node plays it there.
+  if (clusterEnabled() && typeof leader === "string" && Array.isArray(members) && members.length > 1) {
+    void joinPartyLayer(p, { leader, members }).catch((error) => log.warn(`${p.username} could not join their party's layer: ${error}`));
+  }
 });
 /** An admin disconnected (/kick) or banned (/ban) the player: their session ends and their connection is closed. */
 registerPlayerAction("admin-kick", (p) => player.kick(p.username, p.wt));
@@ -1271,7 +1275,7 @@ async function sendMapMarkers(wt: any, map: unknown): Promise<void> {
     const layout = Array.isArray(world?.map?.data?.sections)
       ? { sections: world.map.data.sections, tileWidth: Number(world.tileWidth), tileHeight: Number(world.tileHeight) }
       : null;
-    sendPacket(wt, packetManager.mapMarkers({ map: name, markers: mapMarkers(name, npcs, properties?.warps, (other) => !!getWorldMap(other), layout) }));
+    sendPacket(wt, packetManager.mapMarkers({ map: name, markers: keptMapMarkers(name, npcs, properties?.warps, (other) => !!getWorldMap(other), layout) }));
     await sendMailboxes(wt, name);
     await sendCraftStations(wt, name);
   } catch (error) {
@@ -1515,7 +1519,7 @@ import vendors, { cannotShop, readVendorItems, type VendorAnswer } from "../syst
 import consumables, { CONSUMABLE_COOLDOWN_MS } from "../systems/consumables";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/cooldowns";
-import { mapMarkers } from "../systems/mapmarkers";
+import { keptMapMarkers } from "../systems/mapmarkers";
 import mail, { atMailbox, mailboxesOn, bodyMax, mailItemsMax, postageCopper, subjectMax, type Mailbox } from "../systems/mail";
 import { chatRateMax, chatRateWindow, chatTooLong, maxChatLength, maxCommandLength } from "../systems/chatlimits";
 export { chatRateMax, chatRateWindow, maxChatLength, maxCommandLength };
@@ -1551,6 +1555,7 @@ import type { Attempt, Written } from "../systems/activities/attempt";
 import { checkBars, forgetBar } from "./timingcast";
 import { castingLine, checkLines, dropLine, forgetLine, type LineNews } from "./linecast";
 import { setting, sheetSetting } from "../systems/gamesettings/store";
+import { HANDOFF_CLAIM_MS, sendStopEcho } from "./selfecho";
 import { castTile, type TileHooks } from "./tilecast";
 import { castAnywhere, castBody, type BodyHooks } from "./bodycast";
 import footprints from "../systems/footprints";
@@ -1617,7 +1622,7 @@ import spatialGrid from "../services/spatialgrid";
 import { randomBytes } from "../modules/hash";
 import { equipmentSheetsToken, getPlayerSpriteSheetData, isSpriteSheetSystemAvailable, getIconUrl, getSpriteUrl, getMountSpriteUrl, getNpcSpriteLayers } from "../modules/spriteSheetManager";
 import { notePoseCall, notePoseSelf } from "./posestats";
-import { setLayerChangeHandler, initializePlayerAOI, updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastPoseToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastToAOIBestEffortAtPosition, broadcastCastToAOI, clearGroundPreviewForAOI, getPlayersNearPoint, handleMapChangeAOI, syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate, broadcastCombatState, sendLoadPlayersChunked, cleanupKickedSession, findPlayersWithTargetInAOI, aoiProf, updateMirrorViewers, relayToMirrorViewers, canSee } from "./aoi";
+import { setLayerSetHandler, setRemotePartySync, movePlayerToLayerHere, setLayerChangeHandler, initializePlayerAOI, updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastPoseToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastToAOIBestEffortAtPosition, broadcastCastToAOI, clearGroundPreviewForAOI, getPlayersNearPoint, handleMapChangeAOI, syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate, broadcastCombatState, sendLoadPlayersChunked, cleanupKickedSession, findPlayersWithTargetInAOI, aoiProf, updateMirrorViewers, relayToMirrorViewers, canSee } from "./aoi";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import { handoffState, leaveKickedPlayer, saveKickedPlayer } from "./server.ts";
 import { realmWhitelist, isWhitelistEnabled } from "../services/whitelist";
@@ -1628,7 +1633,7 @@ import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
 import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
 import { applyPartyMembers, cacheIfHeld, clearParty, inParty as inPartyList } from "./partystate";
-import { clusterBlocks, clusterMapAdded, clusterNodes, clusterStore, useEngineHooks } from "../cluster/index";
+import { clusterBlocks, clusterDirectory, clusterMapAdded, clusterNodes, clusterStore, useEngineHooks } from "../cluster/index";
 import { adoptOwnerEpoch } from "../cluster/ownerepoch";
 import { kickDuplicateSessions, sessionsOfAccount } from "../systems/logincharacter";
 import { MAX_GRANT_ITEMS, grants } from "../cluster/grants";
@@ -1641,8 +1646,13 @@ import { onLinksAttached, type LinkContext } from "../cluster/linkhooks";
 import { forwardTable } from "../cluster/forwarding";
 import { settled, tradeSettle, unsettle } from "../cluster/tradesettle";
 import { arrivedPoseRevision } from "./posedgram";
-import { MAX_GAP_LATE_MS, RESUME_WALK_RECOVER_MS, RESUME_WALK_WAIT_MS, type GapApplied, type GapUpdate, type ResumeCatchUp, doneWalkOf, gapPlanOf, newerGap, resumeCatchUpMs, waitFor, walkOf, resumeSelfSpawn, adminMoveOf, arrivalFields, arrivalMaps, arrivalLimits, arrivalMount, draggedCheck, handoffStateOf, playersToDespawn, remoteAdminOf, reverseSummonAdmins, seedArrival, warpTarget } from "./arrival";
+import { MAX_GAP_LATE_MS, RESUME_WALK_RECOVER_MS, RESUME_WALK_WAIT_MS, type GapApplied, type GapUpdate, type ResumeCatchUp, doneWalkOf, gapPlanOf, newerGap, resumeCatchUpMs, waitFor, walkOf, resumeSelfSpawn, adminMoveOf, arrivalFields, arrivalMaps, arrivalLimits, arrivalMount, draggedCheck, handoffStateOf, playersToDespawn, remoteAdminOf, reverseSummonAdmins, seedArrival, warpDestination, warpTarget, type SeatFinder } from "./arrival";
+import { loadMapPacket } from "./mapmeta";
 import { LiveNodeCache, routeLogin } from "../cluster/route";
+import { layerSeats, SEAT_FIND_MS } from "../cluster/seats";
+import { layerIdOf, layerKey, layerNumberOf } from "../cluster/layerkey";
+import { partyLayerOn, playerLayers } from "../cluster/partylayers";
+import { loginFinished } from "./loginqueue";
 import { revivePlayer, type ReviveDeps } from "./revive";
 import { invitations } from "../cluster/invitations";
 import { ghosts } from "../cluster/ghosts";
@@ -2154,7 +2164,8 @@ function getAdaptiveBatchInterval(): number {
   if (lag > 60) return 100;  // ~10 Hz
   if (lag > 30) return 66;   // ~15 Hz
 
-  const floor = movementHighVolume ? 50 : 0;
+  // Never more often than the "otherPlayersRate" game setting (a rate at the tick rate or above is every tick).
+  const floor = Math.max(movementHighVolume ? 50 : 0, otherPlayersSpacingMs(setting("otherPlayersRate")));
 
   // Loop is healthy; pace off flush latency, but never below the sliding floor.
   if (avgLatency < 15) {
@@ -2769,6 +2780,22 @@ export function ownedByAnotherNode(map: string, x: number, y: number): boolean {
   return warpTarget(handoffCtx, map, x, y) !== null;
 }
 
+/** A seat search for a warp onto another map (cluster/seats.ts), given up after SEAT_FIND_MS: null when there are no seats. */
+function warpSeatFinder(): SeatFinder | null {
+  const seats = layerSeats();
+  if (!seats) return null;
+  return (map, x, y, account) => {
+    let late: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      arrivalLayer(account, map).then((prefer) => seats.find(map, x, y, account, prefer)).catch((error) => {
+        log.error(`Seat search for ${account} warping to ${map} failed: ${error}`);
+        return null;
+      }),
+      new Promise<null>((resolve) => { late = setTimeout(() => resolve(null), SEAT_FIND_MS); }),
+    ]).finally(() => clearTimeout(late));
+  };
+}
+
 export async function transitionPlayerToMap(
   player: any,
   newMapName: string,
@@ -2777,10 +2804,19 @@ export async function transitionPlayerToMap(
   spawnBatchQueue: Map<string, Map<string, any>>,
   despawnBatchQueue: Map<string, Set<string>>
 ): Promise<void> {
-  const owner = warpTarget(handoffCtx, newMapName, newPosition.x, newPosition.y);
+  const { owner, layer } = await warpDestination(handoffCtx, {
+    fromMap: String(player.location?.map ?? ""),
+    fromLayer: layerNumberOf(player.aoi?.layerId ?? layerManager.getPlayerLayer(String(player.id))),
+    map: newMapName,
+    x: newPosition.x,
+    y: newPosition.y,
+    account: String(player.username ?? ""),
+  }, warpSeatFinder());
   if (owner && player.wt && handoffBlocked(player, owner, handoffChecks) === null) {
     const before = player.location;
     player.handoffFromMap = before?.map;
+    // The layer they land on there (the snapshot's, server.ts): the one whose table the target owns.
+    player.handoffLayer = layer;
     player.location = {
       map: bareMap(newMapName),
       position: { x: newPosition.x, y: newPosition.y, direction: newPosition.direction || before?.position?.direction || "down", moving: false },
@@ -2789,6 +2825,7 @@ export async function transitionPlayerToMap(
     try {
       result = await playerHandoff.handOff(player, owner, { fullLoad: true });
     } finally {
+      delete player.handoffLayer;
       if (result !== "switched" && result !== "gone") {
         player.location = before;
         delete player.handoffFromMap;
@@ -2823,7 +2860,7 @@ export async function transitionPlayerToMap(
 
   const direction = newPosition.direction || updatedPlayer.location.position?.direction || "down";
   const mapMetadata = constructMapMetadata(newMapName, newPosition.x, newPosition.y, direction, maps, mapPropertiesCache);
-  sendPacket(wt, packetManager.loadMap(mapMetadata));
+  sendPacket(wt, loadMapPacket(wt, mapMetadata, null));
   creatures.resyncPlayer(player.id);
   // and its gathering nodes, which it clears the same way
   gathering.resyncPlayer(player.id);
@@ -3162,6 +3199,78 @@ export async function placePlayer(playerObj: any, mapName: string, x: number, y:
   await resyncNpcChunks(playerObj, wt);
 }
 
+/** Cluster mode: whether `username` plays on some node now (the player directory has them). */
+async function onlineInCluster(username: string): Promise<boolean> {
+  const directory = clusterDirectory();
+  return !!directory && (await directory.get(username)) !== null;
+}
+
+/**
+ * The layer a player arriving on `map` (a login, a warp from another map) is seated on first, when it has room: their
+ * party's there, else the one they left it on a short while ago (sticky layers, the layerReturnMinutes setting), so
+ * coming out of a house they see the players they left. Null: the least loaded layer, as for anyone.
+ */
+async function arrivalLayer(username: string, map: string): Promise<number | null> {
+  const party = await partyLayerAtLogin(username, map);
+  if (party !== null) return party;
+  try {
+    return (await playerLayers()?.leftOn(username, map)) ?? null;
+  } catch (error) {
+    log.warn(`The layer ${username} left ${map} on could not be read: ${error}`);
+    return null;
+  }
+}
+
+/** The layer of `map` the party of `username` plays on (partylayers.ts), for their seat; null when not in a party there. */
+async function partyLayerAtLogin(username: string, map: string): Promise<number | null> {
+  const layers = playerLayers();
+  if (!layers) return null;
+  // A party that cannot be read seats the player as anyone else: the login never waits on it.
+  try {
+    const partyId = await parties.getPartyId(username);
+    if (!partyId) return null;
+    const [members, leader] = await Promise.all([parties.getPartyMembers(partyId), parties.getPartyLeader(partyId)]);
+    return await partyLayerOn(map, username, null, members ?? [], leader ?? null, (name) => layers.read(name), onlineInCluster);
+  } catch (error) {
+    log.warn(`The party layer of ${username} could not be read, so they are seated as anyone: ${error}`);
+    return null;
+  }
+}
+
+/**
+ * Cluster mode: brings a member of this node onto the layer their party plays on where they are: on this node when it
+ * owns that layer there, else handed to the node that does, onto that layer (the snapshot's handoffLayer).
+ */
+async function joinPartyLayer(member: any, party: { leader: string | null; members: readonly string[] }): Promise<void> {
+  const layers = playerLayers();
+  const seats = layerSeats();
+  const ctx = handoffCtx;
+  if (!layers || !seats || !member?.aoi?.layerId || member.remote || !member.wt) return;
+  const map = String(member.location?.map ?? "").replace(/\.json$/, "");
+  const target = await partyLayerOn(map, String(member.username ?? ""), layerNumberOf(member.aoi.layerId), party.members, party.leader, (name) => layers.read(name), onlineInCluster);
+  if (target === null) return;
+  const pos = member.location.position;
+  if (seats.ownsHere(map, target, pos.x, pos.y)) {
+    if (await movePlayerToLayerHere(member, layerIdOf(map, target), sendAnimationTo)) log.debug(`${member.username} joined their party on layer ${target} of ${map}`);
+    return;
+  }
+  const owner = ctx ? ctx.ownerAt(layerKey(map, target), pos.x, pos.y) : null;
+  if (!owner || owner === ctx?.self || handoffBlocked(member, owner, handoffChecks) !== null) return;
+  member.handoffLayer = target;
+  try {
+    const result = await playerHandoff.handOff(member, owner);
+    log.debug(`${member.username} goes to ${owner} to join their party on layer ${target} of ${map}: ${result}`);
+  } finally {
+    delete member.handoffLayer;
+  }
+}
+
+setLayerSetHandler((p) => {
+  if (!p || p.remote || !p.username || !p.location?.map) return;
+  void playerLayers()?.note(String(p.username), String(p.location.map), p.aoi?.layerId);
+});
+setRemotePartySync((member, party) => joinPartyLayer(member, party));
+
 const liveNodes = new LiveNodeCache(async () => (await clusterNodes()?.live()) ?? []);
 
 async function switchLoginIfElsewhere(wt: any, sessionId: string, username: string, spawn: { map: string; x: number; y: number }): Promise<boolean> {
@@ -3169,9 +3278,38 @@ async function switchLoginIfElsewhere(wt: any, sessionId: string, username: stri
   if (!blocks) return false;
   const secret = process.env.GATEWAY_GAME_SERVER_SECRET;
   if (!secret) return false;
-  let route;
+  let route: ReturnType<typeof routeLogin>;
   try {
-    route = routeLogin(spawn, blocks, await liveNodes.get(), nodeId());
+    const live = await liveNodes.get();
+    route = routeLogin(spawn, blocks, live, nodeId());
+    // A table per layer (cluster/seats.ts): the login takes a seat on the least loaded layer with room where it stands,
+    // held by that layer's owner there. A login handed here for a seat held here keeps it.
+    const seats = layerSeats();
+    // Handed here for the seat this node holds for them: they play here, whoever owns layer 1 at the spot.
+    if (seats && wt.data?.switched && seats.holds(username)) return false;
+    // Handed here without one, by a node with no link here to ask over (seats.ts find): it plays here, on a layer this
+    // node owns at the spot.
+    if (seats && wt.data?.switched && seats.holdHere(spawn.map, spawn.x, spawn.y, username)) return false;
+    if (seats) {
+      // A seat search that does not end in time leaves the login on the route above, never waiting on it.
+      const started = performance.now();
+      let late: ReturnType<typeof setTimeout> | undefined;
+      const seat = await Promise.race([
+        arrivalLayer(username, spawn.map).then((prefer) => seats.find(spawn.map, spawn.x, spawn.y, username, prefer)).catch((error) => {
+          log.error(`Seat search for ${username} on ${spawn.map} failed: ${error}`);
+          return null;
+        }),
+        new Promise<null>((resolve) => { late = setTimeout(() => resolve(null), SEAT_FIND_MS); }),
+      ]).finally(() => clearTimeout(late));
+      const took = performance.now() - started;
+      if (took >= SEAT_FIND_MS) log.warn(`Seat search for ${username} on ${spawn.map} took over ${SEAT_FIND_MS} ms: they take the map's route`);
+      else if (took >= 1000) log.debug(`Seat search for ${username} on ${spawn.map} took ${Math.round(took)} ms`);
+      if (seat) {
+        if (seat.nodeId === nodeId()) return false;
+        const target = live.find((node) => node.nodeId === seat.nodeId);
+        route = target && target.publicHost && target.wtPort ? { switchTo: target } : "here";
+      }
+    }
   } catch (error) {
     log.error(`Could not tell which node ${username} belongs on, so they log in here: ${error}`);
     return false;
@@ -3184,7 +3322,7 @@ async function switchLoginIfElsewhere(wt: any, sessionId: string, username: stri
   }
   await player.clearSessionId(sessionId).catch((e) => log.error(`Session of ${username} not cleared: ${e}`));
   const ticket = nodeTicket(secret, String(wt.data?.ticketOrigin ?? ""), String(wt.data?.ticketAccount ?? ""), target.nodeId);
-  log.debug(`Login of ${username} goes to node ${target.nodeId}, which owns ${spawn.map} at ${spawn.x},${spawn.y}`);
+  log.debug(`Login of ${username} goes to node ${target.nodeId}, which holds their seat on ${spawn.map} at ${spawn.x},${spawn.y}`);
   // The SWITCH must arrive before the close: without it the client takes the close for a lost connection and reconnects here.
   await wt.sendThenClose(packetManager.switchNode(target, ticket), 1000, "switch");
   return true;
@@ -3271,12 +3409,14 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
   }
 
   if (status.error && !status.authenticated) {
+    log.debug(`Login on connection ${wt.data?.id} refused: ${status.error}`);
     sendPacket(wt, packetManager.loginFailed());
     wt.close(1008, status.error);
     return;
   }
 
   if (status.authenticated && status.completed && status.error) {
+    log.debug(`Login on connection ${wt.data?.id} refused: ${status.error}`);
     sendPacket(wt, packetManager.loginFailed());
     wt.close(1008, status.error);
     return;
@@ -3311,7 +3451,11 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       : null;
     if (arrival) Object.assign(arriving, { wt, username: playerData.username, sessionId });
     // The first MOVEXY of this connection says the new node's line of marks (handlers/movement.ts).
-    if (arrival) wt.data.handoffLanding = true;
+    if (arrival) {
+      wt.data.handoffLanding = true;
+      // A predicting client's first walk after the swap may say where its walk has the player (selfecho.ts).
+      wt.data.handoffClaimUntil = performance.now() + HANDOFF_CLAIM_MS;
+    }
     // A reconnect within the disconnect hold takes its held character back (systems/logout.ts): its live state (effects,
     // cooldowns, combat, corpse) is carried as a handoff carries it, and the duplicate kick below saves and drops the copy.
     const heldHere = arrival ? null : playerCache.get(String(wt.data.id));
@@ -3636,6 +3780,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     // Logged in: as large a packet as a player sends, or as the tools need for one who uses them.
     wt.setFrameLimit?.(frameLimitFor(playerCache.get(wt.data.id), MAX_FRAME_BYTES, BENCHMARK_ENABLED));
     wt.markLoggedIn?.();
+    // In the world: the login queue's place this login held goes to the next player (socket/loginqueue.ts).
+    loginFinished(wt);
     if (arrival) playerHandoff.landed(String(wt.data?.ticketToken ?? ""), "cached");
 
     const _pcache = playerCache.get(wt.data.id);
@@ -3652,6 +3798,11 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     if (arrival) ghosts.dropMirror("player", arrival.snapshot.id);
     if (clusterEnabled()) forwardTable.forgetPlayer(String(_pcache.id), playerData.username);
 
+    // A handed-off player stays on their layer: a seat is kept for it here, taken by the layer pick below (cluster/seats.ts).
+    if (arrival) {
+      const snap = arrival.snapshot;
+      layerSeats()?.keepFor(String(_pcache.username ?? ""), snap.map, snap.layer ?? 1, snap.x, snap.y);
+    }
     // Send initial packets immediately - stats sync and effect restoration follow asynchronously
     await initializePlayerAOI(_pcache);
     playerCache.set(_pcache.id, _pcache);
@@ -3737,7 +3888,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
         void applyLateGap(wt, pending);
       }
     } else {
-      sendPacket(wt, packetManager.loadMap(mapMetadata));
+      sendPacket(wt, loadMapPacket(wt, mapMetadata, null));
     }
     if (arrival) playerHandoff.landed(String(wt.data?.ticketToken ?? ""), "done_sent");
 
@@ -4404,6 +4555,8 @@ export async function forceStopPlayerMovement(target: any) {
   }
 
   const wt = target.wt;
+  // Whatever stopped the walk (the key let go, a stun, death), a predicting client stops where the server has them.
+  sendStopEcho(wt, target, sendPacket, () => globalStateRevision);
   if (wt && wt.readyState === 1) {
     globalStateRevision++;
     await sendPositionAnimation(
@@ -6091,4 +6244,5 @@ listener.on(Events.FIXED_UPDATE, () => {
 gameLoop.addTickHook(() => tornadoes.pull(Date.now()));
 
 scheduleWeatherCycle();
+
 

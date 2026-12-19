@@ -1,3 +1,4 @@
+import { stopReadyWatch, watchReady } from "./clusterready";
 import log from "../modules/logger";
 import assetCache, { changedElsewhere, onWrite } from "../services/assetCache";
 import gameLoop from "../services/gameloop";
@@ -25,6 +26,12 @@ import { IdAllocator } from "./ids";
 import { invitations } from "./invitations";
 import { summonClaims } from "./summonclaims";
 import { LayerNumbers } from "./layerseq";
+import { tableOf, useLayerTables } from "./layerkey";
+import { LayerSeats, mapsToPrepare, useLayerSeats } from "./seats";
+import { PlayerLayers, usePlayerLayers } from "./partylayers";
+import { setting } from "../systems/gamesettings/store";
+import { getWorldMap } from "../modules/worldmaps";
+import * as settings from "../config/settings.json";
 import { NodeLinks } from "./links";
 import { linkCalls } from "./linkcalls";
 import { runLinkHooks } from "./linkhooks";
@@ -41,7 +48,7 @@ import { RedisStore } from "./redisstore";
 import { SNAPSHOT_EVERY_MS, SnapshotWriter, addSnapshotMap, removeSnapshotMap, useSnapshotMaps } from "./snapshots";
 import type { ClusterStore } from "./store";
 import { sealStore } from "./storeseal";
-import { BorderBand, TargetCache, linkPartners } from "./strip";
+import { BorderBand, LINK_FOLLOW_MS, TargetCache, coalesced, linkPartners } from "./strip";
 import { tradeSettle } from "./tradesettle";
 
 // Joins this node to the world when CLUSTER=true; does nothing otherwise.
@@ -82,6 +89,8 @@ export interface ClusterLinkOptions {
 /** A creature as the load report counts it. */
 export interface CreaturePosition {
   map: string;
+  /** The creature's layer, for one spawned per layer (null or absent: shared, counted on layer 1). */
+  layerId?: string | null;
   x: number;
   y: number;
   state: string;
@@ -151,8 +160,6 @@ let creaturesTotal: (() => number) | null = null;
 const blockListeners = new Set<(maps: string[]) => void>();
 
 gameLoop.addAfterTickHook(() => ghosts.flushTick());
-
-const bare = (map: string) => map.replace(/\.json$/, "");
 
 /** How long the directory keeps a handed-off player under this node while the new node has not claimed them. */
 export const HANDOFF_PRESENCE_HOLD_MS = 10_000;
@@ -407,8 +414,10 @@ export async function startCluster(
       teardown.links.push({ what: "stop answering block moves", run: () => stopMover() });
       await linked.start();
       followBlocks = () => {
-        const follow = () => linked.want(linkPartners(blocks.maps().map((map) => blocks.ownersOf(map)), self, liveNodes));
-        follow();
+        const followNow = () => linked.want(linkPartners(blocks.maps().map((map) => blocks.ownersOf(map)), self, liveNodes));
+        // Once per burst of changes, not once per changed table (strip.ts coalesced).
+        const follow = coalesced(followNow, LINK_FOLLOW_MS);
+        followNow();
         stopFollowing = blocks.onChange(follow);
         followLive = (live) => { liveNodes = live; follow(); };
       };
@@ -527,6 +536,35 @@ export async function startCluster(
     await numbers.prefill(maps);
     layerManager.useLayerNumbers(numbers);
     teardown.rest.push({ what: "release the layer numbers", run: () => layerManager.useLayerNumbers(null) });
+    // No login is taken until the coordinator says every node is up (clusterready.ts).
+    watchReady(store, self, startedAt);
+    teardown.rest.push({ what: "stop watching for the cluster to be ready", run: () => stopReadyWatch() });
+    // Each layer of a map has its own block table, laid out over the nodes turned by its number (coordinator.ts): the
+    // same part of a map is played on different nodes on different layers. A login takes a seat on the least loaded
+    // layer with room where it stands (seats.ts). Seats are asked for over the links, so a node without links has none.
+    if (nodeLinks) {
+      const seats = new LayerSeats({
+        store, blocks, self, maps, calls: linkCalls,
+        countInBlock: (layerId, block) => layerManager.countInBlock(layerId, block),
+        loads: () => registry.loads(),
+      });
+      await seats.start(extents, mapsToPrepare(extents, String((settings as any)?.default_map ?? ""), (map) => getWorldMap(map) !== undefined));
+      useLayerSeats(seats);
+      useLayerTables((map) => seats.layersOf(map));
+      layerManager.useLayerOwnership(seats);
+      // Where each player is, layer and all, so a party's members are seated and moved onto one layer (partylayers.ts).
+      usePlayerLayers(new PlayerLayers(store, () => Math.max(0, Number(setting("layerReturnMinutes")) || 0) * 60_000));
+      teardown.rest.push({
+        what: "stop its layer seats",
+        run: () => {
+          usePlayerLayers(null);
+          layerManager.useLayerOwnership(null);
+          useLayerTables(null);
+          useLayerSeats(null);
+          seats.stop();
+        },
+      });
+    }
     followBlocks();
 
     const node: RunningNode = {
@@ -818,7 +856,8 @@ export function loadReport(self: string, at: number, table?: BlockTable, lagMs?:
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     // Clamped like ownerOf: a position on the far edge counts in the edge block the coordinator weighs.
     const { bx, by } = table?.blockOf(map, x, y) ?? blockAt(x, y);
-    const key = `${bare(map)}|${blockKey(bx, by)}`;
+    // Under the table the load is owned through: its layer's while each layer has one (cluster/layerkey.ts).
+    const key = `${map}|${blockKey(bx, by)}`;
     blocks[key] = (blocks[key] ?? 0) + load;
   };
   let players = 0;
@@ -827,14 +866,14 @@ export function loadReport(self: string, at: number, table?: BlockTable, lagMs?:
     if (!location?.map) continue;
     players++;
     const seen = Number((player as any)?.aoi?.playersInAOI?.size) || 0;
-    add(String(location.map), Number(location.position?.x), Number(location.position?.y), 1 + seen * VISIBLE_PAIR_LOAD);
+    add(tableOf(String(location.map), (player as any)?.aoi?.layerId), Number(location.position?.x), Number(location.position?.y), 1 + seen * VISIBLE_PAIR_LOAD);
   }
   let active = 0;
   for (const creature of creatures?.() ?? []) {
     // A corpse is not load.
     if (creature.state === "dead") continue;
     active++;
-    add(creature.map, creature.x, creature.y, CREATURE_LOAD);
+    add(tableOf(creature.map, creature.layerId), creature.x, creature.y, CREATURE_LOAD);
   }
   // 0.1 + 0.1 + 0.1 is not 0.3 in floating point.
   for (const key in blocks) blocks[key] = Math.round(blocks[key]! * 10) / 10;

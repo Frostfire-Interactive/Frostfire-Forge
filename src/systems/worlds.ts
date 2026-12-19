@@ -9,6 +9,9 @@ const sameName = (a: string, b: string) =>
 
 let worldsCountMutex: Promise<void> = Promise.resolve();
 
+/** The players of each world with CACHE=redis (a hash: world name -> count), shared by the cluster's nodes. */
+const PLAYER_COUNTS = "world:player_counts";
+
 async function readWorldsCache(): Promise<WorldData[]> {
   const cached = await assetCache.get("worlds");
   if (Array.isArray(cached)) return cached;
@@ -78,29 +81,27 @@ const worlds = {
       (list) => list.map((w) => (sameName(w.name, world.name) ? { ...w, name: world.name, weather: world.weather, players: w.players || 0 } : w)));
   },
   async adjustPlayerCount(mapName: string, delta: number): Promise<number | null> {
+    const worldName = mapName.replace(".json", "");
+    const redisClient = await getRedisClient();
+    if (redisClient) {
+      // With CACHE=redis the count is the hash's, changed atomically: the worlds list is not written again (nor told to
+      // every node) at each login, logout and map change, and logins do not wait on one another for it.
+      if (!(await readWorldsCache()).some((w) => w.name === worldName)) return null;
+      try {
+        let newCount = Number(await redisClient.send("HINCRBY", [PLAYER_COUNTS, worldName, String(delta)]));
+        if (newCount < 0) {
+          await redisClient.send("HSET", [PLAYER_COUNTS, worldName, "0"]);
+          newCount = 0;
+        }
+        return newCount;
+      } catch {
+        // Kept in the list below instead.
+      }
+    }
     return withWorldsLock(async () => {
       const worldsList = await readWorldsCache();
-      const worldName = mapName.replace(".json", "");
       const world = worldsList.find((w) => w.name === worldName);
       if (!world) return null;
-
-      const redisClient = await getRedisClient();
-      if (redisClient) {
-        try {
-          const redisKey = "world:player_counts";
-          let newCount = Number(await redisClient.send("HINCRBY", [redisKey, worldName, String(delta)]));
-          // Ensure non-negative
-          if (newCount < 0) {
-            await redisClient.send("HSET", [redisKey, worldName, "0"]);
-            newCount = 0;
-          }
-          world.players = newCount;
-          await assetCache.set("worlds", JSON.stringify(worldsList));
-          return newCount;
-        } catch (e) {
-          // Fallback to the in-process update if the Redis operation fails
-        }
-      }
 
       // Fallback: non-atomic update
       world.players = Math.max(0, (world.players || 0) + delta);

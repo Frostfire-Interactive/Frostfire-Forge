@@ -1,4 +1,5 @@
 import { RedisClient } from "bun";
+import { ID_COUNTER } from "../cluster/ids.ts";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dir, "..", "..");
@@ -44,7 +45,14 @@ export async function startLocalRedis(url: URL, password: string): Promise<void>
   }
 }
 
-/** Deletes every `cells:*` key (SCAN, not KEYS: it does not block Redis on a large keyspace). How many it deleted. */
+/**
+ * Kept when the cluster state is cleared: the world id counter (cluster/ids.ts). A connection's id is its account's
+ * `session_id`, which is unique in the database, and an account held in the world when the cluster stopped keeps its id
+ * there: a counter started again would give that id to someone else, whose login the database then refuses.
+ */
+export const KEPT_KEYS: ReadonlySet<string> = new Set([ID_COUNTER]);
+
+/** Deletes every `cells:*` key but KEPT_KEYS (SCAN, not KEYS: it does not block Redis on a large keyspace). How many it deleted. */
 export async function clearClusterState(url: string): Promise<number> {
   const redis = new RedisClient(url);
   try {
@@ -54,7 +62,8 @@ export async function clearClusterState(url: string): Promise<number> {
     do {
       const [next, keys] = (await redis.send("SCAN", [cursor, "MATCH", "cells:*", "COUNT", "1000"])) as [string | number, string[]];
       cursor = String(next);
-      if (keys.length > 0) cleared += Number(await redis.send("UNLINK", keys));
+      const gone = keys.filter((key) => !KEPT_KEYS.has(key));
+      if (gone.length > 0) cleared += Number(await redis.send("UNLINK", gone));
     } while (cursor !== "0");
     return cleared;
   } finally {

@@ -234,6 +234,27 @@ export function neighbourNodes(tables: Iterable<Owners>, self: string): Set<stri
   return nodes;
 }
 
+/**
+ * `run` once, `waitMs` after the first of any number of calls in that time. Link partners are worked out over every
+ * block table there is; a crowd splitting a map changes hundreds of tables in a moment, and working them out again for
+ * each change (thousands of tables, thousands of times) held the event loop for seconds.
+ */
+export function coalesced(run: () => void, waitMs: number, timer: (fn: () => void, ms: number) => unknown = setTimeout): () => void {
+  let waiting = false;
+  return () => {
+    if (waiting) return;
+    waiting = true;
+    const handle: any = timer(() => {
+      waiting = false;
+      run();
+    }, waitMs);
+    handle?.unref?.();
+  };
+}
+
+/** How long link partners wait for more block changes before they are worked out again (coalesced). */
+export const LINK_FOLLOW_MS = 50;
+
 export function linkPartners(tables: Iterable<Owners>, self: string, live: Iterable<string>): Set<string> {
   const all = [...tables];
   const partners = neighbourNodes(all, self);

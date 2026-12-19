@@ -382,7 +382,7 @@ test("a resumed arrival goes on walking: the MOVEXY handler is run for its direc
   const done = receiver.indexOf("packetManager.handoffDone({");
   const wiring = receiver.indexOf("resumedWalk = resumeArrivalWalk(wt, walk);", done);
   expect(wiring).toBeGreaterThan(done);
-  expect(wiring).toBeLessThan(receiver.indexOf("sendPacket(wt, packetManager.loadMap(mapMetadata));", done));
+  expect(wiring).toBeLessThan(receiver.indexOf("sendPacket(wt, loadMapPacket(wt, mapMetadata, null));", done));
 
   // The function itself, cut out of the receiver and run with stubs.
   const from = receiver.indexOf("async function resumeArrivalWalk(");

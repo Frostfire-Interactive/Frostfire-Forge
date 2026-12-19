@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import log from "../modules/logger";
-import { clearCaches, dropAllRows, forgetPlayer, loadTables, refreshPlayer, rowCache, tableCache, turns } from "../services/datacache";
+import { clearCaches, dropAllRows, forgetPlayer, keyedTableCache, loadTables, refreshPlayer, rowCache, tableCache, turns } from "../services/datacache";
 
 // The database, as the caches' loaders read it, and how often each was read.
 let database: Record<string, any>;
@@ -180,6 +180,40 @@ describe("a player's rows", () => {
     await forgetPlayer("hero");
     await bags.get("hero");
     expect(reads).toHaveLength(3);
+  });
+
+  test("a reload reads the database once, and a get while it runs waits for it", async () => {
+    await bags.get("hero");
+    database.bags.hero = { slots: 6 };
+    reads = [];
+    const [, during] = await Promise.all([bags.reload("Hero"), bags.get("hero")]);
+    expect(during).toEqual({ slots: 6 });
+    expect(reads).toEqual(["bags hero"]);
+  });
+
+  test("a reload that fails leaves the row dropped, read again by the next get", async () => {
+    await bags.get("hero");
+    const real = database.bags;
+    database.bags = new Proxy({}, { get: () => { throw new Error("db down"); } });
+    await expect(bags.reload("hero")).rejects.toThrow("db down");
+    database.bags = real;
+    reads = [];
+    expect(await bags.get("hero")).toEqual({ slots: 4 });
+    expect(reads).toEqual(["bags hero"]);
+  });
+
+  test("a write that lands while a reload runs is not replaced by what it read", async () => {
+    let release!: () => void;
+    const slow = rowCache<{ slots: number }>("test_slow_reload", async () => {
+      await new Promise<void>((r) => { release = r; });
+      return { slots: 1 };
+    });
+    const reloading = slow.reload("hero");
+    await Promise.resolve();
+    await slow.set("hero", { slots: 9 });
+    release();
+    await reloading;
+    expect(await slow.get("hero")).toEqual({ slots: 9 });
   });
 
   test("other caches are left alone by a login", async () => {
@@ -524,5 +558,58 @@ describe("work queued per key", () => {
     a.finish();
     b.finish();
     await Promise.all(results);
+  });
+});
+
+describe("a keyed table", () => {
+  let names: Array<{ id: number; name: string }>;
+  let tableReads = 0;
+  const byName = keyedTableCache<{ id: number; name: string }>("test_names", async () => {
+    tableReads++;
+    return names;
+  }, (row) => row.name.toLowerCase());
+
+  beforeEach(() => {
+    names = [{ id: 1, name: "Alice" }, { id: 2, name: "Bob" }];
+    tableReads = 0;
+  });
+
+  test("a row is looked up and added one row at a time, without reading the table", async () => {
+    await byName.reload();
+    tableReads = 0;
+    expect(await byName.get("alice")).toEqual({ id: 1, name: "Alice" });
+    expect(await byName.get("carol")).toBeNull();
+    await byName.put({ id: 3, name: "Carol" });
+    expect(await byName.get("carol")).toEqual({ id: 3, name: "Carol" });
+    expect(tableReads).toBe(0);
+  });
+
+  test("a row put under a key that is taken replaces it", async () => {
+    await byName.reload();
+    await byName.put({ id: 9, name: "ALICE" });
+    expect(await byName.get("alice")).toEqual({ id: 9, name: "ALICE" });
+    expect((await byName.filter(() => true)).length).toBe(2);
+  });
+
+  test("a search reads the table once if it was never read, and not again", async () => {
+    await clearCaches();
+    expect((await byName.filter((row) => row.name.startsWith("B"))).map((row) => row.name)).toEqual(["Bob"]);
+    expect(await byName.filter(() => true)).toHaveLength(2);
+    expect(tableReads).toBe(1);
+  });
+
+  test("a reload holds exactly what the database has", async () => {
+    await byName.reload();
+    names = [{ id: 2, name: "Bob" }];
+    await byName.reload();
+    expect(await byName.get("alice")).toBeNull();
+    expect(await byName.filter(() => true)).toEqual([{ id: 2, name: "Bob" }]);
+  });
+
+  test("what it gives back is a copy", async () => {
+    await byName.reload();
+    const row = (await byName.get("bob"))!;
+    row.name = "changed";
+    expect(await byName.get("bob")).toEqual({ id: 2, name: "Bob" });
   });
 });

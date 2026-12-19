@@ -79,8 +79,10 @@ test("wiring: the receiver hands the resumed walk its standstill; the MOVEXY tak
   const block = movement.slice(steps, movement.indexOf("\n        }\n", steps));
   expect(block).toContain("muteEcho = catchUp > 0;");
   expect(block).toContain("muteEcho = i < catchUp - 1;");
-  expect(block).toContain("} finally {\n            muteEcho = false;");
-  expect(movement).toContain("if (!muteEcho) sendPacket(wt, packetManager.moveXY(movementData));");
+  expect(block).toContain("} finally {\n              muteEcho = false;");
+  // A muted step sends no self-echo, numbered (a predicting client's) or not.
+  expect(movement).toContain("if (!muteEcho && selfEchoDue(wt, currentPlayer, performance.now())) {");
+  expect(movement).toContain("else sendPacket(wt, packetManager.moveXY(movementData));");
 });
 
 test("a gap report is read as stretches of a MOVEXY direction or a stand, each 0 to MAX_RESUME_CATCH_UP_MS long", () => {
@@ -169,7 +171,7 @@ test("wiring: AUTH keeps the report before anything is awaited; the login replay
   const fn = movement.slice(start, movement.indexOf("\n}\n", start));
   expect(fn).toContain("takeStep(currentPlayer, direction, offset.dx, offset.dy);");
   expect(fn).not.toContain("sendPacket");
-  expect(movement).toContain("const { collision, isColliding } = takeStep(currentPlayer, direction, stepX, stepY);");
+  expect(movement).toContain("const { collision, isColliding } = takeStep(currentPlayer, direction, stepX, stepY, exactStep);");
   // The client is told the gap is reported, and that each change of key after AUTH is taken.
   const packets = readFileSync(join(import.meta.dir, "..", "socket", "packet_manager.ts"), "utf8");
   expect(packets).toContain('JSON.stringify({ type: "HANDOFF_BEGIN", data: { report: true, gapUpdates: true, ...(at ?? {}) } })');

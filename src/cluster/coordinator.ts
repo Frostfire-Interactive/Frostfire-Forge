@@ -1,3 +1,4 @@
+import { READY_KEY, READY_TTL_MS, readyRecord } from "./clusterready";
 import log from "../modules/logger";
 import { BlockTable, blockEpochKey, blockKey, blockTableKey, type BlockOwner, type MapBlocks, type StoredBlocks } from "./blocks";
 import type { ClusterBus } from "./bus";
@@ -11,6 +12,7 @@ import { MOVES_KEY, isOpen, moveKey } from "./moveorders";
 import { ALIVE_TTL_MS, LEASE_MARGIN_MS, NodeRegistry, type LoadReport, type NodeInfo } from "./nodes";
 import { NODE_COOLDOWN_MS, REBALANCE_EVERY_MS, planRebalance } from "./rebalance";
 import { splitBlocks } from "./split";
+import { parseLayerKey } from "./layerkey";
 import type { ClusterStore } from "./store";
 import { refusedRecord } from "./storeseal";
 
@@ -252,6 +254,8 @@ export class Coordinator {
     await this.settleMoves(live);
     if (!this.leader) return;
     const settled = this.settledWith(live.length);
+    // Every node the region starts is live (or the settle time is over): the nodes may take logins (clusterready.ts).
+    if (settled) await this.store.set(READY_KEY, readyRecord(liveNodes, this.now()), READY_TTL_MS);
     // Set on the one pass where the cap met the rule: logged only if that pass splits an empty table.
     let capped = this.capped;
     this.capped = null;
@@ -849,7 +853,9 @@ export class Coordinator {
           if (map === extent.name && block) players.set(block, (players.get(block) ?? 0) + (Number(count) || 0));
         }
       }
-      return splitBlocks(extent.blocksX, extent.blocksY, live, (bx, by) => 1 + (players.get(blockKey(bx, by)) ?? 0));
+      // Each layer of a map is turned by its number: its parts go to other nodes than the same parts of the layers below.
+      const rotate = parseLayerKey(extent.name).layer - 1;
+      return splitBlocks(extent.blocksX, extent.blocksY, live, (bx, by) => 1 + (players.get(blockKey(bx, by)) ?? 0), rotate);
     }
     return this.fill(extent, table, live, loads);
   }

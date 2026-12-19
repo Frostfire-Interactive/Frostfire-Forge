@@ -67,7 +67,7 @@ describe("validateConnectionToken", () => {
 
 describe("switchLoginIfElsewhere", () => {
   const make = withNames(
-    ["clusterEnabled", "clusterBlocks", "routeLogin", "liveNodes", "nodeId", "log", "player", "nodeTicket", "packetManager"],
+    ["clusterEnabled", "clusterBlocks", "routeLogin", "liveNodes", "nodeId", "log", "player", "nodeTicket", "packetManager", "layerSeats", "SEAT_FIND_MS", "arrivalLayer"],
     `${cut(receiver, "async function switchLoginIfElsewhere(", /\r?\n}\r?\n/)}\n}\nreturn switchLoginIfElsewhere;`
   );
 
@@ -77,8 +77,14 @@ describe("switchLoginIfElsewhere", () => {
   let route: any;
   let warned: string[];
   let env: string | undefined;
+  /** The node's layer seats (cluster/seats.ts), or null for a cluster with one block table per map. */
+  let seats: any;
+  /** The layer the player's party plays on there (cluster/partylayers.ts), or null. */
+  let partyLayer: number | null;
 
   beforeEach(() => {
+    seats = null;
+    partyLayer = null;
     order = [];
     cluster = true;
     route = { switchTo: target };
@@ -98,6 +104,9 @@ describe("switchLoginIfElsewhere", () => {
       player: { clearSessionId: async (id: string) => { order.push(`clear ${id}`); } },
       nodeTicket: (secret: string, origin: string, account: string, node: string) => { order.push(`ticket ${secret} ${origin} ${account} ${node}`); return { token: "t" }; },
       packetManager: { switchNode: (node: any, ticket: any) => [`SWITCH ${node.nodeId} ${ticket.token}`] },
+      layerSeats: () => seats,
+      SEAT_FIND_MS: 3000,
+      arrivalLayer: async () => partyLayer,
     });
     const wt = {
       data,
@@ -136,5 +145,53 @@ describe("switchLoginIfElsewhere", () => {
     expect(await run({ ticketAccount: "acc", ticketOrigin: "https://o", switched: true })).toBe(false);
     expect(order).toEqual(["live", "route"]);
     expect(warned).toHaveLength(1);
+  });
+
+  test("with a table per layer, goes to the node holding the seat it found, not the owner of layer 1", async () => {
+    route = "here";
+    const c = { ...target, nodeId: "c" };
+    seats = {
+      holds: () => false,
+      find: async (map: string, x: number, y: number, who: string, prefer: number | null) => { order.push(`seat ${map} ${x},${y} ${who} ${prefer}`); return { nodeId: "c", layer: 2 }; },
+    };
+    partyLayer = 2;
+    const live = [target, c];
+    const switchLogin = make({
+      clusterEnabled: () => true,
+      clusterBlocks: () => ({ ownerOf: () => null }),
+      routeLogin: () => { order.push("route"); return route; },
+      liveNodes: { get: async () => live },
+      nodeId: () => "a",
+      log: { error: () => {}, warn: () => {}, debug: () => {} },
+      player: { clearSessionId: async () => {} },
+      nodeTicket: (_s: string, _o: string, _a: string, node: string) => { order.push(`ticket ${node}`); return { token: "t" }; },
+      packetManager: { switchNode: (node: any) => [`SWITCH ${node.nodeId}`] },
+      layerSeats: () => seats,
+      SEAT_FIND_MS: 3000,
+      arrivalLayer: async () => partyLayer,
+    });
+    process.env.GATEWAY_GAME_SERVER_SECRET = "secret";
+    try {
+      const wt = { data: { ticketAccount: "acc", ticketOrigin: "https://o" }, sendThenClose: async (p: string[]) => { order.push(p.join()); } };
+      expect(await switchLogin(wt, "7", "alice", { map: "world.json", x: 5000, y: 10 })).toBe(true);
+    } finally {
+      if (env === undefined) delete process.env.GATEWAY_GAME_SERVER_SECRET;
+      else process.env.GATEWAY_GAME_SERVER_SECRET = env;
+    }
+    // The party's layer goes to the seat search, which tries it first.
+    expect(order).toEqual(["route", "seat world.json 5000,10 alice 2", "ticket c", "SWITCH c"]);
+  });
+
+  test("with a table per layer, stays when the seat is held here", async () => {
+    seats = { holds: () => false, find: async () => ({ nodeId: "a", layer: 3 }) };
+    expect(await run()).toBe(false);
+    expect(order).toEqual(["live", "route"]);
+  });
+
+  test("a login handed here for a seat held here keeps it, with no second seat asked for", async () => {
+    route = "here";
+    seats = { holds: (who: string) => who === "alice", find: async () => { order.push("seat"); return { nodeId: "b", layer: 1 }; } };
+    expect(await run({ ticketAccount: "acc", ticketOrigin: "https://o", switched: true })).toBe(false);
+    expect(order).toEqual(["live", "route"]);
   });
 });

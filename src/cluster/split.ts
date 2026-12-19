@@ -3,10 +3,15 @@ export function splitBlocks(
   blocksY: number,
   nodeIds: string[],
   weight?: (bx: number, by: number) => number,
+  /** Turns the node order by this many places: layer n of a map is split with `n - 1`, so the same part of the map is
+   *  given to a different node on each layer (cluster/layerkey.ts), not to one node on every layer. */
+  rotate: number = 0,
 ): Map<string, string> {
   const split = new Map<string, string>();
-  const nodes = [...new Set(nodeIds)].sort();
-  if (nodes.length === 0 || blocksX <= 0 || blocksY <= 0) return split;
+  const sorted = [...new Set(nodeIds)].sort();
+  if (sorted.length === 0 || blocksX <= 0 || blocksY <= 0) return split;
+  const turn = ((Math.floor(rotate) % sorted.length) + sorted.length) % sorted.length;
+  const nodes = [...sorted.slice(turn), ...sorted.slice(0, turn)];
 
   // The walk: lines along the longer side, so the cut between two runs crosses the shorter one.
   const acrossX = blocksX >= blocksY;

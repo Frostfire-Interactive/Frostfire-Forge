@@ -15,7 +15,7 @@ const { trackPacket } = await import("../cluster/inflight");
 const { tradeSettle } = await import("../cluster/tradesettle");
 const { handoffBlocked, pickHandoffs } = await import("../cluster/handoffwatch");
 const {
-  adminMoveOf, arrivalFields, arrivalLimits, arrivalMaps, arrivalMount, draggedCheck, handoffStateOf, playersToDespawn, remoteAdminOf, reverseSummonAdmins, seedArrival, warpTarget,
+  adminMoveOf, arrivalFields, arrivalLimits, arrivalMaps, arrivalMount, draggedCheck, handoffStateOf, playersToDespawn, remoteAdminOf, reverseSummonAdmins, seedArrival, warpDestination, warpTarget,
   ARRIVAL_CLOCK_SLACK_MS, MAX_ARRIVAL_EFFECTS,
 } = await import("../socket/arrival");
 
@@ -320,6 +320,35 @@ test("draggedCheck compares the ids as text, whatever type the drag stored them 
   expect(check("")).toBe(false);
 });
 
+test("warpDestination: same map keeps the layer and asks its table; another map takes a seat, else layer 1", async () => {
+  const { useLayerTables } = await import("../cluster/layerkey");
+  useLayerTables(() => [1, 2, 3]);
+  try {
+    // main@layer3 is owned by c east of 1000; main (layer 1) by b there; the house's layer 1 by d.
+    const owners: Record<string, (x: number) => string> = { "main@layer3": (x) => (x >= 1000 ? "c" : "a"), main: (x) => (x >= 1000 ? "b" : "a"), house: () => "d" };
+    const ctx = { self: "a", ownerAt: (table: string, x: number) => owners[table]?.(x) ?? null };
+    const move = (over: Partial<Parameters<typeof warpDestination>[1]>) => ({ fromMap: "main", fromLayer: 3, map: "main", x: 1500, y: 0, account: "p", ...over });
+    // Same map: the player's layer, owned through that layer's table (c), not layer 1's (b).
+    expect(await warpDestination(ctx, move({}), null)).toEqual({ owner: "c", layer: 3 });
+    expect(await warpDestination(ctx, move({ x: 10 }), null)).toEqual({ owner: null, layer: 3 });
+    // Another map: the seat found there.
+    const asked: string[] = [];
+    const seat = async (map: string, _x: number, _y: number, account: string) => { asked.push(`${map}|${account}`); return { nodeId: "e", layer: 2 }; };
+    expect(await warpDestination(ctx, move({ map: "house.json" }), seat)).toEqual({ owner: "e", layer: 2 });
+    expect(asked).toEqual(["house|p"]);
+    // A seat here: no handoff, on its layer.
+    expect(await warpDestination(ctx, move({ map: "house" }), async () => ({ nodeId: "a", layer: 4 }))).toEqual({ owner: null, layer: 4 });
+    // No seat (none in time, or the search failed): layer 1 and its owner.
+    expect(await warpDestination(ctx, move({ map: "house" }), async () => null)).toEqual({ owner: "d", layer: 1 });
+    expect(await warpDestination(ctx, move({ map: "house" }), async () => { throw new Error("down"); })).toEqual({ owner: "d", layer: 1 });
+    expect(await warpDestination(ctx, move({ map: "house" }), null)).toEqual({ owner: "d", layer: 1 });
+    // No cluster: here, on the layer they are on.
+    expect(await warpDestination(null, move({ map: "house" }), seat)).toEqual({ owner: null, layer: 3 });
+  } finally {
+    useLayerTables(null);
+  }
+});
+
 test("warpTarget names another node's destination only", () => {
   const ctx = { self: "a", ownerAt: (map: string, x: number) => (map === "main" ? (x < 1000 ? "a" : "b") : null) };
   expect(warpTarget(ctx, "main.json", 1500, 0)).toBe("b");
@@ -559,9 +588,9 @@ test("an arrival that fails before its count is raised lowers no count; a login 
 
 test("the login's map load is the one replaced by HANDOFF_DONE on a resume (R14: the login's, not the warp's)", () => {
   const login = body("if (await classes.characterRequired(playerData.characterClass))", LOGIN_END);
-  expect(login).toMatch(/if \(resume\) \{[\s\S]*?packetManager\.handoffDone\([\s\S]*?\} else \{\n\s*sendPacket\(wt, packetManager\.loadMap\(mapMetadata\)\);/);
+  expect(login).toMatch(/if \(resume\) \{[\s\S]*?packetManager\.handoffDone\([\s\S]*?\} else \{\n\s*sendPacket\(wt, loadMapPacket\(wt, mapMetadata, null\)\);/);
   const warp = body("async function transitionPlayerToMap(", "setImmediate(async () => {");
-  expect(warp).toContain("sendPacket(wt, packetManager.loadMap(mapMetadata));");
+  expect(warp).toContain("sendPacket(wt, loadMapPacket(wt, mapMetadata, null));");
   expect(warp).not.toContain("handoffDone");
 });
 
@@ -576,7 +605,11 @@ test("a trade lost with its peer ends on the host and reloads the partner's bags
 
 test("a warp into another node's block is a handoff, restored when refused", () => {
   const warp = body("async function transitionPlayerToMap(", "loot.cancelCleanup(player.username);");
-  expect(warp).toContain("warpTarget(handoffCtx, newMapName, newPosition.x, newPosition.y)");
+  expect(warp).toContain("await warpDestination(handoffCtx, {");
+  expect(warp).toContain("}, warpSeatFinder());");
+  // The layer the seat or the table names goes with the handoff, and never stays on the player.
+  expect(warp).toContain("player.handoffLayer = layer;");
+  expect(warp.indexOf("delete player.handoffLayer;")).toBeGreaterThan(warp.indexOf("} finally {"));
   expect(warp).toContain("handoffBlocked(player, owner, handoffChecks) === null");
   expect(warp).toContain("playerHandoff.handOff(player, owner, { fullLoad: true })");
   // Guard: a refused handoff puts the player back where they were before the warp happens here.
@@ -585,7 +618,7 @@ test("a warp into another node's block is a handoff, restored when refused", () 
   // The restore runs in a finally, so a handOff that threw would not leave the player at the destination.
   expect(warp.indexOf("} finally {")).toBeLessThan(warp.indexOf("player.location = before;"));
   // Guard (review M4.7): the restore's condition, then the return of a switch or a disconnect.
-  expect(warp).toContain('} finally {\n      if (result !== "switched" && result !== "gone") {\n        player.location = before;\n        delete player.handoffFromMap;\n      }\n    }');
+  expect(warp).toContain('} finally {\n      delete player.handoffLayer;\n      if (result !== "switched" && result !== "gone") {\n        player.location = before;\n        delete player.handoffFromMap;\n      }\n    }');
   expect(warp).toContain('if (result === "switched" || result === "gone") return;');
 });
 

@@ -132,6 +132,25 @@ export function houseMarkers(map: string, warps: Warps, outdoors: Outdoors): Arr
 }
 
 /** Everything a map marks: its inns, its merchants, its caves, then its houses. A house with an inn or a merchant in it is marked as both. */
+const keptMarkers = new WeakMap<readonly Npc[], Map<string, { warps: Warps; sections: unknown; markers: MapMarker[] }>>();
+
+/**
+ * A map's markers (mapMarkers), worked out once per NPC list and the map's warps and layout: they are the same for
+ * everyone on the map, and working them out goes over every NPC there is. A list that changes is a new array, a map
+ * whose warps change has a new warps value, so either is worked out again.
+ */
+export function keptMapMarkers(map: string, npcs: Npc[], warps: Warps, outdoors: Outdoors, layout?: MapSections | null): MapMarker[] {
+  let byMap = keptMarkers.get(npcs);
+  if (!byMap) keptMarkers.set(npcs, (byMap = new Map()));
+  const key = mapName(map);
+  const kept = byMap.get(key);
+  const sections = layout?.sections ?? null;
+  if (kept && kept.warps === warps && kept.sections === sections) return kept.markers;
+  const markers = mapMarkers(map, npcs, warps, outdoors, layout);
+  byMap.set(key, { warps, sections, markers });
+  return markers;
+}
+
 export function mapMarkers(map: string, npcs: Npc[], warps: Warps, outdoors: Outdoors, layout?: MapSections | null): MapMarker[] {
   return [
     ...innMarkers(map, npcs, warps, outdoors).map((inn) => ({ kind: "inn" as const, ...inn })),

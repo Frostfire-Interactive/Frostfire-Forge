@@ -423,6 +423,39 @@ describe("worlds", () => {
       if (configured !== undefined) process.env.CACHE = configured;
     }
   });
+
+  test("with CACHE=redis a player count is the shared hash's, and the worlds list is not written again", async () => {
+    const configured = process.env.CACHE;
+    process.env.CACHE = "redis";
+    const { sharedRedis } = await import("../services/redisclient");
+    const sent: Array<[string, string[]]> = [];
+    let count = 4;
+    const send = spyOn(sharedRedis(), "send").mockImplementation(async (command: string, args: string[]) => {
+      sent.push([command, args]);
+      if (command === "HINCRBY") return (count += Number(args[2]));
+      return "OK";
+    });
+    try {
+      withPlayers(2);
+      const before = cache.get("worlds");
+      expect(await worlds.adjustPlayerCount("overworld.json", 1)).toBe(5);
+      expect(sent).toEqual([["HINCRBY", ["world:player_counts", "overworld", "1"]]]);
+      // The list is left as it was: no write of it, nor the news of one to the other nodes.
+      expect(cache.get("worlds")).toBe(before);
+      // A count below zero is set back to zero.
+      count = 0;
+      expect(await worlds.adjustPlayerCount("overworld", -1)).toBe(0);
+      expect(sent.at(-1)).toEqual(["HSET", ["world:player_counts", "overworld", "0"]]);
+      // No such world: nothing is counted.
+      sent.length = 0;
+      expect(await worlds.adjustPlayerCount("nowhere", 1)).toBeNull();
+      expect(sent).toEqual([]);
+    } finally {
+      send.mockRestore();
+      if (configured === undefined) delete process.env.CACHE;
+      else process.env.CACHE = configured;
+    }
+  });
 });
 
 // --------------------------------------------------------------------- npcs

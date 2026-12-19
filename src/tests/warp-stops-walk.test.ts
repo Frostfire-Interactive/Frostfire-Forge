@@ -20,7 +20,7 @@ describe("a warp to a map stops the walk under way", () => {
     const warp = transition();
     expect(warp).toContain(STOP);
     expect(warp.indexOf(STOP)).toBeLessThan(warp.indexOf("await handleMapChangeAOI("));
-    expect(warp.indexOf(STOP)).toBeLessThan(warp.indexOf("sendPacket(wt, packetManager.loadMap(mapMetadata));"));
+    expect(warp.indexOf(STOP)).toBeLessThan(warp.indexOf("sendPacket(wt, loadMapPacket(wt, mapMetadata, null));"));
   });
 
   test("but not before a handoff, which carries the player to another node as they are", () => {

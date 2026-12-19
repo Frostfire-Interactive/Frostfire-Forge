@@ -7,11 +7,11 @@ mock.module("../controllers/sqldatabase", () => databaseModule({ default: async 
 const { loadGameSettings, setting } = await import("../systems/gamesettings/store");
 const { overriddenSpeed } = await import("../systems/speedoverride");
 
-// movement.ts starts the world when imported, so the speed functions are cut out of its source.
-const source = readFileSync(new URL("../socket/handlers/movement.ts", import.meta.url), "utf8");
+// The speed functions (socket/selfecho.ts, which movement.ts walks by) are cut out of their source: importing it loads the packet code.
+const source = readFileSync(new URL("../socket/selfecho.ts", import.meta.url), "utf8");
 const cut = (start: string, until: RegExp): string => {
   const at = source.indexOf(start);
-  if (at < 0) throw new Error(`Not found in movement.ts: ${start}`);
+  if (at < 0) throw new Error(`Not found in selfecho.ts: ${start}`);
   const rest = source.slice(at);
   return rest.slice(0, rest.search(until));
 };

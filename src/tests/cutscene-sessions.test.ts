@@ -1146,7 +1146,9 @@ describe("admins and a held player", () => {
 
   test("every command that moves or kills a player asks first", () => {
     const source = readFileSync(join(import.meta.dir, "..", "socket", "handlers", "commands.ts"), "utf8");
-    for (const name of ["DRAG_PLAYER_START", "SUMMON", "TELEPORT", "RESPAWN", "KILL", "WARP"]) {
+    // The three drag packets share one case, ending with DRAG_UPDATE; a drag run for an admin on another node asks too.
+    expect(source).toContain(`if (step === "start" && isHeld(target)) return tell(heldNote(target, by));`);
+    for (const name of ["DRAG_UPDATE", "SUMMON", "TELEPORT", "RESPAWN", "KILL", "WARP"]) {
       const from = source.indexOf(`case "${name}":`);
       expect(from).toBeGreaterThan(-1);
       const rest = source.slice(from + 1);

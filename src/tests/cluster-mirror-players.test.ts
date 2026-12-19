@@ -368,7 +368,7 @@ test("the player kind lists only the players in blocks of the border band", asyn
   expect([...kind.candidates(alone)].filter((c) => c.map === map)).toEqual([]);
 });
 
-test("the player kind gives the band a .json map as it is, and lists the player under the bare name", async () => {
+test("the player kind asks the band for the bare table of a .json map, and lists the player under the bare name", async () => {
   const map = `m${++mapSeq}`;
   const player = await viewerAt("7", map, 500, 500);
   player.location.map = `${map}.json`;
@@ -377,11 +377,12 @@ test("the player kind gives the band a .json map as it is, and lists the player 
   const own = (nodeId: string) => ({ nodeId, epoch: 1, since: 0 });
   const asked: string[] = [];
   const table: Record<string, ReturnType<typeof own>> = { "0,0": own("a"), "1,0": own("b") };
-  const band = new BorderBand((name) => { asked.push(name); return name.endsWith(".json") ? table : {}; }, "a", () => [map]);
+  // The table a player is owned through (cluster/layerkey.ts tableOf) is named without ".json", as the block tables are.
+  const band = new BorderBand((name) => { asked.push(name); return name === map ? table : {}; }, "a", () => [map]);
   const listed = [...kind.candidates(band)].filter((c) => c.id === "7");
   expect(listed).toHaveLength(1);
   expect(listed[0]!.map).toBe(map);
-  expect(asked).toContain(`${map}.json`);
+  expect(asked).toContain(map);
 });
 
 test("a re-sent spawn that ends the stealth spawns the mirror for the viewers who could not see it", async () => {

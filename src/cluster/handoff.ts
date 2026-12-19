@@ -1,4 +1,5 @@
 import log from "../modules/logger";
+import { tableOf } from "./layerkey";
 import type { NodeTicket } from "../socket/ticket";
 import type { Ghosts } from "./ghosts";
 import type { LinkCalls } from "./linkcalls";
@@ -49,6 +50,8 @@ export interface PlayerSnapshot {
   accountUsername: string;
   /** Bare, no ".json". */
   map: string;
+  /** The layer the player is on (1 when absent): with a block table per layer, the node owning that layer there takes them. */
+  layer?: number;
   x: number;
   y: number;
   direction: string;
@@ -207,6 +210,11 @@ function jsonSize(value: unknown): number {
   }
 }
 
+/** The block table a snapshot's player is owned through: its layer's while each layer has one (cluster/layerkey.ts). */
+export function snapshotTable(snapshot: Pick<PlayerSnapshot, "map" | "layer">): string {
+  return tableOf(snapshot.map, snapshot.layer ?? 1);
+}
+
 function validSnapshot(raw: any): PlayerSnapshot | null {
   if (!raw || typeof raw !== "object") return null;
   if (!isPlayerId(raw.id) || !isText(raw.username, MAX_TEXT)) return null;
@@ -225,6 +233,7 @@ function validSnapshot(raw: any): PlayerSnapshot | null {
     accountId: raw.accountId,
     accountUsername: raw.accountUsername,
     map: raw.map,
+    layer: Number.isInteger(raw.layer) && raw.layer > 1 ? raw.layer : 1,
     x: raw.x,
     y: raw.y,
     direction: raw.direction ?? "down",
@@ -476,7 +485,7 @@ export class PlayerHandoff {
       try {
         snapshot = deps.snapshot(player);
         // They may have walked back out of the target's block while the answer was awaited.
-        if (deps.ownerAt(snapshot.map, snapshot.x, snapshot.y) !== target) {
+        if (deps.ownerAt(snapshotTable(snapshot), snapshot.x, snapshot.y) !== target) {
           return this.refused(deps, session, username, target, token, "moved out of the target's block", t0, true);
         }
         const record = deps.ghostRecord(player);
@@ -736,7 +745,7 @@ export class PlayerHandoff {
     for (const arrival of this.arrivals.values()) {
       if (sameName(arrival.snapshot.username, snapshot.username) || arrival.snapshot.id === snapshot.id || arrival.snapshot.characterId === snapshot.characterId) return { ok: false, reason: "arriving" };
     }
-    if (deps.ownerAt(snapshot.map, snapshot.x, snapshot.y) !== deps.self) return { ok: false, reason: "owner" };
+    if (deps.ownerAt(snapshotTable(snapshot), snapshot.x, snapshot.y) !== deps.self) return { ok: false, reason: "owner" };
     if (this.arrivals.size >= MAX_ARRIVALS) {
       log.warn(`Handoff of ${snapshot.username} from ${from} refused: ${MAX_ARRIVALS} arrivals already parked`);
       return { ok: false, reason: "full" };
@@ -776,13 +785,13 @@ export class PlayerHandoff {
     const snapshot = validSnapshot(body?.snapshot);
     if (!snapshot || snapshot.id !== arrival.snapshot.id || !sameName(snapshot.username, arrival.snapshot.username)
       || snapshot.characterId !== arrival.snapshot.characterId || snapshot.accountId !== arrival.snapshot.accountId) return;
-    if (deps.ownerAt(snapshot.map, snapshot.x, snapshot.y) === deps.self) {
+    if (deps.ownerAt(snapshotTable(snapshot), snapshot.x, snapshot.y) === deps.self) {
       arrival.snapshot = snapshot;
       return;
     }
     log.warn(`Handoff of ${snapshot.username} from ${from}: the commit names ${snapshot.map} (${snapshot.x}, ${snapshot.y}), not owned here; kept ${arrival.snapshot.map} (${arrival.snapshot.x}, ${arrival.snapshot.y})`);
-    const { map, x, y } = arrival.snapshot;
-    arrival.snapshot = { ...snapshot, map, x, y };
+    const { map, layer, x, y } = arrival.snapshot;
+    arrival.snapshot = { ...snapshot, map, layer, x, y };
   }
 }
 

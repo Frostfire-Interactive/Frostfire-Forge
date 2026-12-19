@@ -38,6 +38,7 @@ import { Events } from "../../systems/events";
 import { GuildPermission, refusalText } from "../../systems/guildranks";
 import { audience as chatAudience } from "../../systems/chatgate";
 import { broadcastWorld, delivery, deliverToPlayer, isOnline, registerPlayerAction, runOnPlayer, tryOnPlayer, whetherOnline, type PlayerReach } from "../../cluster/deliver";
+import { mirrorOwner } from "../../cluster/mirrors";
 import { clearShared } from "../../cluster/clearguard";
 import { followServerOrders, sendServerOrder, serverOrdersKept } from "../../cluster/index";
 import { onPeerNews, tellPeers } from "../../cluster/peernews";
@@ -79,6 +80,55 @@ function heldInScene(wt: any, target: any, admin: any): boolean {
   if (!isHeld(target)) return false;
   sendPacket(wt, packetManager.notify({ message: heldNote(target, String(admin.username)) }));
   return true;
+}
+
+export type DragStep = "start" | "update" | "stop";
+
+/** A drag run here for an admin on another node ends when no step came for this long (the admin left mid-drag). */
+export const REMOTE_DRAG_IDLE_MS = 5_000;
+const remoteDragIdle = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * One step of an admin dragging a player (Ctrl or Shift and the left button, input.ts), on the player's node: the
+ * player is held here while dragged (no handoff, handoffwatch.ts), moved without collision, and saved where dropped.
+ * `adminWt`: the admin's connection when the admin is on this node, told the drag started and stopped.
+ */
+export async function dragStep(target: any, step: DragStep, adminId: unknown, x: number, y: number, adminWt: any = null): Promise<void> {
+  const id = target.id;
+  if (step === "start") {
+    draggedPlayersMap.set(id, adminId as number);
+    const packet = packetManager.dragPlayerStart({ id, adminId });
+    if (adminWt) sendPacket(adminWt, packet);
+    for (const p of filterPlayersByMap(target.location.map)) if (p.wt && p.wt.readyState === 1 && p.wt !== adminWt) sendPacket(p.wt, packet);
+    // Cluster mode: and the viewers of the player's mirrors on neighbouring nodes.
+    relayToMirrorViewers(target, packet, false);
+    return;
+  }
+  if (step === "stop") {
+    draggedPlayersMap.delete(id);
+    const packet = packetManager.dragPlayerStop({ id, adminId });
+    if (adminWt) sendPacket(adminWt, packet);
+    for (const p of filterPlayersByMap(target.location.map)) if (p.wt && p.wt.readyState === 1 && p.wt !== adminWt) sendPacket(p.wt, packet);
+    relayToMirrorViewers(target, packet, false);
+    try {
+      await player.setLocation(target.id, target.location.map, target.location.position);
+    } catch (e) {
+      log.error(`Failed to set location for dragged player: ${e}`);
+    }
+    return;
+  }
+  // Moved without a collision check (an admin drag goes through walls).
+  target.location.position.x = x;
+  target.location.position.y = y;
+  await updatePlayerAOI(target, spawnBatchQueue, despawnBatchQueue);
+  bumpStateRevision();
+  const moveXYData = {
+    i: id,
+    d: { x, y, dr: target.location.position.direction },
+    r: stateRevision(),
+    s: target.isStealth ? 1 : 0,
+  };
+  broadcastToAOI(target, packetManager.moveXY(moveXYData), true);
 }
 
 /** What a restart or shutdown needs of this node. */
@@ -317,6 +367,30 @@ adminAction("cells-respawn", async (target, by, tell) => {
 
 adminAction("cells-cooldowns", (target, _by, tell) => endCooldowns(target, tell));
 
+// A drag by an admin on another node, of a player played here (DRAG_* in this file): run here, step by step.
+adminAction("cells-drag", async (target, by, tell, args) => {
+  const step = args?.step;
+  if (step !== "start" && step !== "update" && step !== "stop") return;
+  const key = String(target.id);
+  clearTimeout(remoteDragIdle.get(key));
+  remoteDragIdle.delete(key);
+  if (step === "start" && isHeld(target)) return tell(heldNote(target, by));
+  const x = Number(args?.x);
+  const y = Number(args?.y);
+  if (step === "update" && (!Number.isFinite(x) || !Number.isFinite(y))) return;
+  // A step for a drag that was not started here (lost, or already ended by the idle time) is not taken.
+  if (step !== "start" && !draggedPlayersMap.has(target.id)) return;
+  await dragStep(target, step, args?.adminId, Math.round(x), Math.round(y));
+  if (step === "stop") return;
+  // No next step in time (the admin left, or their node went away): the drag ends where the player is.
+  const timer = setTimeout(() => {
+    remoteDragIdle.delete(key);
+    if (draggedPlayersMap.has(target.id)) void dragStep(target, "stop", args?.adminId, 0, 0);
+  }, REMOTE_DRAG_IDLE_MS);
+  (timer as any).unref?.();
+  remoteDragIdle.set(key, timer);
+});
+
 adminAction("cells-kill", async (target, by, tell) => {
   const refusal = await killRefusal(target, false);
   if (refusal) return tell(refusal);
@@ -492,134 +566,37 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         break;
       }
 
-      case "DRAG_PLAYER_START": {
-        // Check for admin.drag or admin.* permission
-        if (!currentPlayer || !Array.isArray(currentPlayer.permissions)) {
-          sendPacket(wt, packetManager.notify({ message: "Permissions not loaded" }));
-          break;
-        }
-
-        const hasPermission = currentPlayer.permissions.some(
-          (p: string) => p === "admin.drag" || p === "admin.*"
-        );
-
-        if (!hasPermission) {
-          break;
-        }
-
-        const targetPlayerId = (data as any)?.id;
-        if (!targetPlayerId) break;
-
-        const targetPlayer = playerCache.get(targetPlayerId);
-        if (!targetPlayer) break;
-        if (heldInScene(wt, targetPlayer, currentPlayer)) break;
-
-        // Track that this player is being dragged
-        draggedPlayersMap.set(targetPlayerId, wt.data.id);
-
-        // Send confirmation to admin that drag started
-        const dragStartData = {
-          id: targetPlayerId,
-          adminId: wt.data.id,
-        };
-        const dragStartPacket = packetManager.dragPlayerStart(dragStartData);
-        sendPacket(wt, dragStartPacket);
-
-        // Notify all players on the map that drag started
-        const playersInMap = filterPlayersByMap(targetPlayer.location.map);
-        playersInMap.forEach((p) => {
-          if (p.wt && p.wt.readyState === 1) {
-            sendPacket(p.wt, dragStartPacket);
-          }
-        });
-        // Cluster mode: and the viewers of the player's mirrors on neighbouring nodes.
-        relayToMirrorViewers(targetPlayer, dragStartPacket, false);
-        break;
-      }
-
-      case "DRAG_PLAYER_STOP": {
-        // Check for admin.drag or admin.* permission
-        if (!currentPlayer || !Array.isArray(currentPlayer.permissions)) break;
-
-        const hasPermission = currentPlayer.permissions.some(
-          (p: string) => p === "admin.drag" || p === "admin.*"
-        );
-
-        if (!hasPermission) break;
-
-        const targetPlayerId = (data as any)?.id;
-        if (!targetPlayerId) break;
-
-        const targetPlayer = playerCache.get(targetPlayerId);
-        if (!targetPlayer) break;
-
-        // Remove tracking that this player was being dragged
-        draggedPlayersMap.delete(targetPlayerId);
-
-        // Send confirmation to admin that drag stopped
-        const dragStopData = {
-          id: targetPlayerId,
-          adminId: wt.data.id,
-        };
-        const dragStopPacket = packetManager.dragPlayerStop(dragStopData);
-        sendPacket(wt, dragStopPacket);
-
-        // Notify all players on the map that drag stopped
-        const playersInMap = filterPlayersByMap(targetPlayer.location.map);
-        playersInMap.forEach((p) => {
-          if (p.wt && p.wt.readyState === 1) {
-            sendPacket(p.wt, dragStopPacket);
-          }
-        });
-        relayToMirrorViewers(targetPlayer, dragStopPacket, false);
-
-        try {
-          await player.setLocation(targetPlayer.id, targetPlayer.location.map, targetPlayer.location.position);
-        } catch (e) {
-          log.error(`Failed to set location for dragged player: ${e}`);
-        }
-        break;
-      }
-
+      case "DRAG_PLAYER_START":
+      case "DRAG_PLAYER_STOP":
       case "DRAG_UPDATE": {
-        // Check for admin.drag or admin.* permission
-        if (!currentPlayer || !Array.isArray(currentPlayer.permissions)) break;
-
-        const hasPermission = currentPlayer.permissions.some(
-          (p: string) => p === "admin.drag" || p === "admin.*"
-        );
-
-        if (!hasPermission) break;
-
+        if (!currentPlayer || !Array.isArray(currentPlayer.permissions)) {
+          if (type === "DRAG_PLAYER_START") sendPacket(wt, packetManager.notify({ message: "Permissions not loaded" }));
+          break;
+        }
+        if (!currentPlayer.permissions.some((p: string) => p === "admin.drag" || p === "admin.*")) break;
+        const step: DragStep = type === "DRAG_PLAYER_START" ? "start" : type === "DRAG_PLAYER_STOP" ? "stop" : "update";
         const targetPlayerId = (data as any)?.id;
-        const newX = (data as any)?.x;
-        const newY = (data as any)?.y;
-
-        if (targetPlayerId === undefined || newX === undefined || newY === undefined) break;
+        if (targetPlayerId === undefined || targetPlayerId === null || targetPlayerId === "") break;
+        const x = Number((data as any)?.x);
+        const y = Number((data as any)?.y);
+        if (step === "update" && (!Number.isFinite(x) || !Number.isFinite(y))) break;
 
         const targetPlayer = playerCache.get(targetPlayerId);
-        if (!targetPlayer) break;
-
-        // Update target player position without collision check (admin drag bypasses collision)
-        targetPlayer.location.position.x = newX;
-        targetPlayer.location.position.y = newY;
-
-        await updatePlayerAOI(targetPlayer, spawnBatchQueue, despawnBatchQueue);
-
-        // Broadcast position update to all players in AOI
-        bumpStateRevision();
-        const moveXYData = {
-          i: targetPlayerId,
-          d: {
-            x: Number(newX),
-            y: Number(newY),
-            dr: targetPlayer.location.position.direction,
-          },
-          r: stateRevision(),
-          s: targetPlayer.isStealth ? 1 : 0,
-        };
-
-        broadcastToAOI(targetPlayer, packetManager.moveXY(moveXYData), true);
+        if (targetPlayer) {
+          if (step === "start" && heldInScene(wt, targetPlayer, currentPlayer)) break;
+          await dragStep(targetPlayer, step, wt.data.id, x, y, wt);
+          break;
+        }
+        // Cluster mode: the player is played on another node (a mirror here), as after being dropped over another
+        // node's part of the map: each step is run there, where the player is.
+        const owner = mirrorOwner(targetPlayerId);
+        if (!owner) break;
+        await delivery.runOnPlayerAt(owner, String(targetPlayerId), "cells-drag", {
+          by: currentPlayer.username,
+          adminId: wt.data.id,
+          step,
+          ...(step === "update" ? { x: Math.round(x), y: Math.round(y) } : {}),
+        });
         break;
       }
 

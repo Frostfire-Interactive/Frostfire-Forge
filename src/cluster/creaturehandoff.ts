@@ -1,4 +1,5 @@
 import log from "../modules/logger";
+import { tableOf } from "./layerkey";
 import type { CreatureSpawner } from "../systems/creatures/spawner";
 import { AIState, type CreatureInstance } from "../systems/creatures/types";
 import type { Ghosts } from "./ghosts";
@@ -142,7 +143,7 @@ export class CreatureHandoff {
     try {
       const outcome = await deps.calls.call<CreatureHandoffReply>(
         target, "CREATURE_HANDOFF",
-        { id: c.id, templateId: c.templateId, map: bareMapName(c.map), x: c.x, y: c.y, home },
+        { id: c.id, templateId: c.templateId, map: bareMapName(c.map), layerId: c.layerId ?? null, x: c.x, y: c.y, home },
         { timeoutMs: CREATURE_HANDOFF_ACK_MS },
       );
       if (!outcome.ok || !outcome.answer?.ok) {
@@ -366,6 +367,7 @@ export class CreatureHandoff {
     const deps = this.deps;
     if (!deps) return { ok: false, reason: "stopped" };
     const { id, templateId, map, x, y, home } = body ?? {};
+    const layerId = typeof body?.layerId === "string" ? body.layerId : null;
     if (!isId(id) || !isId(templateId) || typeof map !== "string" || !Number.isFinite(x) || !Number.isFinite(y) || typeof home !== "string" || !home) {
       return { ok: false, reason: "malformed" };
     }
@@ -373,7 +375,8 @@ export class CreatureHandoff {
     if (deps.creature(id)) return { ok: false, reason: "here" };
     const held = this.reserved.get(id);
     if (held && held.until > now && held.from !== from) return { ok: false, reason: "reserved" };
-    if (deps.ownerAt(bareMapName(map), x, y) !== deps.self) return { ok: false, reason: "owner" };
+    // A creature of one layer is taken by the node owning that layer there (cluster/layerkey.ts).
+    if (deps.ownerAt(tableOf(bareMapName(map), layerId), x, y) !== deps.self) return { ok: false, reason: "owner" };
     if (home === deps.self && !this.holdsAwaySlot(id, from)) return { ok: false, reason: "slot" };
     if (!deps.templateKnown(templateId)) return { ok: false, reason: "template" };
     this.reserved.set(id, { from, home, templateId, until: now + RESERVE_MS });

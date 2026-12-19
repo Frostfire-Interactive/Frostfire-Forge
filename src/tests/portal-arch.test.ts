@@ -106,9 +106,12 @@ describe("archBlocksStep", () => {
 describe("the movement handler", () => {
     const movement = readFileSync(join(import.meta.dir, "..", "socket", "handlers", "movement.ts"), "utf8").replaceAll("\r", "");
     test("tests each step against the arches of the map's portals, as a wall", () => {
-        const start = movement.indexOf("function takeStep(");
+        // What blocks a step (blockerFor) is what takeStep tests each step against, and a stop point too.
+        const start = movement.indexOf("function blockerFor(");
         const fn = movement.slice(start, movement.indexOf("\n}\n", start));
         expect(fn).toContain("const archesHere = archesOf(portalsOn(bareMap) ?? []);");
         expect(fn).toContain("archBlocksStep(archesHere, { x: startX, y: startY }, to)");
+        const step = movement.indexOf("function takeStep(");
+        expect(movement.slice(step, movement.indexOf("\n}\n", step))).toContain("const checkAt = blockerFor(currentPlayer, direction);");
     });
 });
