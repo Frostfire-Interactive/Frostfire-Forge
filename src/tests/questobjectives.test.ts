@@ -201,6 +201,29 @@ describe("objective credit funnel", () => {
     expect(near[0]!.questReady).toBe(true);
   });
 
+  test("the radius tick tells the player of the progress it credits", async () => {
+    resetDb();
+    defs.setCachedQuestsSync(allQuests);
+    defs.setIndexesForTests(defs.buildIndexes(allQuests, npcLinks));
+    seedActive([3]);
+    const sent: unknown[] = [];
+    const player = players.get("conn1");
+    player.wt = { readyState: 1, send: (p: unknown) => sent.push(p) };
+    player.location.position = { x: 120, y: 110 };
+    objectives.trackRadiusPlayer("hero");
+    objectives.registerExploreHooks();
+    const { listener } = await import("../modules/event_bus");
+    const { Events } = await import("../systems/events");
+    listener.emit(Events.SERVER_TICK, {});
+    for (let i = 0; i < 50 && sent.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+    const { packetManager } = await import("../socket/packet_manager");
+    const expected = packetManager.questProgress({
+      questId: 3,
+      updates: [{ questId: 3, objectiveId: 301, type: "explore", target: "overworld", count: 1, required: 1, questReady: true }],
+    });
+    expect(sent[0]).toEqual(expected[0]);
+  });
+
   test("clear wipes progress for abandon and re-accept", async () => {
     resetDb();
     defs.setCachedQuestsSync(allQuests);

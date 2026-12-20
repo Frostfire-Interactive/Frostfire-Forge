@@ -176,3 +176,24 @@ describe("quest rewards", () => {
     expect(inventoryCalls).toHaveLength(1);
   });
 });
+
+describe("quests as a client is sent them", () => {
+  test("each reward carries its item's details and icon, any case of its name; one not found is sent as it is", async () => {
+    const withMissing: Quest = {
+      ...quest,
+      rewards: [
+        { id: 4, quest_id: 1, item_name: "sword", quantity: 1, is_choice: false, sort_order: 0 },
+        { id: 5, quest_id: 1, item_name: "Gold Ring", quantity: 1, is_choice: false, sort_order: 1 },
+      ],
+    };
+    const [sent] = await rewards.withRewardItems([withMissing]);
+    expect(sent!.rewards[0]!.item).toMatchObject({ name: "Sword", type: "equipment", equipment_slot: "weapon", iconUrl: null });
+    expect(sent!.rewards[1]).toEqual(withMissing.rewards[1]!);
+    expect(withMissing.rewards[0]!.item).toBeUndefined();
+  });
+
+  test("a quest with no rewards is sent as it is", async () => {
+    const none: Quest = { ...quest, rewards: [] };
+    expect(await rewards.withRewardItemsOf(none)).toBe(none);
+  });
+});

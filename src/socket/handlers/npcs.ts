@@ -15,6 +15,8 @@ import { readNpcList } from "../../systems/npcStreaming";
 import { Events } from "../../systems/events";
 import { broadcastToAOI } from "../aoi";
 import { credit as creditObjective } from "../../systems/quests/objectives";
+import { placesForPlayer } from "../../systems/quests/places";
+import { withRewardItemsOf } from "../../systems/quests/rewards";
 import { listSpriteSheets, listIcons } from "../../systems/creatures/editor";
 import { listener } from "../../modules/event_bus";
 import { packetManager } from "../packet_manager";
@@ -26,7 +28,7 @@ import { professionChoices, professionTaughtBy } from "../../systems/trainers";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
-export const handles: ReadonlySet<string> = new Set(["NPC_INTERACT", "VENDOR_OPEN", "VENDOR_BUY", "VENDOR_SELL", "VENDOR_BUYBACK", "QUEST_SELECT", "QUEST_ACCEPT", "QUEST_DECLINE", "QUEST_ABANDON", "QUEST_TURN_IN", "LIST_NPCS", "ADD_NPC", "SAVE_NPC", "MOVE_NPC", "DELETE_NPC"]);
+export const handles: ReadonlySet<string> = new Set(["NPC_INTERACT", "VENDOR_OPEN", "VENDOR_BUY", "VENDOR_SELL", "VENDOR_BUYBACK", "QUEST_SELECT", "QUEST_ACCEPT", "QUEST_DECLINE", "QUEST_ABANDON", "QUEST_TURN_IN", "QUEST_PLACES", "LIST_NPCS", "ADD_NPC", "SAVE_NPC", "MOVE_NPC", "DELETE_NPC"]);
 
 export async function handle(ctx: PacketContext): Promise<unknown> {
   const { currentPlayer, data, resolveNpcForClient, type, wt } = ctx;
@@ -103,7 +105,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             const eligibility = await questLogApi.eligibility(currentPlayer.username, quest.id);
             sendPacket(
               wt,
-              packetManager.questOffer({ npcId, quest, canAccept: eligibility === "available", reason: eligibility })
+              packetManager.questOffer({ npcId, quest: await withRewardItemsOf(quest), canAccept: eligibility === "available", reason: eligibility })
             );
           } else if (offer.action === "incomplete") {
             const cached = questLogApi.getCachedLog(currentPlayer.username);
@@ -117,9 +119,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
               required: o.required_count,
               questReady: false,
             }));
-            sendPacket(wt, packetManager.questIncomplete({ npcId, quest, progress }));
+            sendPacket(wt, packetManager.questIncomplete({ npcId, quest: await withRewardItemsOf(quest), progress }));
           } else {
-            sendPacket(wt, packetManager.questTurnInOffer({ npcId, quest }));
+            sendPacket(wt, packetManager.questTurnInOffer({ npcId, quest: await withRewardItemsOf(quest) }));
           }
           break;
         }
@@ -197,7 +199,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const eligibility = await questLogApi.eligibility(currentPlayer.username, quest.id);
           sendPacket(
             wt,
-            packetManager.questOffer({ npcId, quest, canAccept: eligibility === "available", reason: eligibility })
+            packetManager.questOffer({ npcId, quest: await withRewardItemsOf(quest), canAccept: eligibility === "available", reason: eligibility })
           );
         } else if (offer.action === "incomplete") {
           const cached = questLogApi.getCachedLog(currentPlayer.username);
@@ -211,9 +213,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             required: o.required_count,
             questReady: false,
           }));
-          sendPacket(wt, packetManager.questIncomplete({ npcId, quest, progress }));
+          sendPacket(wt, packetManager.questIncomplete({ npcId, quest: await withRewardItemsOf(quest), progress }));
         } else {
-          sendPacket(wt, packetManager.questTurnInOffer({ npcId, quest }));
+          sendPacket(wt, packetManager.questTurnInOffer({ npcId, quest: await withRewardItemsOf(quest) }));
         }
         break;
       }
@@ -242,7 +244,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           sendPacket(wt, packetManager.questError({ code: result.code || "ineligible", message: result.error || "You cannot accept that quest." }));
           break;
         }
-        sendPacket(wt, packetManager.questLogEntry({ entry: result.entry, quest: result.quest }));
+        sendPacket(wt, packetManager.questLogEntry({ entry: result.entry, quest: await withRewardItemsOf(result.quest) }));
         // The accept backfill may have credited collect/explore immediately.
         const backfilled: ObjectiveUpdate[] = (result.quest.objectives || [])
           .filter((o) => (Number(result.entry!.progress[o.id]) || 0) > 0)
@@ -288,6 +290,15 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           sendPacket(wt, packetManager.questLogEntry({ entry: null, quest, removed: true }));
         }
         await sendQuestMarkersFor(wt, currentPlayer.username, currentPlayer.location.map);
+        break;
+      }
+
+      case "QUEST_PLACES": {
+        // Where the tracked quests send the player, for the quest markers (quests/places.ts).
+        if (!currentPlayer) return;
+        if (isQuestRateLimited(`qpl:${wt.data.id}`)) return;
+        const ids = Array.isArray((data as any)?.questIds) ? ((data as any).questIds as unknown[]).map(Number).filter(Number.isFinite) : [];
+        sendPacket(wt, packetManager.questPlaces({ quests: await placesForPlayer(currentPlayer.username, ids) }));
         break;
       }
 

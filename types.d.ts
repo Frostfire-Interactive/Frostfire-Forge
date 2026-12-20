@@ -112,6 +112,8 @@ declare interface QuestReward {
   quantity: number;
   is_choice: boolean;
   sort_order: number;
+  /** The item's details, added when a quest is sent to a client (quests/rewards.ts withRewardItems): its quest windows show an item the player does not hold as the bags would. */
+  item?: Item & { iconUrl: string | null };
 }
 
 declare interface Quest {

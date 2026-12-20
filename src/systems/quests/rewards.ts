@@ -6,6 +6,7 @@ import { wearable } from "../itembinding";
 import bags from "../bags";
 import currency from "../currency";
 import playerSystem from "../player";
+import { getIconUrl } from "../../modules/spriteSheetManager";
 
 export interface XpResult {
   xp: number;
@@ -22,6 +23,31 @@ export interface GrantedRewards {
 }
 
 const BASE_INVENTORY_SLOTS = 25;
+
+/**
+ * The quests as a client is sent them: each reward with its item's details (quality, icon, description, price), so the
+ * quest windows show an item the player does not hold as the bags would. A reward whose item is not found is sent as it is.
+ */
+export async function withRewardItems(quests: Quest[]): Promise<Quest[]> {
+  if (!quests.some((q) => (q.rewards || []).length > 0)) return quests;
+  const items = ((await assetCache.get("items")) as Item[] | null) || [];
+  const byName = new Map(items.map((item) => [String(item.name).toLowerCase(), item]));
+  return quests.map((quest) => {
+    if (!(quest.rewards || []).length) return quest;
+    return {
+      ...quest,
+      rewards: quest.rewards.map((reward) => {
+        const item = byName.get(String(reward.item_name).toLowerCase());
+        return item ? { ...reward, item: { ...item, iconUrl: getIconUrl((item as any).icon ?? null) } } : reward;
+      }),
+    };
+  });
+}
+
+/** One quest as a client is sent it (withRewardItems). */
+export async function withRewardItemsOf(quest: Quest): Promise<Quest> {
+  return (await withRewardItems([quest]))[0]!;
+}
 
 export function choiceSet(quest: Quest): QuestReward[] {
   return (quest.rewards || []).filter((r) => r.is_choice).sort((a, b) => a.sort_order - b.sort_order);

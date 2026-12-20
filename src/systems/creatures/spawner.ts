@@ -440,6 +440,11 @@ export class CreatureSpawner {
     return this.data.spawns.get(spawnId);
   }
 
+  /** Every spawn point, a pool's copies included (quests/places.ts leaves them out). */
+  spawnPoints(): IterableIterator<CreatureSpawn> {
+    return this.data.spawns.values();
+  }
+
   getTemplate(templateId: number): CreatureTemplate | undefined {
     return this.data.templates.get(templateId);
   }

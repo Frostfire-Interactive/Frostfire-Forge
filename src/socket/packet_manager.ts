@@ -272,6 +272,11 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "QUEST_MARKERS", data: { ...data, map: forClient(data.map) } })),
     ] as any[];
   },
+  questPlaces: (data: { quests: import("../systems/quests/places").QuestPlaces[] }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "QUEST_PLACES", data })),
+    ] as any[];
+  },
   npcGossip: (data: { npcId: number; name: string | null; gossipText: string | null; quests: QuestOffer[]; vendor?: boolean; innkeeper?: boolean; trainer?: boolean }) => {
     return [
       packet.encode(JSON.stringify({ type: "NPC_GOSSIP", data })),

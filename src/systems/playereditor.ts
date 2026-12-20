@@ -22,6 +22,7 @@ import bags from "./bags";
 import questLog, { rowsOf } from "./quests/log";
 import questDefinitions from "./quests/definitions";
 import { markersFor } from "./quests/markers";
+import { withRewardItems } from "./quests/rewards";
 import { STALE_AFTER_SETTLE, settleForAdmin, settleStoreAttached, settlingNotice } from "../cluster/tradesettle";
 import { heldNote, isHeld } from "./cutsceneheld";
 import { greetFrom, sendFriends } from "../socket/contacts";
@@ -982,7 +983,7 @@ async function pushQuestLog(live: any): Promise<void> {
     const quest = questDefinitions.find(id);
     if (quest) definitions.push(quest);
   }
-  send(live.wt, packetManager.questLog({ active: data.active, completed: data.completed, definitions }));
+  send(live.wt, packetManager.questLog({ active: data.active, completed: data.completed, definitions: await withRewardItems(definitions) }));
   await pushQuestMarkers(live);
 }
 

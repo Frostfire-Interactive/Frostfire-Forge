@@ -460,6 +460,33 @@ export async function tickRadiusObjectives(): Promise<Map<string, ObjectiveUpdat
   return results;
 }
 
+/**
+ * Tells an online player about explore progress credited off a packet of theirs (on a map change or on the radius
+ * tick): the progress, quest by quest, then the quest marks over the NPCs of their map, which change when a quest
+ * becomes ready to turn in. Kills and talks send theirs where they are credited.
+ */
+async function reportExplore(username: string, updates: ObjectiveUpdate[]): Promise<void> {
+  if (updates.length === 0) return;
+  const player = findCachedPlayer(username);
+  const wt = player?.wt;
+  if (!wt?.send || wt.readyState !== 1) return;
+  const byQuest = new Map<number, ObjectiveUpdate[]>();
+  for (const u of updates) byQuest.set(u.questId, [...(byQuest.get(u.questId) || []), u]);
+  const { packetManager } = await import("../../socket/packet_manager");
+  const send = (packets: any[]) => {
+    try {
+      for (const p of packets) wt.send(p);
+    } catch {
+      // Connection closing.
+    }
+  };
+  for (const [questId, questUpdates] of byQuest) send(packetManager.questProgress({ questId, updates: questUpdates }));
+  const map = player?.location?.map;
+  if (!map) return;
+  const { markersFor } = await import("./markers");
+  send(packetManager.questMarkers({ map: String(map).replaceAll(".json", ""), markers: await markersFor(username, String(map)) }));
+}
+
 let hooksRegistered = false;
 
 /** Wire explore hooks. Called once from the quest index module. */
@@ -474,11 +501,12 @@ export function registerExploreHooks(): void {
       const normalized = normMap(mapName);
       const candidates = indexes().byExploreMap.get(normalized) || [];
       if (candidates.length === 0) return;
-      await sync(username, "explore", normalized, 1);
+      const updates = await sync(username, "explore", normalized, 1);
       const pos = player?.location?.position;
       if (pos) {
-        await checkExplorePosition(username, normalized, Number(pos.x) || 0, Number(pos.y) || 0);
+        updates.push(...(await checkExplorePosition(username, normalized, Number(pos.x) || 0, Number(pos.y) || 0)));
       }
+      await reportExplore(username, updates);
     } catch (error) {
       log.warn(`Quest map-enter explore credit failed: ${error}`);
     }
@@ -486,7 +514,7 @@ export function registerExploreHooks(): void {
   // Point+radius objectives tick once per second, not in the 30Hz path.
   listener.on(Events.SERVER_TICK, async () => {
     try {
-      await tickRadiusObjectives();
+      for (const [username, updates] of await tickRadiusObjectives()) await reportExplore(username, updates);
     } catch (error) {
       log.warn(`Quest radius tick failed: ${error}`);
     }

@@ -1506,6 +1506,7 @@ import questDefinitions from "../systems/quests/definitions";
 import "../systems/quests/log";
 import { trackRadiusPlayer } from "../systems/quests/objectives";
 import { markersFor } from "../systems/quests/markers";
+import { withRewardItems } from "../systems/quests/rewards";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/quests/editor";
 import "../systems/friends";
@@ -4289,7 +4290,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     }
     sendPacket(
       wt,
-      packetManager.questLog({ active: questActive, completed: questCompleted, definitions: questDefsForEntries(questActive, questCompleted) })
+      packetManager.questLog({ active: questActive, completed: questCompleted, definitions: await withRewardItems(questDefsForEntries(questActive, questCompleted)) })
     );
     await sendQuestMarkersFor(wt, playerData.username, spawnLocation.map);
     await sendMapMarkers(wt, spawnLocation.map);
