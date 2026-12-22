@@ -17,6 +17,7 @@ const { NavGrid, FOOT_H } = await import("../systems/creatures/navgrid");
 const { normalizeTemplate, normalizeSpawn } = await import("../systems/creatures/repository");
 const { CreatureFlags, yards } = await import("../systems/creatures/constants");
 const { createAuras } = await import("../systems/creatures/auras");
+const { loadGameSettings } = await import("../systems/gamesettings/store");
 
 // ------------------------------------------------------------------ threat
 
@@ -890,6 +891,29 @@ describe("creature casting", () => {
     expect(plain).toBeGreaterThan(0);
     expect(hit(1)).toBe(plain);
     expect(hit(2)).toBe(plain * 2);
+  });
+
+  test("a creature spell adds the per level damage from the game settings", async () => {
+    const hit = async (low: string, high: string, roll: number) => {
+      await loadGameSettings({ read: async () => [
+        { setting_key: "creatureSpellLevelMin", value: low, updated_by: "tester", updated_at: 1 },
+        { setting_key: "creatureSpellLevelMax", value: high, updated_by: "tester", updated_at: 1 },
+      ] });
+      const { system, c, events, setRoll } = caster({}, { cast_time: 0, damage: 20 });
+      c.level = 11;
+      setRoll(roll);
+      system.damageCreature(c, "p", 1, 0);
+      system.tick(c, 100);
+      return events.damage.find((d: any) => d.playerId === "p")?.amount as number;
+    };
+    try {
+      // A roll of 0.5 neither misses nor crits: 20, plus halfway between the settings for each of 10 levels.
+      expect(await hit("1", "3", 0.5)).toBe(20 + 20);
+      expect(await hit("0", "0", 0.5)).toBe(20);
+      expect(await hit("2", "1", 0.5)).toBe(20 + 20);
+    } finally {
+      await loadGameSettings({ read: async () => [] });
+    }
   });
 
   test("casting stops melee swings", () => {

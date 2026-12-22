@@ -49,12 +49,24 @@ export function npcPlaces(npcs: readonly Npc[], ids: readonly number[]): QuestPl
   return out;
 }
 
+/** A kill or collect objective's area, set in the quest editor: its map, point and radius, or null without all four. */
+export function objectiveArea(objective: QuestObjective): QuestPlace | null {
+  const map = placeMapKey(objective.target_map);
+  const x = Number(objective.target_x), y = Number(objective.target_y), radius = Number(objective.target_radius);
+  if (!map || objective.target_x === null || objective.target_y === null || !Number.isFinite(x) || !Number.isFinite(y) || !(radius >= 1)) return null;
+  return { map, x, y, radius };
+}
+
 /**
- * Where one objective sends the player: a `kill` objective to every spawn point of its creature (a pool's copies left
- * out, each point once), an `explore` objective to its point and radius, or its whole map without one. Other types
- * are not marked.
+ * Where one objective sends the player: a `kill` or `collect` objective with an area to that area; a `kill` objective
+ * without one to every spawn point of its creature (a pool's copies left out, each point once); an `explore` objective
+ * to its point and radius, or its whole map without one. Other objectives are not marked.
  */
 export function objectivePlaces(objective: QuestObjective, spawns: Iterable<PlaceSpawn>): QuestPlace[] {
+  if (objective.type === "kill" || objective.type === "collect") {
+    const area = objectiveArea(objective);
+    if (area) return [area];
+  }
   if (objective.type === "kill") {
     const templateId = Number(objective.target);
     const seen = new Set<string>();

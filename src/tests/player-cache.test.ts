@@ -938,11 +938,17 @@ describe("the guest clean-up", () => {
 describe("a new account", () => {
   const signUp = () => player.register("PC_Newcomer", "hash", "Newcomer@Example.test", { ip: "203.0.113.9", headers: {} }, false);
 
-  test("is given the rows it starts with: its stats, settings, purse, equipment, mount and first spell", async () => {
+  test("is given the rows it starts with: its stats, settings, purse, equipment and mount", async () => {
     expect(await signUp()).toBe("pc_newcomer");
-    for (const table of ["accounts", "stats", "clientconfig", "currency", "equipment", "collectables", "learned_spells"]) {
+    for (const table of ["accounts", "stats", "clientconfig", "currency", "equipment", "collectables"]) {
       expect(tables[table].filter((row) => row.username === "pc_newcomer")).toHaveLength(1);
     }
+  });
+
+  test("is given no spell: its class's spells come at its first login, so no class starts with another's", async () => {
+    await signUp();
+    expect(queries.filter((sql) => sql.startsWith("INSERT INTO learned_spells"))).toEqual([]);
+    expect(tables.learned_spells.some((row) => row.username === "pc_newcomer")).toBe(false);
   });
 
   test("starts with the pause menu's sliders at their defaults", async () => {

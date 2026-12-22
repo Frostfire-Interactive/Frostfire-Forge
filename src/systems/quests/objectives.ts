@@ -30,6 +30,22 @@ function candidateQuestIds(type: QuestObjectiveType, target: string): number[] {
   return [];
 }
 
+/** Whether one of the player's active quests still asks them to collect this item (a collect objective short of its
+ * count). Items of type "quest" drop only for such a looter (creatures/kill.ts). */
+export function stillNeeds(username: string, itemName: string): boolean {
+  const log = getCachedLog(username);
+  if (!log) return false;
+  const name = lower(itemName);
+  for (const entry of log.active) {
+    if (entry.state === "ready") continue;
+    const quest = find(entry.quest_id) || getCachedQuestsSync().find((q) => q.id === entry.quest_id);
+    for (const o of quest?.objectives || []) {
+      if (o.type === "collect" && lower(o.target) === name && (Number(entry.progress[o.id]) || 0) < o.required_count) return true;
+    }
+  }
+  return false;
+}
+
 /** Whether the count was written. The entry the player carries is given it only then. */
 async function writeProgress(username: string, questId: number, objectiveId: number, count: number): Promise<boolean> {
   const uname = lower(username);

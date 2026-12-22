@@ -289,3 +289,25 @@ describe("NPC streaming across a map change", () => {
     forgetNpcStream("mover");
   });
 });
+
+// A walking NPC's stop is told to these: one not told would see it jump by every stop missed.
+test("every player who was sent an NPC holds it, however far off, until it is taken back or they leave", async () => {
+  const r = redisLike({ maps: MAPS, npcs: [npc(1, 100, 100)], particles: [] });
+  useStreamSource(r.cache, () => false);
+  await syncNpcChunks(player("holds-near", 100), true);
+  await syncNpcChunks(player("holds-far", 2100), true); // 2000 px away, inside the client's chunk window
+  expect(stream.playersHoldingNpc(1).filter((id) => id.startsWith("holds-")).sort()).toEqual(["holds-far", "holds-near"]);
+  expect(stream.playersHoldingNpc(99)).toEqual([]);
+  forgetNpcStream("holds-near");
+  forgetNpcStream("holds-far");
+  expect(stream.playersHoldingNpc(1).filter((id) => id.startsWith("holds-"))).toEqual([]);
+});
+
+test("a PONG carries the server's time with the data it was asked with", () => {
+  const before = Date.now();
+  for (const make of [packetManager.ping, packetManager.pong]) {
+    const said = JSON.parse(new TextDecoder().decode(make({ clockPing: 5 })[0]));
+    expect(said).toMatchObject({ type: "PONG", data: { clockPing: 5 } });
+    expect(said.time).toBeGreaterThanOrEqual(before);
+  }
+});

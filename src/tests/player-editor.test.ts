@@ -122,7 +122,7 @@ const item = (name: string, over: Partial<Item> = {}): Item => ({
 const quest = (id: number, name: string): Quest => ({
   id, name, zone: null, offer_text: "", description: "", progress_text: "", completion_text: "",
   required_level: 1, quest_level: 1, xp_reward: 0, copper_reward: 0, repeatable: "none", next_quest_id: null, sort_order: 0,
-  objectives: [{ id: id * 10, quest_id: id, sort_order: 0, type: "kill", target: "1", required_count: 3, target_x: null, target_y: null, target_radius: null, description: "Rats slain" }],
+  objectives: [{ id: id * 10, quest_id: id, sort_order: 0, type: "kill", target: "1", required_count: 3, target_x: null, target_y: null, target_radius: null, target_map: null, description: "Rats slain" }],
   rewards: [], prerequisites: [],
 });
 

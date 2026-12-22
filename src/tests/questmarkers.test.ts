@@ -6,7 +6,7 @@ const base: Quest = {
   required_level: 1, quest_level: 1, xp_reward: 0, copper_reward: 0,
   repeatable: "none", next_quest_id: null, sort_order: 0,
   objectives: [
-    { id: 101, quest_id: 1, sort_order: 0, type: "kill", target: "1", required_count: 3, target_x: null, target_y: null, target_radius: null, description: null },
+    { id: 101, quest_id: 1, sort_order: 0, type: "kill", target: "1", required_count: 3, target_x: null, target_y: null, target_radius: null, target_map: null, description: null },
   ],
   rewards: [], prerequisites: [],
 };
@@ -14,7 +14,7 @@ const base: Quest = {
 const gated: Quest = {
   ...base, id: 2, name: "Gated", required_level: 50,
   objectives: [
-    { id: 201, quest_id: 2, sort_order: 0, type: "kill", target: "2", required_count: 1, target_x: null, target_y: null, target_radius: null, description: null },
+    { id: 201, quest_id: 2, sort_order: 0, type: "kill", target: "2", required_count: 1, target_x: null, target_y: null, target_radius: null, target_map: null, description: null },
   ],
 };
 

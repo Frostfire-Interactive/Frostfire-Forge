@@ -59,14 +59,15 @@ export const packetManager = {
       )
     ] as any[];
   },
+  // A PONG carries the server's time: the client sets its clock by it (its serverclock.ts).
   ping: (data: any) => {
     return [
-      packet.encode(JSON.stringify({ type: "PONG", data: data })),
+      packet.encode(JSON.stringify({ type: "PONG", data: data, time: Date.now() })),
     ] as any[];
   },
   pong: (data: any) => {
     return [
-      packet.encode(JSON.stringify({ type: "PONG", data: data })),
+      packet.encode(JSON.stringify({ type: "PONG", data: data, time: Date.now() })),
     ] as any[];
   },
   benchmark: (data: any) => {
@@ -877,6 +878,10 @@ export const packetManager = {
     return [
       packet.encode(JSON.stringify({ type: "CONSOLE_MESSAGE", data })),
     ] as any[];
+  },
+  /** A walking NPC stopped or walking on: where its loop stands (systems/npcwalk.ts). */
+  npcWalk: (data: { id: number; progress: number; at: number; face?: string }) => {
+    return [packet.encode(JSON.stringify({ type: "NPC_WALK", data }))] as any[];
   },
   serverTime: (utcOffset?: number | null) => {
     return [

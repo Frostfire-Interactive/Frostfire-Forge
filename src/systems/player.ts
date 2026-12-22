@@ -16,7 +16,7 @@ import type { Batch } from "../services/batch";
 import { Events, listener } from "./events";
 import { isSick, applySicknessToStats } from "./resurrection";
 import { formula } from "./gamesettings/store";
-import { levelLimit as xpLevelLimit } from "./xpshown";
+import { levelLimit as xpLevelLimit, levelTarget } from "./xpshown";
 import permissions from "./permissions";
 import { characterIdOf, needCharacterId, siblingNamesOf } from "./characterids";
 import { hasName, sameName } from "../modules/names";
@@ -698,8 +698,7 @@ const player = {
       );
 
       await query("INSERT INTO collectables (type, item, character_id) VALUES (?, ?, ?)", ["mount", "unicorn", characterId]);
-
-      await query("INSERT INTO learned_spells (spell, character_id) VALUES (?, ?)", ["frost_bolt", characterId]);
+      // No spell is given here: the character learns its class's spells for its level at its first login (classes.ts).
     } finally {
       // A cache that looked for this name before now holds that it has no rows: the new ones are read.
       await Promise.all([
@@ -707,8 +706,6 @@ const player = {
         statRows.drop(username),
         configRows.drop(username),
         ...["currency", "equipment", "collectables", "learned_spells"].map((name) => dropRows(name, username)),
-        // Who knows the spell every new account is given.
-        dropRows("spell_usage", "frost_bolt"),
       ]);
     }
 
@@ -1343,6 +1340,9 @@ const player = {
     // A character stored at an older cap with a full bar (xp = max_xp, before the bar was filled only when sent) starts
     // the level afresh once the cap is raised, so they earn the curve's target rather than levelling on 1 XP.
     if (stats.xp >= stats.max_xp) stats.xp = 0;
+    // This level's target as the curve has it now (a curve changed since it was stored). Lowered below the XP already
+    // held, the gain below levels them with the rest carried over.
+    stats.max_xp = levelTarget(stats.level, stats.max_xp);
 
     while (xp > 0) {
       const xpToLevel = stats.max_xp - stats.xp;
@@ -2197,7 +2197,8 @@ const player = {
         total_max_stamina: stats.max_stamina,
         stamina: stats.stamina,
         xp: stats.xp,
-        max_xp: stats.max_xp,
+        // the curve's target for this level, not the one stored when it began (the curve may have changed since)
+        max_xp: levelTarget(stats.level, stats.max_xp),
         level: stats.level,
         stat_critical_chance: stats.stat_critical_chance || 0,
         stat_critical_damage: stats.stat_critical_damage || 0,

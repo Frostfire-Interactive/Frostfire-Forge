@@ -17,7 +17,7 @@ const makeQuest = (over: Partial<Quest> = {}): Quest => ({
   next_quest_id: 2,
   sort_order: 0,
   objectives: [
-    { id: 101, quest_id: 1, sort_order: 0, type: "kill", target: "1", required_count: 3, target_x: null, target_y: null, target_radius: null, description: "Rats slain" },
+    { id: 101, quest_id: 1, sort_order: 0, type: "kill", target: "1", required_count: 3, target_x: null, target_y: null, target_radius: null, target_map: null, description: "Rats slain" },
   ],
   rewards: [],
   prerequisites: [],
@@ -28,14 +28,14 @@ const quest1 = makeQuest();
 const quest2 = makeQuest({
   id: 2, name: "Aftermath", quest_level: 2, next_quest_id: null,
   objectives: [
-    { id: 201, quest_id: 2, sort_order: 0, type: "talk", target: "2", required_count: 1, target_x: null, target_y: null, target_radius: null, description: null },
+    { id: 201, quest_id: 2, sort_order: 0, type: "talk", target: "2", required_count: 1, target_x: null, target_y: null, target_radius: null, target_map: null, description: null },
   ],
   prerequisites: [1],
 });
 const highLevelQuest = makeQuest({ id: 3, name: "Dragon", required_level: 50, objectives: [], prerequisites: [] });
 const collectQuest = makeQuest({
   id: 4, name: "Tails", objectives: [
-    { id: 401, quest_id: 4, sort_order: 0, type: "collect", target: "Rat Tail", required_count: 2, target_x: null, target_y: null, target_radius: null, description: null },
+    { id: 401, quest_id: 4, sort_order: 0, type: "collect", target: "Rat Tail", required_count: 2, target_x: null, target_y: null, target_radius: null, target_map: null, description: null },
   ],
   prerequisites: [],
 });

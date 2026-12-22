@@ -97,6 +97,31 @@ describe("game settings progression", () => {
     expect(result.xp).toBe(5);
   });
 
+  test("a changed curve reaches a character in the middle of a level", async () => {
+    await load(row("xpToNextLevel", "level * 10"));
+    const spy = held({ level: 3, xp: 5, max_xp: 999 });
+    const result: any = await player.increaseXp("pc_hero", 1);
+    spy.mockRestore();
+    expect(result).toEqual({ xp: 6, level: 3, max_xp: 30 });
+  });
+
+  test("a curve lowered below the XP held levels on the next gain, the rest carried over", async () => {
+    await load(row("xpToNextLevel", "level * 10"));
+    const spy = held({ level: 3, xp: 25, max_xp: 100 });
+    const result: any = await player.increaseXp("pc_hero", 10);
+    spy.mockRestore();
+    expect(result).toEqual({ xp: 5, level: 4, max_xp: 40 });
+  });
+
+  test("the target shown at login is the curve's, kept as stored at the level limit", async () => {
+    const { levelTarget } = await import("../systems/xpshown");
+    await load(row("xpToNextLevel", "level * 10"));
+    expect(levelTarget(3, 999)).toBe(30);
+    await load(row("xpToNextLevel", "level * 10"), row("maxLevel", "5"));
+    expect(levelTarget(5, 200)).toBe(200);
+    expect(levelTarget(4, 200)).toBe(40);
+  });
+
   test("above the cap gains nothing", async () => {
     await load(row("maxLevel", "5"));
     const spy = held({ level: 8, xp: 3, max_xp: 200 });

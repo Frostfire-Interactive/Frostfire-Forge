@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { characterDatabaseModule } from "./setup";
 import { GuardError } from "../controllers/sqltransaction";
+import { levelTarget } from "../systems/xpshown";
 
 mock.module("../config/settings.json", () => ({
   default: { creatures: {} },
@@ -187,7 +188,7 @@ const { default: inventory } = await import("../systems/inventory");
 // ------------------------------------------------------------------ fixtures
 
 const objective = (id: number, quest_id: number, type: QuestObjectiveType, target: string, required_count: number, over: Partial<QuestObjective> = {}): QuestObjective => ({
-  id, quest_id, sort_order: id, type, target, required_count, target_x: null, target_y: null, target_radius: null, description: null, ...over,
+  id, quest_id, sort_order: id, type, target, required_count, target_x: null, target_y: null, target_radius: null, target_map: null, description: null, ...over,
 });
 const quest = (id: number, name: string, over: Partial<Quest> = {}): Quest => ({
   id, name, zone: null, offer_text: "", description: "", progress_text: "", completion_text: "",
@@ -1009,7 +1010,7 @@ describe("a quest write that fails changes nothing the player carries, and says 
   test("a hand-in is one transaction: the item, the experience, the coins and the quest's state", async () => {
     const hero = await paydayReady();
 
-    expect(await questLog.turnIn("hero", 31, NPC)).toMatchObject({ ok: true, items: [{ name: "Torch", quantity: 1 }], xpResult: { xp: 50, level: 5, max_xp: 100 } });
+    expect(await questLog.turnIn("hero", 31, NPC)).toMatchObject({ ok: true, items: [{ name: "Torch", quantity: 1 }], xpResult: { xp: 50, level: 5, max_xp: levelTarget(5, 100) } });
 
     expect(transactions).toBe(1);
     expect(inventoryInTable()).toEqual([["Torch", 1]]);
@@ -1318,7 +1319,7 @@ describe("what a player holds is asked of the inventory and the bags, which read
 
 describe("what a hand-in takes", () => {
   const quest = (objectives: Array<{ type: string; target: string; required_count: number }>) =>
-    ({ objectives: objectives.map((o, i) => ({ id: i, quest_id: 1, sort_order: i, target_x: null, target_y: null, target_radius: null, description: null, ...o })) }) as any;
+    ({ objectives: objectives.map((o, i) => ({ id: i, quest_id: 1, sort_order: i, target_x: null, target_y: null, target_radius: null, target_map: null, description: null, ...o })) }) as any;
 
   test("each collect objective's item and count, two for one item added up, nothing else", () => {
     const wanted = questLog.collectedFor(quest([

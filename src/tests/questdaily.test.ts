@@ -6,7 +6,7 @@ const repeatable: Quest = {
   required_level: 1, quest_level: 1, xp_reward: 10, copper_reward: 0,
   repeatable: "repeatable", next_quest_id: null, sort_order: 0,
   objectives: [
-    { id: 1001, quest_id: 10, sort_order: 0, type: "kill", target: "5", required_count: 2, target_x: null, target_y: null, target_radius: null, description: null },
+    { id: 1001, quest_id: 10, sort_order: 0, type: "kill", target: "5", required_count: 2, target_x: null, target_y: null, target_radius: null, target_map: null, description: null },
   ],
   rewards: [], prerequisites: [],
 };
@@ -14,7 +14,7 @@ const repeatable: Quest = {
 const daily: Quest = {
   ...repeatable, id: 11, name: "Daily Bread", repeatable: "daily",
   objectives: [
-    { id: 1101, quest_id: 11, sort_order: 0, type: "kill", target: "5", required_count: 1, target_x: null, target_y: null, target_radius: null, description: null },
+    { id: 1101, quest_id: 11, sort_order: 0, type: "kill", target: "5", required_count: 1, target_x: null, target_y: null, target_radius: null, target_map: null, description: null },
   ],
 };
 

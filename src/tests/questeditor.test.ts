@@ -167,6 +167,19 @@ describe("quest editor validation", () => {
       .toContain("Objective 1: required count must be an integer of at least 1.");
   });
 
+  test("a kill or collect objective's area is its map, X, Y and radius together, on a map the game has", async () => {
+    resetDb();
+    await seedCache();
+    const area = { target_map: "overworld", target_x: 100, target_y: 200, target_radius: 80 };
+    expect(await editor.validateQuest({ ...validPayload(), objectives: [{ type: "kill", target: "1", required_count: 1, ...area }] })).toEqual([]);
+    expect(await editor.validateQuest({ ...validPayload(), objectives: [{ type: "kill", target: "1", required_count: 1, target_x: 100, target_y: 200, target_radius: 80 }] }))
+      .toContain("Objective 1: an area needs its map, X, Y and radius together.");
+    expect(await editor.validateQuest({ ...validPayload(), objectives: [{ type: "kill", target: "1", required_count: 1, ...area, target_map: "nowhere" }] }))
+      .toContain("Objective 1: the area map does not match a map name.");
+    expect(await editor.validateQuest({ ...validPayload(), objectives: [{ type: "kill", target: "1", required_count: 1, ...area, target_radius: 0 }] }))
+      .toContain("Objective 1: radius must be at least 1.");
+  });
+
   test("reward items must exist with a sane quantity", async () => {
     resetDb();
     await seedCache();

@@ -176,13 +176,13 @@ const GUARD = {
   id: 5, last_updated: "2026-01-01 09:00:00", map: "overworld", name: "Guard", subname: null, position: { x: 120, y: 80, direction: "left" }, hidden: false, script: null,
   dialog: "Halt.", gossip: null, particles: "ember", quest_giver: true, sprite_type: "animated", sprite_body: "guard", sprite_head: null, sprite_helmet: null,
   sprite_shoulderguards: null, sprite_neck: null, sprite_hands: null, sprite_chest: null, sprite_feet: null, sprite_legs: null, sprite_weapon: null, sprite_off_hand_weapon: null, sprite_belt: null, sprite_cape: null, sprite_wristguards: null,
-  vendor_items: [{ item: "Bread", price: 25 }, { item: "Rope", price: 0 }], innkeeper: true, auctioneer: false, trainer_profession: null, trainer_ranks: null, sound_npc: false, sound: null, sound_radius: 0,
+  vendor_items: [{ item: "Bread", price: 25 }, { item: "Rope", price: 0 }], innkeeper: true, auctioneer: false, trainer_profession: null, trainer_ranks: null, sound_npc: false, sound: null, sound_radius: 0, walk: null,
 };
 const LURKER = {
   id: 9, last_updated: "2026-01-02 09:00:00", map: "cave", name: null, subname: null, position: { x: 10, y: 20, direction: "down" }, hidden: true, script: null,
   dialog: null, gossip: null, particles: "smoke,ember", quest_giver: false, sprite_type: "none", sprite_body: null, sprite_head: null, sprite_helmet: null,
   sprite_shoulderguards: null, sprite_neck: null, sprite_hands: null, sprite_chest: null, sprite_feet: null, sprite_legs: null, sprite_weapon: null, sprite_off_hand_weapon: null, sprite_belt: null, sprite_cape: null, sprite_wristguards: null,
-  vendor_items: [], innkeeper: false, auctioneer: false, trainer_profession: null, trainer_ranks: null, sound_npc: false, sound: null, sound_radius: 0,
+  vendor_items: [], innkeeper: false, auctioneer: false, trainer_profession: null, trainer_ranks: null, sound_npc: false, sound: null, sound_radius: 0, walk: null,
 };
 /** A particle emitter a map places: never a database row. */
 const TORCH = { ...LURKER, id: -1, map: "overworld", particles: "ember", hidden: false } as unknown as Npc;
@@ -190,7 +190,7 @@ const npc = (over: Row = {}) => ({
   id: null, last_updated: null, map: "overworld", name: "Smith", subname: null, position: { x: 300, y: 40, direction: "right" }, hidden: false, script: null, dialog: "Hot.",
   gossip: null, particles: "ember,smoke", quest_giver: false, sprite_type: "animated", sprite_body: "smith", sprite_head: null, sprite_helmet: null,
   sprite_shoulderguards: null, sprite_neck: null, sprite_hands: null, sprite_chest: null, sprite_feet: null, sprite_legs: null, sprite_weapon: null, sprite_off_hand_weapon: null, sprite_belt: null, sprite_cape: null, sprite_wristguards: null,
-  vendor_items: [], innkeeper: false, auctioneer: false, trainer_profession: null, trainer_ranks: null, sound_npc: false, sound: null, sound_radius: 0, ...over,
+  vendor_items: [], innkeeper: false, auctioneer: false, trainer_profession: null, trainer_ranks: null, sound_npc: false, sound: null, sound_radius: 0, walk: null, ...over,
 } as unknown as Npc);
 /** An NPC as held, but for when it was written. */
 const timeless = (list: any[]) => list.map((entry) => ({ ...entry, last_updated: null }));
@@ -637,6 +637,29 @@ describe("npcs", () => {
     const [guard, lurker] = await npcs.list();
     expect(await npcForClient(guard!)).toMatchObject({ sound_npc: true, sound: "Wind.wav", sound_radius: 2048 });
     expect(await npcForClient(lurker!)).toMatchObject({ sound_npc: false, sound: null, sound_radius: 0 });
+  });
+
+  test("a walking NPC keeps its path, stands at its start, keeps it through a save that does not name one, and is sent with it", async () => {
+    const path = { speed: 40.4, points: [{ x: 500, y: 600, wait: 2000 }, { x: 700, y: 600, wait: 0 }] };
+    await npcs.update({ ...GUARD, walk: path } as unknown as Npc);
+    expect(db.npcs[0]).toMatchObject({ position: "500,600", walk: '{"speed":40,"points":[[500,600,2000],[700,600,0]]}' });
+    const held = (await npcs.list())[0]!;
+    expect(held.walk).toEqual({ speed: 40, points: [{ x: 500, y: 600, wait: 2000 }, { x: 700, y: 600, wait: 0 }] });
+    expect(held.position).toMatchObject({ x: 500, y: 600 });
+
+    // An editor from before paths sends none: the path stays.
+    const { walk: _none, ...unnamed } = GUARD as any;
+    await npcs.update({ ...unnamed, name: "Guard Captain" } as unknown as Npc);
+    expect((await npcs.list())[0]!.walk).toEqual(held.walk);
+
+    const { npcForClient } = await import("../systems/npcStreaming");
+    expect(await npcForClient((await npcs.list())[0]!)).toMatchObject({ walk: held.walk, walkAnchor: { progress: 0, at: 0 } });
+
+    // A path of one point, or null, stands still where it is placed.
+    await npcs.update({ ...GUARD, walk: null } as unknown as Npc);
+    expect(db.npcs[0]).toMatchObject({ position: "120,80", walk: null });
+    expect(await npcForClient((await npcs.list())[0]!)).toMatchObject({ walk: null, walkAnchor: null });
+    expect(reads()).toEqual([]);
   });
 
   test("a player's game is told which NPCs keep an inn, so they can be talked to", async () => {

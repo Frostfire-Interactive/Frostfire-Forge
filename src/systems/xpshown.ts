@@ -17,6 +17,15 @@ export const atLevelLimit = (level: unknown): boolean => {
   return limit > 0 && Number(level) >= limit;
 };
 
+/** The XP a character needs to leave `level`: the saved curve's, so a changed curve reaches characters already in the
+ * middle of a level. At the level limit, or when the curve gives no number, the stored target is kept. */
+export function levelTarget(level: unknown, stored: unknown): number {
+  const kept = Number(stored);
+  if (atLevelLimit(level)) return kept;
+  const target = Number(formula("xpToNextLevel")(Number(level)));
+  return Number.isFinite(target) && target > 0 ? target : kept;
+}
+
 /** `stats` as the client is shown it: at the level limit the XP bar is full. The object given is never changed. */
 export function shownStats<T>(stats: T): T {
   const s = stats as any;

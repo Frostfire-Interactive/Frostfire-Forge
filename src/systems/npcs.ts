@@ -3,6 +3,7 @@ import log from "../modules/logger";
 import assetCache from "../services/assetCache";
 import { titleOf, trainerOf } from "../modules/mapnpc";
 import { addColumn } from "./craftingtables";
+import { walkOf, walkText, forgetAnchor } from "./npcwalk";
 
 function toMysqlDatetime(ms: number): string {
   return new Date(ms).toISOString().slice(0, 19).replace("T", " ");
@@ -21,12 +22,21 @@ export async function ensureNpcTitleColumn(ask: Parameters<typeof addColumn>[0] 
   }
 }
 
+/** Adds npcs.walk, the path an NPC walks (systems/npcwalk.ts), to a table made before NPCs walked. Run before NPCs are written. */
+export async function ensureNpcWalkColumn(ask: Parameters<typeof addColumn>[0] = query, engine: "mysql" | "sqlite" = process.env.DATABASE_ENGINE === "sqlite" ? "sqlite" : "mysql"): Promise<void> {
+  try {
+    await addColumn(ask, engine, "npcs", "walk", "TEXT DEFAULT NULL");
+  } catch (error) {
+    log.error(`[NPCs] npcs.walk is not in place, so NPCs cannot be saved until it is: ${error}`);
+  }
+}
+
 /** The columns add() and update() write, in the order their statements name them. */
 const COLUMNS = [
   "last_updated", "map", "name", "subname", "position", "direction", "hidden", "script", "dialog", "gossip", "particles", "quest_giver",
   "sprite_type", "sprite_body", "sprite_head", "sprite_helmet", "sprite_shoulderguards", "sprite_neck",
   "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "sprite_off_hand_weapon", "sprite_belt", "sprite_cape", "sprite_wristguards", "vendor_items", "innkeeper", "auctioneer", "trainer_profession", "trainer_ranks",
-  "sound_npc", "sound", "sound_radius",
+  "sound_npc", "sound", "sound_radius", "walk",
 ] as const;
 type Written = Record<(typeof COLUMNS)[number], unknown>;
 
@@ -54,6 +64,15 @@ function stockText(stock: unknown): string | null {
 const SOUND_RADIUS_MAX = 2048;
 
 /** How far a sound NPC is heard: whole pixels, 0 to SOUND_RADIUS_MAX. */
+/**
+ * Where an NPC is kept as standing: one that walks a path at its first point, so it is sent to players near the start of
+ * its path (npcStreaming.ts sends NPCs by the map chunk they stand in).
+ */
+function placedAt(position: PositionData, walk: unknown): string {
+  const start = walkOf(walk)?.points[0];
+  return start ? `${start.x},${start.y}` : `${position.x || 0},${position.y || 0}`;
+}
+
 function radiusOf(value: unknown): number {
   const radius = Math.round(Number(value) || 0);
   return Math.min(SOUND_RADIUS_MAX, Math.max(0, radius));
@@ -102,6 +121,7 @@ function fromRow(npc: any): Npc {
     sound_npc: npc?.sound_npc === 1 || npc?.sound_npc === true,
     sound: npc?.sound || null,
     sound_radius: radiusOf(npc?.sound_radius),
+    walk: walkOf(npc?.walk),
   };
 }
 
@@ -191,7 +211,7 @@ const npcs = {
       map: npc.map,
       name: npc.name || null,
       subname: titleOf(npc.subname),
-      position: `${npc.position.x || 0},${npc.position.y || 0}`,
+      position: placedAt(npc.position, npc.walk),
       direction: npc.position.direction || "down",
       hidden: npc.hidden ? 1 : 0,
       script: npc.script || null,
@@ -223,14 +243,15 @@ const npcs = {
       sound_npc: npc.sound_npc ? 1 : 0,
       sound: npc.sound_npc && npc.sound ? String(npc.sound) : null,
       sound_radius: npc.sound_npc ? radiusOf(npc.sound_radius) : 0,
+      walk: walkText(npc.walk),
     };
 
     return await write(
       `INSERT INTO npcs (last_updated, map, name, subname, position, direction, hidden, script, dialog, gossip, particles, quest_giver,
         sprite_type, sprite_body, sprite_head, sprite_helmet, sprite_shoulderguards, sprite_neck,
         sprite_hands, sprite_chest, sprite_feet, sprite_legs, sprite_weapon, sprite_off_hand_weapon, sprite_belt, sprite_cape, sprite_wristguards, vendor_items, innkeeper, auctioneer,
-        trainer_profession, trainer_ranks, sound_npc, sound, sound_radius)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        trainer_profession, trainer_ranks, sound_npc, sound, sound_radius, walk)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       COLUMNS.map((column) => written[column]),
       (rows, response) => {
         const id = Number(response?.lastInsertRowid);
@@ -263,12 +284,14 @@ const npcs = {
 
   async update(npc: Npc) {
     if (!npc?.id || !npc?.map || !npc?.position) return;
+    // A save that does not name a path keeps the one held.
+    const keptWalk = npc.walk === undefined ? (await stored()).find(sameId(npc.id))?.walk ?? null : npc.walk;
     const written: Written = {
       last_updated: toMysqlDatetime(Date.now()),
       map: npc.map,
       name: npc.name || null,
       subname: titleOf(npc.subname),
-      position: `${npc.position.x || 0},${npc.position.y || 0}`,
+      position: placedAt(npc.position, keptWalk),
       direction: npc.position.direction,
       hidden: npc.hidden ? 1 : 0,
       script: npc.script,
@@ -300,14 +323,16 @@ const npcs = {
       sound_npc: npc.sound_npc ? 1 : 0,
       sound: npc.sound_npc && npc.sound ? String(npc.sound) : null,
       sound_radius: npc.sound_npc ? radiusOf(npc.sound_radius) : 0,
+      walk: walkText(keptWalk),
     };
+    forgetAnchor(Number(npc.id));
 
     return await write(
       `UPDATE npcs SET last_updated = ?, map = ?, name = ?, subname = ?, position = ?, direction = ?, hidden = ?, script = ?,
         dialog = ?, gossip = ?, particles = ?, quest_giver = ?, sprite_type = ?, sprite_body = ?, sprite_head = ?,
         sprite_helmet = ?, sprite_shoulderguards = ?, sprite_neck = ?, sprite_hands = ?,
         sprite_chest = ?, sprite_feet = ?, sprite_legs = ?, sprite_weapon = ?, sprite_off_hand_weapon = ?, sprite_belt = ?, sprite_cape = ?, sprite_wristguards = ?, vendor_items = ?, innkeeper = ?, auctioneer = ?,
-        trainer_profession = ?, trainer_ranks = ?, sound_npc = ?, sound = ?, sound_radius = ? WHERE id = ?`,
+        trainer_profession = ?, trainer_ranks = ?, sound_npc = ?, sound = ?, sound_radius = ?, walk = ? WHERE id = ?`,
       [...COLUMNS.map((column) => written[column]), npc.id],
       (rows) => rows.map((held) => (sameId(npc.id)(held) ? asWritten(held.id, written) : held))
     );

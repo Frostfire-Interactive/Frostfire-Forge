@@ -191,3 +191,22 @@ test("a save of an activity or a rule set sends what can be done on the bodies l
   rows = {};
   await clearCaches();
 });
+
+test("a quest item rolled on a corpse is left off it for a looter whose quests do not ask for it", async () => {
+  (assetCache.get as any).mockImplementation(async (key: string) => key === "items" ? [{ name: "Tally Slip", type: "quest" }, { name: "Bone", type: "material" }] : []);
+  (lootTable.roll as any).mockImplementation(async () => [
+    { index: 0, itemName: "Tally Slip", quantity: 1, quality: "common", iconUrl: "" },
+    { index: 1, itemName: "Bone", quantity: 1, quality: "common", iconUrl: "" },
+  ]);
+  await kill();
+  expect(corpseLoot.get(ID)?.items.map((item: any) => item.itemName)).toEqual(["Bone"]);
+  creatures.spawner.despawn(ID, now);
+  corpseLoot.remove(ID);
+  ann.questlog = { active: [{ quest_id: 901, state: "active", accepted_at: 0, completed_at: 0, times_completed: 0, progress: {} }], completed: [] };
+  const defs = await import("../systems/quests/definitions");
+  const held = defs.getCachedQuestsSync();
+  defs.setCachedQuestsSync([...held, { id: 901, objectives: [{ id: 9011, type: "collect", target: "Tally Slip", required_count: 2 }] } as any]);
+  restores.push(() => { defs.setCachedQuestsSync(held); delete ann.questlog; });
+  await kill();
+  expect(corpseLoot.get(ID)?.items.map((item: any) => item.itemName)).toEqual(["Tally Slip", "Bone"]);
+});

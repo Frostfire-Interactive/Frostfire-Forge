@@ -775,6 +775,7 @@ const createQuestsTable = async () => {
       target_x INT DEFAULT NULL,
       target_y INT DEFAULT NULL,
       target_radius INT DEFAULT NULL,
+      target_map VARCHAR(255) DEFAULT NULL,
       description VARCHAR(255) DEFAULT NULL
     )
   `);

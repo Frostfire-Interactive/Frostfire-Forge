@@ -17,7 +17,6 @@ import { tickCreature } from "./ai";
 import {
   CreatureFlags,
   corpseEmptyMs,
-  randInt,
   speedPxPerSec,
   TICK_MS,
   YARD_PX,
@@ -31,6 +30,7 @@ import { CreatureRegistry } from "./registry";
 import { PROXIMITY_THREAT } from "./threat";
 import { projectileTravelMs } from "./projectile";
 import { withPeriodicBonus } from "../spellmath";
+import { setting } from "../gamesettings/store";
 import {
   AIState,
   type CreatureAbility,
@@ -1123,7 +1123,10 @@ export class CreatureCombatSystem {
     const r = this.world.rng;
     const base = Number(spell.damage) || 0;
     const radius = Number(spell.aoe_radius) || 0;
-    const levelBonus = () => randInt((creature.level - 1) * 2, (creature.level - 1) * 5, r);
+    // Per level above 1, a creature spell adds between the two game settings to its own damage or heal.
+    const low = Math.max(0, Number(setting("creatureSpellLevelMin")) || 0);
+    const high = Math.max(low, Number(setting("creatureSpellLevelMax")) || 0);
+    const levelBonus = () => Math.round((low + r() * (high - low)) * (creature.level - 1));
     const source = creatureUnitId(creature.id);
     const effects = Array.isArray(spell.effects) ? spell.effects : [];
 

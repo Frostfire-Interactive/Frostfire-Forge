@@ -126,6 +126,11 @@ export const SETTINGS: readonly SettingDef[] = [
       + "max(this, its cast time) / 3.5. It does not space casts apart. Applies from the next cast." },
   { key: "critHealMultiplier", section: "Combat and regen", label: "Critical heal multiplier", kind: "number", default: 1.5, min: 1, max: 10,
     help: "How much a critical heal multiplies the amount healed; applies from the next heal." },
+  { key: "creatureSpellLevelMin", section: "Combat and regen", label: "Creature spell damage per level (lowest)", kind: "number", default: 0.8, min: 0, max: 50,
+    help: "A creature's spell adds between this and the highest, times the creature's level above 1, to the spell's own damage "
+      + "or heal. Applies from the next cast." },
+  { key: "creatureSpellLevelMax", section: "Combat and regen", label: "Creature spell damage per level (highest)", kind: "number", default: 1.8, min: 0, max: 50,
+    help: "The most a creature's spell adds per level above 1 to its own damage or heal (see the lowest). Applies from the next cast." },
 
   // Inventory and economy
   limit("mailRange", "Mailbox reach (px)", 120, "How far from a mailbox a player may stand and still use it; applies from the next mailbox action."),
@@ -207,6 +212,11 @@ export const SETTINGS: readonly SettingDef[] = [
     help: "Cluster mode: a player who leaves a map (into a house or a dungeon) and comes back to it within this time is put "
       + "back on the layer they left when it has room, so they see the same players again. Their party's layer comes "
       + "first. 0 seats them as anyone arriving." },
+  { key: "npcTalkPause", section: "World", label: "NPC talk pause (seconds)", kind: "number", default: 8, min: 0, max: 300, integer: true,
+    help: "How long an NPC that walks a path stops and faces a player who talks to it before walking on. 0: it does not stop." },
+  { key: "npcGiveWay", section: "World", label: "NPC give way distance (pixels)", kind: "number", default: 32, min: 0, max: 200, integer: true,
+    help: "How close an NPC that walks a path comes to another walking NPC before it stops a moment to let it pass. Two "
+      + "heading into each other do not both stop. 0: they walk through each other." },
   { key: "weatherCycleMinutes", section: "World", label: "Weather cycle (minutes)", kind: "number", default: 30, min: 1, max: 1440, integer: true,
     help: "How long a random-weather world keeps the weather it settled on; applies from the next weather change." },
 ];

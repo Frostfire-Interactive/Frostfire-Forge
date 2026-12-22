@@ -1,6 +1,16 @@
 import query from "../../controllers/sqldatabase";
 import assetCache from "../../services/assetCache";
 import log from "../../modules/logger";
+import { addColumn } from "../craftingtables";
+
+/** Adds quest_objectives.target_map, the map of a kill or collect objective's area, to a table made before there were areas. */
+export async function ensureObjectiveAreaColumn(ask: Parameters<typeof addColumn>[0] = query, engine: "mysql" | "sqlite" = process.env.DATABASE_ENGINE === "sqlite" ? "sqlite" : "mysql"): Promise<void> {
+  try {
+    await addColumn(ask, engine, "quest_objectives", "target_map", engine === "sqlite" ? "TEXT DEFAULT NULL" : "VARCHAR(255) DEFAULT NULL");
+  } catch (error) {
+    log.error(`[Quests] quest_objectives.target_map is not in place, so quests cannot be saved until it is: ${error}`);
+  }
+}
 
 export interface QuestIndexes {
   byKillTarget: Map<string, number[]>;
@@ -126,6 +136,7 @@ async function read(): Promise<{ quests: Quest[]; npcLinks: Array<{ npc_id: numb
       target_x: r.target_x === null || r.target_x === undefined ? null : Number(r.target_x),
       target_y: r.target_y === null || r.target_y === undefined ? null : Number(r.target_y),
       target_radius: r.target_radius === null || r.target_radius === undefined ? null : Number(r.target_radius),
+      target_map: r.target_map === null || r.target_map === undefined || String(r.target_map).trim() === "" ? null : String(r.target_map),
       description: r.description ?? null,
     });
     objectivesByQuest.set(qid, listForQuest);

@@ -1,4 +1,7 @@
 import assetCache from "../../services/assetCache";
+import { giveWay, npcPose, pauseForTalk } from "../../systems/npcwalk";
+import { forwardAoiEvent } from "../../cluster/aoievent";
+
 import currencySystem from "../../systems/currency";
 import * as cutscenePlayer from "../../systems/cutsceneplayer";
 import homes, { isInnkeeper } from "../../systems/homes";
@@ -11,7 +14,7 @@ import query from "../../controllers/sqldatabase";
 import questDefinitions from "../../systems/quests/definitions";
 import questLogApi from "../../systems/quests/log";
 import vendors from "../../systems/vendors";
-import { readNpcList } from "../../systems/npcStreaming";
+import { playersHoldingNpc, readNpcList } from "../../systems/npcStreaming";
 import { Events } from "../../systems/events";
 import { broadcastToAOI } from "../aoi";
 import { credit as creditObjective } from "../../systems/quests/objectives";
@@ -27,6 +30,37 @@ import { trainerOf } from "../../modules/mapnpc";
 import { professionChoices, professionTaughtBy } from "../../systems/trainers";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
+
+/** How far from a walking NPC the players of other nodes are told that it stopped to talk: a screen and a half. */
+const NPC_WALK_RADIUS_PX = 1600;
+
+/**
+ * Tells of a walking NPC's stop every player here who holds it, however far off: one not told would have it walk on, and
+ * see it jump by all the stops missed at the next one told.
+ */
+function tellWalk(npcId: number, packets: any[]): void {
+  for (const id of playersHoldingNpc(npcId)) {
+    const wt = playerCache.get(id)?.wt;
+    if (wt && wt.readyState === 1) sendPacket(wt, packets);
+  }
+}
+
+// Walking NPCs give way to each other (npcwalk.ts giveWay). Every node works the stops out alike from the clock, so
+// each tells only its own players.
+let givingWay = false;
+listener.on(Events.FIXED_UPDATE, async () => {
+  if (givingWay) return;
+  givingWay = true;
+  try {
+    for (const stop of giveWay(await readNpcList())) {
+      tellWalk(stop.id, packetManager.npcWalk({ id: stop.id, ...stop.anchor }));
+    }
+  } catch (error) {
+    log.error(`[NPCs] Walking NPCs could not give way: ${error}`);
+  } finally {
+    givingWay = false;
+  }
+});
 
 export const handles: ReadonlySet<string> = new Set(["NPC_INTERACT", "VENDOR_OPEN", "VENDOR_BUY", "VENDOR_SELL", "VENDOR_BUYBACK", "QUEST_SELECT", "QUEST_ACCEPT", "QUEST_DECLINE", "QUEST_ABANDON", "QUEST_TURN_IN", "QUEST_PLACES", "LIST_NPCS", "ADD_NPC", "SAVE_NPC", "MOVE_NPC", "DELETE_NPC"]);
 
@@ -47,10 +81,19 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (String(npc.map ?? "").replaceAll(".json", "") !== playerMap) return;
         const pos = currentPlayer.location.position;
         if (!pos) return;
-        const dist = Math.hypot(Number(pos.x) - Number(npc.position.x), Number(pos.y) - Number(npc.position.y));
+        // A walking NPC is where its path has it now.
+        const here = npcPose(npc);
+        const dist = Math.hypot(Number(pos.x) - here.x, Number(pos.y) - here.y);
         if (dist > NPC_INTERACT_RADIUS) {
           sendPacket(wt, packetManager.questError({ code: "too_far", message: "You are too far from that NPC." }));
           break;
+        }
+        // It stops a while and faces the player; everyone who can see it is told.
+        const stopped = pauseForTalk(npc, Number(pos.x), Number(pos.y));
+        if (stopped) {
+          const packets = packetManager.npcWalk({ id: npcId, ...stopped });
+          tellWalk(npcId, packets);
+          forwardAoiEvent(playerMap, null, here.x, here.y, NPC_WALK_RADIUS_PX, packets);
         }
         // Talk objectives credit on interaction, before the offer list is built.
         try {

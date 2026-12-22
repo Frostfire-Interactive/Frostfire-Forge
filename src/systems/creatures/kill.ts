@@ -18,7 +18,7 @@ import { Events, listener } from "../events";
 import inventory from "../inventory";
 import { slotPerCopyOf } from "../itembinding";
 import lootTable from "../lootTable";
-import { credit } from "../quests/objectives";
+import { credit, stillNeeds } from "../quests/objectives";
 import { markersFor } from "../quests/markers";
 import { corpseEmptyMs, corpseWithLootMs, CreatureFlags, randInt, yards } from "./constants";
 import { CorpseLootStore, splitCopper, type CorpseItem } from "./loot";
@@ -156,15 +156,19 @@ async function creditQuests(members: any[], creature: CreatureInstance, template
   }
 }
 
-/** One roll of the creature's loot table, with the items' own icons. */
-async function rollItems(template: CreatureTemplate): Promise<CorpseItem[]> {
+/** One roll of the creature's loot table, with the items' own icons. An item of type "quest" is kept only when one of
+ * `looters` still needs it for an active quest's collect objective, so quest items do not fill everyone's bags. */
+async function rollItems(template: CreatureTemplate, looters: string[]): Promise<CorpseItem[]> {
   const rolled: CorpseItem[] = template.loot_table_id ? ((await lootTable.roll(template.loot_table_id)) as CorpseItem[]) : [];
   // The roll names an icon after the item; the item's own icon is the one the bags show.
   const known = ((await assetCache.get("items")) as any[]) || [];
-  return rolled.map((item) => {
+  const out: CorpseItem[] = [];
+  for (const item of rolled) {
     const def = known.find((k) => lower(k?.name) === lower(item.itemName));
-    return def?.icon ? { ...item, iconUrl: getIconUrl(def.icon) || item.iconUrl } : item;
-  });
+    if (lower(def?.type) === "quest" && !looters.some((name) => stillNeeds(name, item.itemName))) continue;
+    out.push(def?.icon ? { ...item, iconUrl: getIconUrl(def.icon) || item.iconUrl } : item);
+  }
+  return out;
 }
 
 function tellLootable(name: string, lootable: boolean, creatureId: number): void {
@@ -183,7 +187,7 @@ async function createCorpseLoot(creature: CreatureInstance, template: CreatureTe
     if (names.length === 0) return;
     const shares = splitCopper(copper, names, names[0]);
     const perUser = new Map<string, { items: CorpseItem[]; copper: number }>();
-    for (const name of names) perUser.set(name, { items: await rollItems(template), copper: shares.get(name) ?? 0 });
+    for (const name of names) perUser.set(name, { items: await rollItems(template, [name]), copper: shares.get(name) ?? 0 });
     const personal = corpseLoot.createPersonal(creature.id, perUser);
     if (!personal || creature.state !== AIState.DEAD) {
       corpseLoot.remove(creature.id);
@@ -194,7 +198,7 @@ async function createCorpseLoot(creature: CreatureInstance, template: CreatureTe
     for (const name of names) tellLootable(name, corpseLoot.canLoot(creature.id, name), creature.id);
     return;
   }
-  const items = await rollItems(template);
+  const items = await rollItems(template, names);
   const tapper = tapperPlayer(creature);
   const groupKey = names.length > 1 && tapper?.party_id ? `party:${tapper.party_id}` : null;
   const owner = corpseLoot.pickOwner(groupKey, names);

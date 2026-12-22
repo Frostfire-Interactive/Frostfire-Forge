@@ -19,7 +19,7 @@ const spawns = [
 
 const objective = (o: Partial<QuestObjective>): QuestObjective => ({
   id: 1, quest_id: 1, sort_order: 0, type: "kill", target: "", required_count: 1,
-  target_x: null, target_y: null, target_radius: null, description: null, ...o,
+  target_x: null, target_y: null, target_radius: null, target_map: null, description: null, ...o,
 });
 
 describe("quest places", () => {
@@ -45,9 +45,22 @@ describe("quest places", () => {
     expect(objectivePlaces(objective({ type: "explore", target: "Cave_1.json" }), spawns)).toEqual([{ map: "cave_1", x: null, y: null, radius: null }]);
   });
 
-  test("talk and collect objectives are not marked", () => {
+  test("talk objectives, and collect objectives without an area, are not marked", () => {
     expect(objectivePlaces(objective({ type: "talk", target: "1" }), spawns)).toEqual([]);
     expect(objectivePlaces(objective({ type: "collect", target: "Wolf Pelt" }), spawns)).toEqual([]);
+  });
+
+  test("a kill or collect objective with an area is that area alone, in place of its creature's spawns", () => {
+    const area = { target_map: "Overworld.json", target_x: 400, target_y: 500, target_radius: 160 };
+    expect(objectivePlaces(objective({ type: "kill", target: "7", ...area }), spawns)).toEqual([{ map: "overworld", x: 400, y: 500, radius: 160 }]);
+    expect(objectivePlaces(objective({ type: "collect", target: "Wolf Pelt", ...area }), spawns)).toEqual([{ map: "overworld", x: 400, y: 500, radius: 160 }]);
+  });
+
+  test("an area missing its map, point or radius is no area: a kill objective falls back to its spawns", () => {
+    const spawnsOf7 = [{ map: "overworld", x: 10, y: 20, radius: null }, { map: "cave_1", x: 50, y: 60, radius: null }];
+    expect(objectivePlaces(objective({ type: "kill", target: "7", target_x: 400, target_y: 500, target_radius: 160 }), spawns)).toEqual(spawnsOf7);
+    expect(objectivePlaces(objective({ type: "kill", target: "7", target_map: "overworld", target_x: 400, target_y: 500 }), spawns)).toEqual(spawnsOf7);
+    expect(objectivePlaces(objective({ type: "collect", target: "Wolf Pelt", target_map: "overworld", target_radius: 160 }), spawns)).toEqual([]);
   });
 
   test("a quest's places hold each objective's and the NPCs that end it", () => {

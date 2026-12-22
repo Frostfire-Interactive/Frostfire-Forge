@@ -3,7 +3,8 @@ let lastSessionValidationTime = 0;
 const MAX_BUFFER_SIZE = 1024 * 1024 * 1024;
 const packetQueue = new Map<string, (() => void)[]>();
 import { forgetNpcStream, warmStreamDataWithin } from "../systems/npcStreaming";
-import { ensureNpcTitleColumn } from "../systems/npcs";
+import { ensureNpcTitleColumn, ensureNpcWalkColumn } from "../systems/npcs";
+import { ensureObjectiveAreaColumn } from "../systems/quests/definitions";
 import "../utility/validate_config.ts";
 import crypto from "crypto";
 import { packetManager, regenStatsFrames } from "./packet_manager.ts";
@@ -233,6 +234,9 @@ setInterval(() => {
 await ensureMailboxSchema();
 // npcs.subname (an NPC's title), the same way.
 await ensureNpcTitleColumn();
+await ensureNpcWalkColumn();
+// quest_objectives.target_map (a kill or collect objective's area), the same way.
+await ensureObjectiveAreaColumn();
 // The gathering areas (/professions), the same way.
 await ensureGatheringSchema();
 // The footprints set on tiles (the map editor's Footprints tab), the same way.

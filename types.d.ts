@@ -102,6 +102,8 @@ declare interface QuestObjective {
   target_x: Nullable<number>;
   target_y: Nullable<number>;
   target_radius: Nullable<number>;
+  /** A kill or collect objective's area (with target_x, target_y and target_radius): where the quest markers point. */
+  target_map: Nullable<string>;
   description: Nullable<string>;
 }
 
@@ -331,6 +333,11 @@ declare interface Icon {
   data: Buffer;
 }
 
+/** One stop on a walking NPC's path, in pixels, and how long it waits there in ms. */
+declare interface NpcWalkPoint { x: number; y: number; wait: number }
+/** A walking NPC's path: a loop of points walked at `speed` pixels a second. */
+declare interface NpcWalk { speed: number; points: NpcWalkPoint[] }
+
 declare interface Npc {
   id: Nullable<number>;
   last_updated: Nullable<number>;
@@ -363,6 +370,8 @@ declare interface Npc {
   sound?: Nullable<string>;
   /** How far it is heard, in pixels. */
   sound_radius?: number;
+  /** A path it walks round and round, stopping a while for a player who talks to it (systems/npcwalk.ts); null for none. */
+  walk?: Nullable<NpcWalk>;
   sprite_type: 'none' | 'static' | 'animated';
   sprite_body: Nullable<string>;
   sprite_head: Nullable<string>;

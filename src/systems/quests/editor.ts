@@ -63,6 +63,7 @@ export interface QuestSavePayload {
     target_x?: number | null;
     target_y?: number | null;
     target_radius?: number | null;
+    target_map?: string | null;
     description?: string | null;
     sort_order?: number;
   }>;
@@ -289,6 +290,18 @@ export async function validateQuest(payload: QuestSavePayload): Promise<string[]
         if (!ctx.creatureIds.has(Number(target))) errors.push(`${label}: kill target does not match a creature template id.`);
       } else if (o.type === "collect") {
         if (!ctx.itemNames.has(target.toLowerCase())) errors.push(`${label}: collect target does not match an item name.`);
+      }
+      if (o.type === "kill" || o.type === "collect") {
+        // An optional area for the quest markers: a map, a point and a radius, all four or none.
+        const set = (v: unknown) => v !== null && v !== undefined && String(v).trim() !== "";
+        const parts = [set(o.target_map), set(o.target_x), set(o.target_y), set(o.target_radius)];
+        if (parts.some(Boolean)) {
+          if (!parts.every(Boolean)) errors.push(`${label}: an area needs its map, X, Y and radius together.`);
+          else {
+            if (!ctx.maps.has(String(o.target_map).replaceAll(".json", "").toLowerCase())) errors.push(`${label}: the area map does not match a map name.`);
+            if (!(Number(o.target_radius) >= 1)) errors.push(`${label}: radius must be at least 1.`);
+          }
+        }
       } else if (o.type === "talk") {
         if (!ctx.npcIds.has(Number(target))) errors.push(`${label}: talk target does not match an NPC id.`);
       } else if (o.type === "explore") {
@@ -500,8 +513,8 @@ async function writeQuest(payload: QuestSavePayload): Promise<SaveResult> {
   let sort = 0;
   for (const o of objectives) {
     await query(
-      `INSERT INTO quest_objectives (quest_id, sort_order, type, target, required_count, target_x, target_y, target_radius, description)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO quest_objectives (quest_id, sort_order, type, target, required_count, target_x, target_y, target_radius, target_map, description)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         questId,
         o.sort_order ?? sort++,
@@ -511,6 +524,7 @@ async function writeQuest(payload: QuestSavePayload): Promise<SaveResult> {
         o.target_x ?? null,
         o.target_y ?? null,
         o.target_radius ?? null,
+        o.type === "kill" || o.type === "collect" ? (String(o.target_map ?? "").trim() || null) : null,
         o.description ?? null,
       ]
     );

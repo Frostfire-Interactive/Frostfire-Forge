@@ -1,4 +1,5 @@
 import assetCache from "../services/assetCache";
+import { anchorOf } from "./npcwalk";
 import { packetManager } from "../socket/packet_manager";
 import { getNpcSpriteLayers } from "../modules/spriteSheetManager";
 import log from "../modules/logger";
@@ -19,6 +20,13 @@ const running = new Map<string, Set<{ gone: boolean }>>();
 export function forgetNpcStream(id: string): void {
   streams.delete(id);
   for (const run of running.get(id) ?? []) run.gone = true;
+}
+
+/** The ids of the players here who hold an NPC: they were sent it, and it has not been taken back. */
+export function playersHoldingNpc(npcId: number): string[] {
+  const out: string[] = [];
+  for (const [id, stream] of streams) if (stream.sent.has(npcId)) out.push(id);
+  return out;
 }
 
 /** How often a node re-reads the NPC and particle lists, to see an edit another node made (no signal crosses nodes). */
@@ -330,6 +338,9 @@ function clientNpc(npc: Npc, findParticle: ParticleLookup): any {
     sound_npc: npc.sound_npc === true,
     sound: npc.sound_npc ? npc.sound ?? null : null,
     sound_radius: npc.sound_npc ? npc.sound_radius ?? 0 : 0,
+    // A path it walks, and where on it it stands now (systems/npcwalk.ts).
+    walk: npc.walk ?? null,
+    walkAnchor: npc.walk ? anchorOf(Number(npc.id)) : null,
   };
 }
 

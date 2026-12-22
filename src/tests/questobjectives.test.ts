@@ -6,7 +6,7 @@ const killQuest: Quest = {
   required_level: 1, quest_level: 1, xp_reward: 0, copper_reward: 0,
   repeatable: "none", next_quest_id: null, sort_order: 0,
   objectives: [
-    { id: 101, quest_id: 1, sort_order: 0, type: "kill", target: "1", required_count: 3, target_x: null, target_y: null, target_radius: null, description: null },
+    { id: 101, quest_id: 1, sort_order: 0, type: "kill", target: "1", required_count: 3, target_x: null, target_y: null, target_radius: null, target_map: null, description: null },
   ],
   rewards: [], prerequisites: [],
 };
@@ -14,17 +14,17 @@ const killQuest: Quest = {
 const multiQuest: Quest = {
   ...killQuest, id: 2, name: "Mixed",
   objectives: [
-    { id: 201, quest_id: 2, sort_order: 0, type: "kill", target: "7", required_count: 2, target_x: null, target_y: null, target_radius: null, description: null },
-    { id: 202, quest_id: 2, sort_order: 1, type: "collect", target: "Gem", required_count: 2, target_x: null, target_y: null, target_radius: null, description: null },
-    { id: 203, quest_id: 2, sort_order: 2, type: "talk", target: "9", required_count: 1, target_x: null, target_y: null, target_radius: null, description: null },
-    { id: 204, quest_id: 2, sort_order: 3, type: "explore", target: "overworld", required_count: 1, target_x: null, target_y: null, target_radius: null, description: null },
+    { id: 201, quest_id: 2, sort_order: 0, type: "kill", target: "7", required_count: 2, target_x: null, target_y: null, target_radius: null, target_map: null, description: null },
+    { id: 202, quest_id: 2, sort_order: 1, type: "collect", target: "Gem", required_count: 2, target_x: null, target_y: null, target_radius: null, target_map: null, description: null },
+    { id: 203, quest_id: 2, sort_order: 2, type: "talk", target: "9", required_count: 1, target_x: null, target_y: null, target_radius: null, target_map: null, description: null },
+    { id: 204, quest_id: 2, sort_order: 3, type: "explore", target: "overworld", required_count: 1, target_x: null, target_y: null, target_radius: null, target_map: null, description: null },
   ],
 };
 
 const radiusQuest: Quest = {
   ...killQuest, id: 3, name: "Radius",
   objectives: [
-    { id: 301, quest_id: 3, sort_order: 0, type: "explore", target: "overworld", required_count: 1, target_x: 100, target_y: 100, target_radius: 60, description: null },
+    { id: 301, quest_id: 3, sort_order: 0, type: "explore", target: "overworld", required_count: 1, target_x: 100, target_y: 100, target_radius: 60, target_map: null, description: null },
   ],
 };
 
@@ -233,5 +233,21 @@ describe("objective credit funnel", () => {
     await objectives.clear("hero", 1);
     expect(questLog.getCachedLog("hero")!.active.find((e) => e.quest_id === 1)?.progress).toEqual({});
     expect(progressRows).toHaveLength(0);
+  });
+});
+
+describe("quest items on a corpse", () => {
+  test("drop for a player whose active quest still needs them, not once they hold enough or for anyone else", () => {
+    defs.setCachedQuestsSync(allQuests);
+    defs.setIndexesForTests(defs.buildIndexes(allQuests, npcLinks));
+    seedActive([2]);
+    expect(objectives.stillNeeds("hero", "gem")).toBe(true);
+    expect(objectives.stillNeeds("hero", "Bone")).toBe(false);
+    expect(objectives.stillNeeds("someone", "Gem")).toBe(false);
+    players.get("conn1").questlog.active[0].progress[202] = 2;
+    expect(objectives.stillNeeds("hero", "Gem")).toBe(false);
+    players.get("conn1").questlog.active[0].progress[202] = 1;
+    players.get("conn1").questlog.active[0].state = "ready";
+    expect(objectives.stillNeeds("hero", "Gem")).toBe(false);
   });
 });
