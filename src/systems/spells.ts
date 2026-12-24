@@ -1,8 +1,9 @@
-import query from "../controllers/sqldatabase";
+import query, { transaction, type TransactionStatement } from "../controllers/sqldatabase";
 import assetCache from "../services/assetCache";
 import { rowCache, dropRows, turns } from "../services/datacache";
 import log from "../modules/logger";
 import { characterIdOf, needCharacterId } from "./characterids";
+import { castable, firstRank, learnedBook } from "./spellranks";
 
 /** A row of the learned_spells table. */
 type LearnedRow = { spell: string };
@@ -33,6 +34,20 @@ function writeLearned(username: string, sql: string, values: unknown[], left: (h
   });
 }
 
+/** Gives the spells table its replaces column, on a database set up before spells had ranks. */
+export async function ensureReplacesColumn(): Promise<void> {
+  try {
+    await query("SELECT replaces FROM spells LIMIT 1");
+  } catch {
+    try {
+      await query("ALTER TABLE spells ADD COLUMN replaces VARCHAR(255) NULL DEFAULT NULL");
+      log.info("Added the replaces column to the spells table");
+    } catch (error) {
+      log.error(`Could not add the replaces column to the spells table, so no spell is a rank of another: ${error}`);
+    }
+  }
+}
+
 const spells = {
   async add(spell: SpellData) {
     if (!spell?.name) return;
@@ -52,6 +67,14 @@ const spells = {
     } else {
       return spells.find((spell) => spell.name === identifier);
     }
+  },
+  /** What a player casts when they ask for `asked`, with the id its cooldown is kept under. Null when they do not know it. */
+  async castable(asked: SpellData, learnedSpells: Record<string, any> | null | undefined) {
+    return castable(((await assetCache.get("spells")) as SpellData[] | null) || [], asked, learnedSpells);
+  },
+  /** The name players see a spell under: that of its first rank. */
+  async shownName(name: string): Promise<string> {
+    return firstRank(((await assetCache.get("spells")) as SpellData[] | null) || [], name)?.name ?? name;
   },
   async update(spell: SpellData) {
     if (!spell?.name) return;
@@ -95,39 +118,35 @@ const spells = {
       await dropRows("spell_usage", String(spellName).toLowerCase());
     }
   },
+  /**
+   * Deletes the spell `name`, whose rows have the ids `ids`, whatever uses it: everyone who learned it forgets it, creatures
+   * lose the abilities that cast it, and the next rank of it becomes the next rank of `below` (null: a first rank). `also` is
+   * run with it. All of it is done, or none.
+   */
+  async deleteForEveryone(name: string, ids: readonly number[], below: string | null, also: TransactionStatement[] = []): Promise<void> {
+    try {
+      await transaction([
+        { sql: "DELETE FROM learned_spells WHERE spell = ?", values: [name] },
+        { sql: "UPDATE spells SET replaces = ? WHERE replaces = ?", values: [below, name] },
+        ...(ids.length > 0 ? [{ sql: "DELETE FROM creature_abilities WHERE spell_id IN (?)", values: [ids] }] : []),
+        ...also,
+        { sql: "DELETE FROM spells WHERE name = ?", values: [name] },
+      ]);
+    } finally {
+      // Any player may have held it, online or not.
+      await learnedRows.clear();
+      await dropRows("spell_usage", String(name).toLowerCase());
+    }
+  },
   async listLearned(username: string): Promise<string[]> {
     if (!username) return [];
     const rows = (await learnedRows.get(username)) ?? [];
     return rows.map((row) => row.spell);
   },
-  // The shape a live player's learnedSpells holds, as built at login (socket/authentication.ts).
+  // What a live player's learnedSpells holds, as at login (socket/authentication.ts): the highest rank they know of each spell.
   async learnedDetails(username: string) {
     const all = await assetCache.get("spells") as SpellData[];
-    const learned: Record<string, any> = Object.create(null);
-    for (const name of await spells.listLearned(username)) {
-      const spell = Array.isArray(all) ? all.find((s) => s.name === name) : null;
-      if (!spell) continue;
-      learned[name] = {
-        icon: spell.icon ?? null,
-        sprite: spell.sprite ?? null,
-        description: spell.description ?? null,
-        mana: spell.mana ?? 0,
-        cooldown: spell.cooldown ?? 0,
-        cast_time: spell.cast_time ?? 0,
-        damage: spell.damage ?? 0,
-        type: spell.type ?? null,
-        effects: Array.isArray(spell.effects) ? spell.effects : [],
-        particles: spell.particles ?? null,
-        aoe_radius: spell.aoe_radius ?? null,
-        ground_aoe: spell.ground_aoe ?? null,
-        ground_duration: spell.ground_duration ?? null,
-        is_thrown: spell.is_thrown ?? null,
-        charge_distance: spell.charge_distance ?? null,
-        teleport_behind: spell.teleport_behind ?? null,
-        can_move: spell.can_move ? 1 : 0,
-      };
-    }
-    return learned;
+    return learnedBook(Array.isArray(all) ? all : [], await spells.listLearned(username));
   }
 };
 

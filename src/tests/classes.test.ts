@@ -141,6 +141,28 @@ describe("classes", () => {
   });
 });
 
+describe("learning a higher rank", () => {
+  test("the player is told their spell grew, under its first name, and has it once", async () => {
+    cache.set("spells", [...SPELLS, { id: 9, name: "heal_ii", replaces: "heal", icon: "heal", description: "Mends more.", type: "heal" }]);
+    tables.classes.push({ id: 5, ...classOf({ spells: JSON.stringify([{ spell: "heal", level: 1 }, { spell: "heal_ii", level: 3 }]) }) });
+    await clearCaches();
+    const sent: string[] = [];
+    const player: any = { username: "riser", characterClass: 5, stats: { level: 1 }, wt: { readyState: 1, send: (p: any) => sent.push(new TextDecoder().decode(p)) } };
+    const reach = async (level: number) => {
+      sent.length = 0;
+      listener.emit(Events.PLAYER_LEVEL_UP, { player, level });
+      for (let i = 0; i < 20 && sent.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+      return sent.join("\n");
+    };
+    expect(await reach(1)).toContain("You have learned heal.");
+    const told = await reach(3);
+    expect(told).toContain("Your heal is stronger now.");
+    expect(told).not.toContain("heal_ii");
+    expect(Object.keys(player.learnedSpells)).toEqual(["heal"]);
+    expect(player.learnedSpells.heal).toMatchObject({ id: 9, description: "Mends more." });
+  });
+});
+
 describe("the class editor", () => {
   test("is the admins' and the class editor permission's, asked on every packet", async () => {
     expect(await editor.canUseEditor(ADMIN)).toBe(true);

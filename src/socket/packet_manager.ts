@@ -1624,7 +1624,7 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "SPELL_EDITOR_RESULTS", data })),
     ] as any[];
   },
-  spellEditorResult: (data: { ok: boolean; errors: string[]; fields?: Record<string, string>; name?: string; action?: string }) => {
+  spellEditorResult: (data: { ok: boolean; errors: string[]; fields?: Record<string, string>; name?: string; action?: string; deleted?: { players: number; creatures: number; classes: number; plugin: boolean } }) => {
     return [
       packet.encode(JSON.stringify({ type: "SPELL_EDITOR_RESULT", data })),
     ] as any[];

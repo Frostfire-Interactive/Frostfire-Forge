@@ -304,7 +304,8 @@ const createSpellsTable = async () => {
         ground_duration INTEGER DEFAULT 0,
         is_thrown INTEGER DEFAULT 0,
         charge_distance INTEGER DEFAULT 0,
-        teleport_behind INTEGER DEFAULT 0
+        teleport_behind INTEGER DEFAULT 0,
+        replaces TEXT DEFAULT NULL
     );
   `;
   await query(sql);
@@ -1067,6 +1068,7 @@ const addSpellColumns = async () => {
     { name: "is_thrown", type: "INTEGER DEFAULT 0" },
     { name: "charge_distance", type: "INTEGER DEFAULT 0" },
     { name: "teleport_behind", type: "INTEGER DEFAULT 0" },
+    { name: "replaces", type: "TEXT DEFAULT NULL" },
   ]);
 };
 

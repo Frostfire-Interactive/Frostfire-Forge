@@ -504,6 +504,8 @@ declare interface SpellData {
   is_thrown: Nullable<number>;
   charge_distance: Nullable<number>;
   teleport_behind: Nullable<number>;
+  /** The spell this one is the next rank of, by name (systems/spellranks.ts): a player who knows both has only this one. */
+  replaces?: Nullable<string>;
 }
 
 declare interface LearnedSpell {
@@ -885,7 +887,8 @@ declare interface PlayerEditorOptions {
   /** Map sizes are in pixels, the unit positions are stored in. */
   maps: Array<{ name: string; width: number; height: number }>;
   mounts: Array<{ name: string; icon: Nullable<string> }>;
-  spells: Array<{ name: string; icon: Nullable<string> }>;
+  /** `of` is the first rank of the spell (itself when it has no ranks), `rank` counts from 1. */
+  spells: Array<{ name: string; icon: Nullable<string>; rank: number; of: string }>;
   quests: Array<{ id: number; name: string; level: number }>;
   guilds: Array<{ id: number; name: string; leader: string; members: number }>;
   permissionTypes: string[];

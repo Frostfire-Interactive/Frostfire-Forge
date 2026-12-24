@@ -4,6 +4,7 @@ import query from "../controllers/sqldatabase.ts";
 import log from "../modules/logger.ts";
 import { characterById } from "../systems/characterstore.ts";
 import { loginCharacterOf } from "../systems/logincharacter.ts";
+import { learnedBook } from "../systems/spellranks.ts";
 
 const items = workerData?.assets?.items ? JSON.parse(workerData.assets.items) : [];
 const spells = workerData?.assets?.spells ? JSON.parse(workerData.assets.spells) : [];
@@ -154,54 +155,7 @@ const authentication = {
             playerData.party = partyMembers || [];
             playerData.guild = guildMembers || [];
 
-            const learnedSpells: Record<string, {
-                icon: string | null,
-                sprite: string | null,
-                description: string | null,
-                mana: number,
-                cooldown: number,
-                cast_time: number,
-                damage: number,
-                type: string | null,
-                effects: SpellEffect[],
-                particles: string | null,
-                aoe_radius: number | null,
-                ground_aoe: number | null,
-                ground_duration: number | null,
-                is_thrown: number | null,
-                charge_distance: number | null,
-                teleport_behind: number | null,
-                can_move: number,
-            }> = Object.create(null);
-
-            for (const row of learnedSpellsData) {
-                const name = row.spell;
-                const spellDetails = spellsByName[name];
-
-                if (!spellDetails) continue;
-
-                learnedSpells[name] = {
-                    icon: spellDetails.icon ?? null,
-                    sprite: spellDetails.sprite ?? null,
-                    description: spellDetails.description ?? null,
-                    mana: spellDetails.mana ?? 0,
-                    cooldown: spellDetails.cooldown ?? 0,
-                    cast_time: spellDetails.cast_time ?? 0,
-                    damage: spellDetails.damage ?? 0,
-                    type: spellDetails.type ?? null,
-                    effects: Array.isArray(spellDetails.effects) ? spellDetails.effects : [],
-                    particles: spellDetails.particles ?? null,
-                    aoe_radius: spellDetails.aoe_radius ?? null,
-                    ground_aoe: spellDetails.ground_aoe ?? null,
-                    ground_duration: spellDetails.ground_duration ?? null,
-                    is_thrown: spellDetails.is_thrown ?? null,
-                    charge_distance: spellDetails.charge_distance ?? null,
-                    teleport_behind: spellDetails.teleport_behind ?? null,
-                    can_move: spellDetails.can_move ? 1 : 0,
-                };
-            }
-
-            playerData.learnedSpells = learnedSpells;
+            playerData.learnedSpells = learnedBook(Object.values(spellsByName), learnedSpellsData.map((row) => row.spell));
 
             return {
                 authenticated: true,

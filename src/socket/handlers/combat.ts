@@ -77,9 +77,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         let targetId = (data as any).target?.id;
         log.debug(`[ATTACK] Spell cast request - spell=${spell_identifier}, targetId=${targetId}`);
 
-        const spell = await spells.find(spell_identifier);
-        const spell_id = spell?.id;
-        if (!spell || !spell_id) {
+        const asked = await spells.find(spell_identifier);
+        if (!asked?.id) {
           sendPacket(
             wt,
             packetManager.notify({ message: "Invalid spell selected." })
@@ -95,10 +94,13 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           break;
         }
 
-        if (!currentPlayer.learnedSpells?.[spell.name]) {
+        // The highest rank they know of it is cast. All its ranks share one cooldown, under `spell_id`.
+        const cast = await spells.castable(asked, currentPlayer.learnedSpells);
+        if (!cast) {
           sendPacket(wt, packetManager.notify({ message: "You have not learned this spell." }));
           return;
         }
+        const { spell, cooldownId: spell_id } = cast;
 
         if ((data as any).creature === true) {
           const creatureSpellValue = Number(spell.damage) || 0;
@@ -106,7 +108,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             (creatureSpellValue === 0 && Array.isArray(spell.effects) && spell.effects.length > 0 && !spellHasHostileEffects(spell));
           const casterCentredAoe = (Number(spell.aoe_radius) || 0) > 0 && spell.ground_aoe !== 1;
           if (!friendlySpell && !casterCentredAoe) {
-            await castSpellOnCreature(wt, currentPlayer, spell, Number(targetId));
+            await castSpellOnCreature(wt, currentPlayer, spell, Number(targetId), spell_id);
             return;
           }
           targetId = currentPlayer.id;
@@ -589,7 +591,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             // Lingering zone
             try {
               spawnZone({
-                spellId: spell_id,
+                spellId: spell.id as number,
                 spellName: spell.name,
                 casterId: currentPlayer.id,
                 casterUsername: currentPlayer.username,

@@ -1593,6 +1593,7 @@ import parties from "../systems/parties.ts";
 import guilds from "../systems/guild.ts";
 import { GuildPermission, refusalText, type GuildResult } from "../systems/guildranks";
 import spells from "../systems/spells";
+import { hotbarAsShown } from "../systems/spellranks";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/equipment.ts";
 import inventory from "../systems/inventory";
@@ -4324,6 +4325,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
         }
       }
       clientConfig[0].spell_cooldowns = spellCooldownsForClient;
+      // (a hotbar saved with a higher rank on it holds the spell by the name players see)
+      clientConfig[0].hotbar_config = hotbarAsShown(((await assetCache.get("spells")) as SpellData[] | null) || [], clientConfig[0].hotbar_config);
       const lockoutRemaining = Math.max(0, (_pcache?.spellLockoutUntil || 0) - now);
       clientConfig[0].spell_lockout = Math.ceil(lockoutRemaining);
     }
@@ -4999,8 +5002,8 @@ export async function resumeWalkingFacing(wt: any, caster: any): Promise<void> {
   await sendPositionAnimation(wt, caster.location.position.direction, true, caster.mounted || false, caster.mount_type || "unicorn", undefined, globalStateRevision, poseOf(caster));
 }
 
-export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: SpellData, creatureId: number) {
-  const spellId = spell.id as number;
+export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: SpellData, creatureId: number, cooldownId: number) {
+  const spellId = cooldownId;
   const fail = (reason: string, message?: string) => {
     if (message) sendPacket(wt, packetManager.notify({ message }));
     listener.emit(Events.SPELL_FAILED, { player: currentPlayer, target: null, spellName: spell.name, reason } as any);
