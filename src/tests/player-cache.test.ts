@@ -192,7 +192,7 @@ function account(id: number, username: string, over: Row = {}): Row {
 }
 const stats = (username: string, over: Row = {}): Row => ({
   id: 1, username, health: 80, max_health: 100, stamina: 60, max_stamina: 100, xp: 40, max_xp: 100, level: 1,
-  stat_critical_damage: 10, stat_critical_chance: 12, stat_armor: 3, stat_damage: 4, stat_health: 0, stat_stamina: 0, stat_avoidance: 5, ...over,
+  stat_critical_damage: 10, stat_critical_chance: 12, stat_armor: 3, stat_damage: 4, stat_healing: 0, stat_health: 0, stat_stamina: 0, stat_avoidance: 5, ...over,
 });
 const config = (username: string, over: Row = {}): Row => ({
   id: 1, username, fps: 60, music_volume: 50, effects_volume: 50, muted: 0, hotbar_config: null, inventory_config: null, ...over,
@@ -605,7 +605,7 @@ describe("a write to an account", () => {
 describe("a player's stats", () => {
   const SHAPE = {
     health: 80, max_health: 100, total_max_health: 100, stamina: 60, max_stamina: 100, total_max_stamina: 100, level: 1, xp: 40, max_xp: 100,
-    stat_critical_chance: 12, stat_critical_damage: 10, stat_armor: 3, stat_damage: 4, stat_health: 0, stat_stamina: 0, stat_avoidance: 5,
+    stat_critical_chance: 12, stat_critical_damage: 10, stat_armor: 3, stat_damage: 4, stat_healing: 0, stat_health: 0, stat_stamina: 0, stat_avoidance: 5,
   };
 
   test("are read once, in the shape they always had", async () => {
@@ -636,7 +636,7 @@ describe("a player's stats", () => {
 
   test("setBaseStats writes every column, and the next read has them", async () => {
     await player.getStats("pc_hero");
-    const next = { health: 90, max_health: 200, stamina: 70, max_stamina: 150, xp: 5, max_xp: 300, level: 7, stat_critical_damage: 20, stat_critical_chance: 21, stat_armor: 22, stat_damage: 23, stat_avoidance: 24 };
+    const next = { health: 90, max_health: 200, stamina: 70, max_stamina: 150, xp: 5, max_xp: 300, level: 7, stat_critical_damage: 20, stat_critical_chance: 21, stat_armor: 22, stat_damage: 23, stat_healing: 25, stat_avoidance: 24 };
     await player.setBaseStats("PC_Hero", next as any);
     expect(row("pc_hero", "stats")).toMatchObject(next);
     expect(await fromCache(() => player.getStats("pc_hero"))).toEqual({ ...next, total_max_health: 200, total_max_stamina: 150, stat_health: 0, stat_stamina: 0 });

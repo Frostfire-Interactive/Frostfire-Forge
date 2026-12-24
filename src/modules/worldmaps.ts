@@ -4,6 +4,7 @@ import crypto from "crypto";
 import log from "./logger";
 import { removeUnlistedWorlds } from "./mapmirror";
 import { leaveToSave } from "./mapsaves";
+import { findWalkParts, type WalkParts } from "./walkparts";
 import { cleanZonesLenient, zonesOfKind } from "./zones";
 import { isCopyKey, templateOf } from "../systems/dungeons/copykey";
 
@@ -74,6 +75,27 @@ export function getWorldMap(mapName: string): WorldMap | undefined {
   const name = mapName.replace(".json", "");
   // A dungeon copy (template~id) of a world plays on that world's collision, no-pvp zones and properties.
   return worlds.get(name) ?? (isCopyKey(name) ? worlds.get(templateOf(name)) : undefined);
+}
+
+/** The parts of each world's open ground (walkparts.ts), by its id; none until they have been read, a moment after it loads. */
+const walkParts = new Map<string, WalkParts>();
+const partsRead = new Map<string, number>();
+
+/** Reads a world's parts, on the side; one read again before it is done keeps the later one. */
+function readWalkParts(world: WorldMap): void {
+  const turn = (partsRead.get(world.id) ?? 0) + 1;
+  partsRead.set(world.id, turn);
+  findWalkParts(world.collision).then(
+    (parts) => { if (partsRead.get(world.id) === turn) walkParts.set(world.id, parts); },
+    (error) => log.warn(`World ${world.id}: the parts of its open ground could not be read: ${error?.message ?? error}`),
+  );
+}
+
+/** The part of its open ground a point (pixels) of a world is in, or null when it is not known: on a map that is no world, or not read yet. */
+export function walkPartAt(mapName: string, x: number, y: number): number | null {
+  const world = getWorldMap(String(mapName ?? ""));
+  if (!world || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return walkParts.get(world.id)?.near(Math.floor(x / world.tileWidth), Math.floor(y / world.tileHeight)) ?? null;
 }
 
 function isPositiveInt(value: unknown): value is number {
@@ -202,8 +224,6 @@ function openWorld(dir: string, id: string): WorldMap {
         ...(manifest.summoningStones ? { summoningStones: manifest.summoningStones } : {}),
         // the named zones drawn in the map editor (zone text and music, modules/zones.ts), sent to the client with the map
         zones,
-        // the cave systems of an underworld, as rectangles in tiles (sent to the client with the map)
-        ...(Array.isArray(manifest.sections) ? { sections: manifest.sections } : {}),
         // the desert zones, as outlines in tiles: a sandstorm is only drawn inside them (sent to the client with the map)
         ...(deserts.length ? { deserts } : {}),
         // the snow zones, the same way: a blizzard is only drawn inside them
@@ -231,6 +251,7 @@ export function loadWorldMaps(mapDir: string, tiledMapNames: Set<string>): World
     try {
       const world = openWorld(path.join(mapDir, entry.name), id);
       worlds.set(id, world);
+      readWalkParts(world);
       log.debug(`Loaded world: ${entry.name} (${world.width} x ${world.height} tiles)`);
     } catch (error: any) {
       log.error(`World ${entry.name} skipped: ${error?.message ?? error}`);
@@ -247,6 +268,7 @@ export async function addWorldMap(id: string): Promise<WorldMap> {
   for (const synced of await syncWorldMaps(worldsDir)) if (synced !== id) changedElsewhere.add(synced);
   const world = openWorld(path.join(worldsDir, `${id}.world`), id);
   worlds.set(id, world);
+  readWalkParts(world);
   return world;
 }
 
@@ -260,6 +282,7 @@ export async function refreshWorldMap(mapName: string): Promise<void> {
   const fresh = openWorld(dir, world.id);
   world.collision.adopt(fresh.collision);
   world.nopvp.adopt(fresh.nopvp);
+  readWalkParts(world);
   // the world as the asset server holds it is now in place: a change of it left to this save is taken in
   changedElsewhere.delete(world.id);
   // a new version has clients drop the chunks they kept of the old one
@@ -416,6 +439,7 @@ export async function checkWorldChanges(): Promise<WorldMap[]> {
         const fresh = openWorld(dir, id);
         world.collision.adopt(fresh.collision);
         world.nopvp.adopt(fresh.nopvp);
+        readWalkParts(world);
         world.map.data = fresh.map.data;
         if (world.properties) {
           const { warps, graveyards } = warpsAndGraveyardsOf(manifest);

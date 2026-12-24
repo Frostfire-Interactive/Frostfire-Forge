@@ -148,13 +148,13 @@ describe("what tells the other nodes", () => {
   });
 
   test("not a reading of the real weather: every node reads its own", () => {
-    const api = cut(receiver, "void weatherApi.startWeatherApi(", /\n}, \(utcOffset\)/);
+    const api = cut(receiver, "void weatherApi.startWeatherApi(", /\n}, \(\) => showClockHere\(\)\);/);
     expect(api).toContain("showWeatherHere(world.name, weatherApi.WEATHER_API, row)");
     expect(api).not.toContain("weatherBridge.show(");
   });
 
   test("/weather, whose random settles on the stretch's weather as everywhere else", () => {
-    const command = cut(receiver, `case "WEATHER": {`, /\n {10}case "GIVE": \{/);
+    const command = cut(receiver, `case "WEATHER": {`, /\n {10}case "TIME": \{/);
     expect(command).toContain(`tellPeers("weather", { world: currentMapName, set: weatherName })`);
     expect(command).toContain("settledPick(");
     expect(command).not.toContain("randomPick(");

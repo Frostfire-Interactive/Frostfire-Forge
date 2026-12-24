@@ -16,7 +16,7 @@ const fn = (header: string) => cut(receiver, header, /\n}\r?\n/) + "\n}";
 const withNames = (names: string[], code: string): ((given: Record<string, any>) => any) =>
   new Function(`"use strict";\n${transpiler.transformSync(`function make({ ${names.join(", ")} }: any) { ${code} }`)}\nreturn make;`)();
 
-function here() {
+function here(holding: string[] = []) {
   const sent: Record<string, any[]> = { p1: [], p2: [], q1: [] };
   const players: Record<string, any> = {
     p1: { id: "p1", map: "m", wt: { id: "p1", readyState: 1 } },
@@ -27,6 +27,8 @@ function here() {
   return {
     sent,
     markers: () => markers,
+    playersHoldingNpc: () => holding,
+    playerCache: { get: (id: string) => players[id] },
     filterPlayersByMap: (map: string) => Object.values(players).filter((p) => p.map === map),
     packetManager: { npcUpdated: (npc: any) => ({ updated: npc.id }), npcRemoved: (id: number) => ({ removed: id }) },
     sendPacket: (wt: any, packet: any) => sent[wt.id].push(packet),
@@ -35,13 +37,19 @@ function here() {
 }
 
 describe("an NPC change shown here", () => {
-  const make = withNames(["filterPlayersByMap", "packetManager", "sendPacket", "resendMapMarkers"], fn("function npcChangeHere(") + "\nreturn npcChangeHere;");
+  const make = withNames(["filterPlayersByMap", "playersHoldingNpc", "playerCache", "packetManager", "sendPacket", "resendMapMarkers"], fn("function npcChangeHere(") + "\nreturn npcChangeHere;");
 
   test("an NPC added or changed, to the players of its map", () => {
     const world = here();
     make(world)({ map: "m", updated: { id: 5 } });
     expect(world.sent).toEqual({ p1: [{ updated: 5 }], p2: [{ updated: 5 }], q1: [] });
     expect(world.markers()).toBe(0);
+  });
+
+  test("and, once each, to those on another map who hold it: its path goes there", () => {
+    const world = here(["p1", "q1", "gone"]);
+    make(world)({ map: "m", updated: { id: 5 } });
+    expect(world.sent).toEqual({ p1: [{ updated: 5 }], p2: [{ updated: 5 }], q1: [{ updated: 5 }] });
   });
 
   test("an NPC deleted, and the markers sent again when it was an inn or a shop", () => {

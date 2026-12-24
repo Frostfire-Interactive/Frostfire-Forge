@@ -34,9 +34,6 @@ export function canUseEditor(player: any): boolean {
   return permissions.some((p) => p === EDITOR_PERMISSION || p === EDITOR_WILDCARD || p === "server.*");
 }
 
-/** Results per search. Editors search rather than browse, so this stays small. */
-export const SEARCH_LIMIT = 50;
-
 export interface ItemEditorData {
   types: string[];
   qualities: string[];
@@ -50,7 +47,7 @@ export interface ItemEditorData {
   itemCount: number;
 }
 
-/** The editor opens with no items: they are fetched by search. */
+/** What the editor opens with. The items follow, when it asks for them (searchItems). */
 export async function buildEditorData(): Promise<ItemEditorData> {
   const items = ((await assetCache.get("items")) || []) as Item[];
   const [icons, spriteSheets] = await Promise.all([listIcons(), listSpriteSheets()]);
@@ -68,34 +65,13 @@ export async function buildEditorData(): Promise<ItemEditorData> {
 export interface ItemSearchResult {
   query: string;
   items: Item[];
-  /** Matches beyond the ones returned, so the editor can say "narrow it down". */
-  truncated: number;
 }
 
-export async function searchItems(rawQuery: unknown, exactName?: string | null): Promise<ItemSearchResult> {
+/** The items whose name holds `rawQuery`, by name; all of them for an empty one. */
+export async function searchItems(rawQuery: unknown): Promise<ItemSearchResult> {
   const query = String(rawQuery ?? "").trim().toLowerCase();
   const all = ((await assetCache.get("items")) || []) as Item[];
-  if (!query) {
-    // Still return a named item so a freshly saved one can stay selected.
-    const exact = exactName ? all.filter((i) => i.name.toLowerCase() === exactName.toLowerCase()) : [];
-    return { query: "", items: exact, truncated: 0 };
-  }
-
-  const matches = all
-    .filter((i) => i.name.toLowerCase().includes(query))
-    .sort((a, b) => {
-      // Names that start with the query are what the user usually means.
-      const aStarts = a.name.toLowerCase().startsWith(query);
-      const bStarts = b.name.toLowerCase().startsWith(query);
-      if (aStarts !== bStarts) return aStarts ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    });
-
-  return {
-    query,
-    items: matches.slice(0, SEARCH_LIMIT),
-    truncated: Math.max(0, matches.length - SEARCH_LIMIT),
-  };
+  return { query, items: all.filter((i) => i.name.toLowerCase().includes(query)).sort((a, b) => a.name.localeCompare(b.name)) };
 }
 
 const num = (v: any): number | null => {
@@ -125,6 +101,7 @@ export function normalizeItem(input: any): Item {
     icon: input?.icon ? String(input.icon) : null,
     stat_armor: num(input?.stat_armor),
     stat_damage: num(input?.stat_damage),
+    stat_healing: num(input?.stat_healing),
     stat_critical_chance: num(input?.stat_critical_chance),
     stat_critical_damage: num(input?.stat_critical_damage),
     stat_health: num(input?.stat_health),
@@ -192,7 +169,7 @@ export function validateItem(input: any, existingNames: Set<string>, originalNam
 }
 
 const COLUMNS = [
-  "name", "quality", "type", "description", "icon", "stat_armor", "stat_damage",
+  "name", "quality", "type", "description", "icon", "stat_armor", "stat_damage", "stat_healing",
   "stat_critical_chance", "stat_critical_damage", "stat_health", "stat_stamina",
   "stat_avoidance", "level_requirement", "equipable", "equipment_slot",
   "sell_price", "buy_price",
@@ -201,7 +178,7 @@ const COLUMNS = [
 ];
 
 const values = (item: Item) => [
-  item.name, item.quality, item.type, item.description, item.icon, item.stat_armor, item.stat_damage,
+  item.name, item.quality, item.type, item.description, item.icon, item.stat_armor, item.stat_damage, item.stat_healing ?? null,
   item.stat_critical_chance, item.stat_critical_damage, item.stat_health, item.stat_stamina,
   item.stat_avoidance, item.level_requirement, item.equipable ? 1 : 0, item.equipment_slot,
   item.sell_price ?? 1, item.buy_price ?? 0,
@@ -284,7 +261,7 @@ export async function handleEditorPacket(type: string, data: any): Promise<Edito
       return { kind: "data", data: await buildEditorData() };
 
     case "ITEM_EDITOR_SEARCH":
-      return { kind: "search", data: await searchItems(data?.query, data?.name) };
+      return { kind: "search", data: await searchItems(data?.query) };
 
     case "ITEM_EDITOR_SAVE": {
       const items = ((await assetCache.get("items")) || []) as Item[];

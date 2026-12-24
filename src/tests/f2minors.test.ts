@@ -364,21 +364,3 @@ describe("M4: a failed stream write closes the connection once, with 1011", () =
     expect(unhandled).toEqual([]);
   });
 });
-
-// ---------------------------------------------------------------------- M7
-
-describe("M7: the node-debug comments say any logged-in player gets the table", () => {
-  const nodedebug = read("cluster", "nodedebug.ts").replaceAll("\r\n", "\n");
-  const editors = read("socket", "handlers", "editors.ts");
-
-  test("DebugAsker has no isAdmin", () => {
-    expect(nodedebug).not.toContain("isAdmin");
-    expect(nodedebug).toMatch(/export interface DebugAsker \{\n  location\?:/);
-  });
-
-  test("no comment calls the request or the overlay an admin's", () => {
-    expect(nodedebug).not.toContain("an admin's CLUSTER_DEBUG");
-    expect(nodedebug).not.toContain("Not an admin");
-    expect(editors).not.toContain("The admin's \"Cluster Nodes\"");
-  });
-});

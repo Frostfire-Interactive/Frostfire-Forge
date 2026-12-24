@@ -51,7 +51,7 @@ if (!INNER) {
   const receiverStandIn: Record<string, any> = {
     ...(await exportsOf("../socket/receiver.ts")),
     default: async () => {},
-    NPC_INTERACT_RADIUS: 120,
+    npcReach: () => 120,
     isQuestRateLimited: () => limited,
     isTrading: () => false,
     subscriptionLocked: () => false,

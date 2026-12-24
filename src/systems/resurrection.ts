@@ -63,6 +63,7 @@ export function applySicknessToStats(stats: any, player?: any): any {
   );
   for (const key of [
     "stat_damage",
+    "stat_healing",
     "stat_armor",
     "stat_critical_chance",
     "stat_critical_damage",

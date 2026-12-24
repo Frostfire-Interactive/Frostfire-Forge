@@ -1,7 +1,7 @@
 import log from "../modules/logger";
 import { getIconUrl } from "../modules/spriteSheetManager";
 import assetCache from "../services/assetCache";
-import lootTable from "./lootTable";
+import lootTable, { GEAR_MIN_MAX } from "./lootTable";
 
 /** The /loottable command's own rule: one of these, in the permissions copied at login. */
 export const EDITOR_PERMISSIONS = ["admin.loot", "admin.*"];
@@ -80,6 +80,16 @@ const CHANGES: Record<string, (data: any) => Promise<Outcome>> = {
     // create() answers null for a name that is taken (and for none, which was refused above).
     if ((await lootTable.create(name)) === null) return refuse(`A loot table named "${name}" already exists.`);
     return { errors: [], created: name };
+  },
+
+  async LOOT_EDITOR_SET_GEAR(data) {
+    const id = idOf(data?.id);
+    const gearMin = data?.gearMin;
+    if (id === null) return refuse(NO_TABLE);
+    if (!Number.isInteger(gearMin) || gearMin < 0 || gearMin > GEAR_MIN_MAX) return refuse(`The guaranteed gear must be a whole number from 0 to ${GEAR_MIN_MAX}.`);
+    if (!(await lootTable.get(id))) return refuse(GONE_TABLE);
+    await lootTable.setGearMin(id, gearMin);
+    return made;
   },
 
   async LOOT_EDITOR_DELETE_TABLE(data) {

@@ -7,6 +7,7 @@ import { atomically } from "../services/batch";
 import { cannotLearn, knows, learn, recipeById, recipes, type Recipe } from "./crafting";
 import currency, { coinsOf, coinsWorth } from "./currency";
 import { setting } from "./gamesettings/store";
+import { npcSpot } from "./npcwalk";
 import { Refused, cannotTrain, heldBy, professionById, professions, trainNeeds, trainRank, type Need, type Profession } from "./professions";
 import { capOf } from "./skillrules";
 
@@ -48,8 +49,9 @@ export function cannotTrainWith(player: any, npc: Npc | null | undefined): strin
   if (player?.isDead || player?.isGhost) return "You cannot train while dead.";
   const position = player?.location?.position;
   const [x, y] = typeof position === "string" ? position.split(",").map(Number) : [Number(position?.x), Number(position?.y)];
-  const near = Math.hypot(x! - Number(npc.position?.x), y! - Number(npc.position?.y)) <= trainerRange();
-  return near && mapName(player?.location?.map) === mapName(npc.map) ? null : "You are too far from that trainer.";
+  const there = npcSpot(npc);
+  const near = Math.hypot(x! - there.x, y! - there.y) <= trainerRange();
+  return near && mapName(player?.location?.map) === there.map ? null : "You are too far from that trainer.";
 }
 
 const ranksTaught = (npc: Trainer, profession: Profession) => Math.min(npc.trainer_ranks ?? profession.ranks.length, profession.ranks.length);

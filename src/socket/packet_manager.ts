@@ -17,6 +17,7 @@ import { clientSettings } from "../systems/gamesettings/store";
 import { shownStats, withShownStats } from "../systems/xpshown";
 import { joinCreatureMoves } from "./creature_move_codec";
 import { clientMapName } from "../systems/dungeons/copykey";
+import type { BossSpot } from "../systems/creatures/copyspawn";
 import { inParty } from "./partystate.ts";
 
 // A copy's players, chests and ghosts are on the template map as the client knows it.
@@ -35,6 +36,9 @@ export interface AuctionView {
   /** Whether the player shown it is its seller. */
   own: boolean;
 }
+
+/** Particles as spells' packets carry them: by name, as the client has them whole (spellParticles). */
+const namesOf = (particles: any) => (Array.isArray(particles) ? particles.map((p) => (typeof p === "string" ? p : p?.name)).filter(Boolean) : particles);
 
 export const packetManager = {
   disconnect: (id: string) => {
@@ -133,6 +137,12 @@ export const packetManager = {
       )
     ] as any[];
   },
+  /** The particles spells show (systems/spellparticles.ts). Added to those the client has. */
+  spellParticles: (data: Particle[]) => {
+    return [
+      packet.encode(JSON.stringify({ type: "SPELL_PARTICLES", data })),
+    ] as any[];
+  },
   spells: (data: any) => {
     return [
       packet.encode(
@@ -204,11 +214,12 @@ export const packetManager = {
     ] as any[];
   },
   effects: (data: any) => {
+    const named = (list: any) => (Array.isArray(list) ? list.map((effect) => (effect?.particles ? { ...effect, particles: namesOf(effect.particles) } : effect)) : list);
     return [
       packet.encode(
         JSON.stringify({
           type: "EFFECTS",
-          data,
+          data: Array.isArray(data) ? named(data) : { ...data, effects: named(data?.effects) },
         }),
       )
     ] as any[];
@@ -288,10 +299,22 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "ITEM_COOLDOWN", data })),
     ] as any[];
   },
-  /** Where the inns, merchants, caves and houses of the map the player is on are (map px), for their minimap and world map. Sent on entering a map, and again when an NPC changes. */
-  mapMarkers: (data: { map: string; markers: Array<{ kind: "inn" | "merchant" | "cave" | "house"; x: number; y: number; name: string | null }> }) => {
+  /** Where the inns, merchants, caves, houses and dungeons of the map the player is on are (map px), for their minimap and world map. Sent on entering a map, and again when an NPC changes. */
+  mapMarkers: (data: { map: string; markers: Array<{ kind: "inn" | "merchant" | "cave" | "house" | "dungeon" | "entrance" | "exit"; x: number; y: number; name: string | null }> }) => {
     return [
       packet.encode(JSON.stringify({ type: "MAP_MARKERS", data: { ...data, map: forClient(data.map) } })),
+    ] as any[];
+  },
+  /** What the world map of the map the player is on names, whether its zones' names and borders are drawn, the picture uploaded for it (null: its own tiles are drawn), and the bosses of a dungeon. Sent with its markers, and again when any of them changes. */
+  worldMap: (data: { map: string; places: Array<{ name: string; x: number; y: number; size: "large" | "medium" | "small" }>; zones: boolean; picture: { width: number; height: number; version: string } | null; parent?: string | null; bosses?: BossSpot[] }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "WORLD_MAP", data: { ...data, map: forClient(data.map) } })),
+    ] as any[];
+  },
+  /** Where a player's party members are, each with a spot on every map they are shown on, and how soon to ask again (ms; 0: not). */
+  partyPlaces: (data: { members: Array<{ name: string; spots: Array<{ map: string; x: number; y: number }> }>; every: number }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "PARTY_PLACES", data })),
     ] as any[];
   },
   /** Every cooldown of the player is over (an admin reset them): spells, the spell lockout and items. */
@@ -459,6 +482,7 @@ export const packetManager = {
             isStealth: data.isStealth,
             isVanished: data.isVanished,
             isNoclip: data.isNoclip,
+            ...(data.bodySize ? { bodySize: data.bodySize } : {}),
             isDead: data.isDead || false,
             isGhost: data.isGhost || false,
             ghostTeleportPending: data.ghostTeleportPending || false,
@@ -908,11 +932,6 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "TORNADOES", data: { ...data, map: forClient(data.map) } })),
     ] as any[];
   },
-  collisionDebug: (data: { tileX: number; tileY: number }) => {
-    return [
-      packet.encode(JSON.stringify({ type: "COLLISION_DEBUG", data })),
-    ] as any[];
-  },
   toggleTileEditor: () => {
     return [
       packet.encode(JSON.stringify({ type: "TOGGLE_TILE_EDITOR", data: null })),
@@ -1010,7 +1029,7 @@ export const packetManager = {
     // Projectiles are only meaningful with an icon or particles to render
     if (!data?.icon && !Array.isArray(data?.particles)) return [];
     return [
-      packet.encode(JSON.stringify({ type: "PROJECTILE", data })),
+      packet.encode(JSON.stringify({ type: "PROJECTILE", data: data.particles ? { ...data, particles: namesOf(data.particles) } : data })),
     ] as any[];
   },
   groundAoeCasting: (data: any) => {
@@ -1281,6 +1300,27 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "MAILBOX_EDITOR_UPDATED", data })),
     ] as any[];
   },
+  /** Opens the world map editor (/worldmap), or closes it. */
+  toggleWorldMapEditor: () => {
+    return [
+      packet.encode(JSON.stringify({ type: "TOGGLE_WORLD_MAP_EDITOR", data: null })),
+    ] as any[];
+  },
+  worldMapEditorData: (data: any) => {
+    return [
+      packet.encode(JSON.stringify({ type: "WORLD_MAP_EDITOR_DATA", data })),
+    ] as any[];
+  },
+  worldMapEditorResult: (data: { ok: boolean; errors: string[]; fields?: Record<string, string>; name?: string | null; notes: string[]; action?: string; data: any }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "WORLD_MAP_EDITOR_RESULT", data })),
+    ] as any[];
+  },
+  worldMapEditorUpdated: (data: { by: string }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "WORLD_MAP_EDITOR_UPDATED", data })),
+    ] as any[];
+  },
   /** Gathering nodes coming into view (systems/gathering). */
   gatherNodeSpawn: (nodes: Array<{ id: number; x: number; y: number; item: string; icon: string | null; size: number; reach: number }>) => {
     return [
@@ -1380,6 +1420,12 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "PLAYER_COMBAT", data: { id: data.id, combat: !!data.combat } })),
     ] as any[];
   },
+  /** An admin changed the size they are drawn at (/zoom): 1 is the usual one. */
+  playerSize: (data: { id: string; size: number }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "PLAYER_SIZE", data })),
+    ] as any[];
+  },
   creatureCombatText: (data: any) => {
     return [
       packet.encode(JSON.stringify({ type: "CREATURE_COMBAT_TEXT", data })),
@@ -1407,7 +1453,8 @@ export const packetManager = {
     ] as any[];
   },
   /** An item taken from a corpse: the client says so with the name in its quality's colour. */
-  lootReceived: (data: { itemName: string; quantity: number; quality: string }) => {
+  /** An item or money that came to the player: the client adds a row to its loot list. */
+  lootReceived: (data: { itemName: string; quantity: number; quality: string; icon: string | null } | { copper: number }) => {
     return [
       packet.encode(JSON.stringify({ type: "LOOT_RECEIVED", data })),
     ] as any[];
@@ -1417,7 +1464,7 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "CREATURE_XP", data })),
     ] as any[];
   },
-  creatureCast: (data: { id: number; spell: string; durationMs: number; targetId: string }) => {
+  creatureCast: (data: { id: number; spell: string; durationMs: number; targetId: string; areas?: unknown[]; warning?: string; particles?: string[] }) => {
     return [
       packet.encode(JSON.stringify({ type: "CREATURE_CAST", data })),
     ] as any[];
@@ -1425,6 +1472,11 @@ export const packetManager = {
   creatureCastEnd: (data: { id: number; spell: string; result: "success" | "interrupted" | "failed" }) => {
     return [
       packet.encode(JSON.stringify({ type: "CREATURE_CAST_END", data })),
+    ] as any[];
+  },
+  creatureGround: (data: { id: number; ground: number; over?: boolean; [area: string]: unknown }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "CREATURE_GROUND", data })),
     ] as any[];
   },
   creatureAuras: (data: { id: number; auras: any[] }) => {
@@ -1802,11 +1854,6 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "CREATURE_DEBUG", data })),
     ] as any[];
   },
-  clusterDebugData: (data: Record<string, unknown>) => {
-    return [
-      packet.encode(JSON.stringify({ type: "CLUSTER_DEBUG_DATA", data })),
-    ] as any[];
-  },
   creatureTargeted: (data: { id: number }) => {
     return [
       packet.encode(JSON.stringify({ type: "CREATURE_TARGETED", data })),
@@ -1820,7 +1867,7 @@ export function observerStats(stats: any): Record<string, number> {
     total_max_health: stats.total_max_health,
     total_max_stamina: stats.total_max_stamina,
   };
-  for (const key of ["level", "stat_damage", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance", "absorbtion"]) {
+  for (const key of ["level", "stat_damage", "stat_healing", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance", "absorbtion"]) {
     if (stats[key] !== undefined) out[key] = stats[key];
   }
   return out;

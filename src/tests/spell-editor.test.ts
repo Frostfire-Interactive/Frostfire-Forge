@@ -379,7 +379,7 @@ describe("effect validation", () => {
       { type: "vanish", duration: 0 },
       { type: "interrupt", duration: 3 },
       { type: "visual", duration: 5, target_particles: "Frost Mist" },
-      { type: "taunt", duration: 0 },
+      { type: "taunt", duration: 0, value: 50 },
       { type: "feign_death" },
       { type: "threat", value: -100 },
     ];
@@ -413,6 +413,7 @@ describe("effect validation", () => {
       [{ type: "visual", duration: 0 }, "duration"],
       [{ type: "visual", duration: 5, target_particles: "sparkle" }, "target_particles"],
       [{ type: "taunt", duration: "long" }, "duration"],
+      [{ type: "taunt", duration: 3, value: -1 }, "value"],
       [{ type: "threat", value: -101 }, "value"],
     ];
     for (const [effect, field] of bad) {
@@ -700,10 +701,10 @@ describe("saving", () => {
 
     await act(ADMIN, "SPELL_EDITOR_SAVE", spell({ name: "frost_bolt", originalName: "frost_bolt", damage: 30, cooldown: 4, icon: "frost_bolt" }));
 
-    expect(hero.sent.map((p) => p.type)).toEqual(["SPELLS"]);
-    expect(hero.sent[0].data.frost_bolt).toMatchObject({ damage: 30, cooldown: 4 });
+    expect(hero.sent.map((p) => p.type)).toEqual(["SPELL_PARTICLES", "SPELLS"]);
+    expect(hero.sent[1].data.frost_bolt).toMatchObject({ damage: 30, cooldown: 4 });
     expect(hero.live.learnedSpells.frost_bolt).toMatchObject({ damage: 30, cooldown: 4 });
-    expect(bystander.sent).toEqual([]);
+    expect(bystander.sent.map((p) => p.type)).toEqual(["SPELL_PARTICLES"]); // (they see it cast)
   });
 });
 

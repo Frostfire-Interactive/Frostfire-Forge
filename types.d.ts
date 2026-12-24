@@ -243,6 +243,16 @@ declare interface Particle {
   /** How it is drawn over what is behind it: "light" (the default) adds its light, "normal" lays its colour over it, so it
    *  shows on bright ground too (smoke over snow). An image is always laid over. */
   blend?: "light" | "normal";
+  /** The color it has at the end of its life, reached little by little; null = the one it starts with. */
+  color_end?: Nullable<string>;
+  /** Its size at the end of its life, in px; 0 = the one it starts with. */
+  size_end?: number;
+  /** How unsteady it is, 0 to 1, as a flame is: it sways, and the light it gives rises and falls. */
+  flicker?: number;
+  /** How much of the dark the light on the ground lifts, 0 to 1, over the tint every glow gives it. */
+  ground_light?: number;
+  /** The share of its life it takes to appear, 0 to 1; 0 = it is there at once. */
+  fade_in?: number;
 }
 
 type NullablePlayer = Player | null;
@@ -264,6 +274,8 @@ declare interface Item {
   icon: Nullable<string>;
   stat_armor: Nullable<number>;
   stat_damage: Nullable<number>;
+  /** Added to the wearer's heals (Damage adds nothing to them). */
+  stat_healing?: Nullable<number>;
   stat_critical_chance: Nullable<number>;
   stat_critical_damage: Nullable<number>;
   stat_health: Nullable<number>;
@@ -333,10 +345,18 @@ declare interface Icon {
   data: Buffer;
 }
 
-/** One stop on a walking NPC's path, in pixels, and how long it waits there in ms. */
-declare interface NpcWalkPoint { x: number; y: number; wait: number }
-/** A walking NPC's path: a loop of points walked at `speed` pixels a second. */
-declare interface NpcWalk { speed: number; points: NpcWalkPoint[] }
+/**
+ * One stop on a walking NPC's path, in pixels, and how long it waits there in ms. `map` names the map it is on when that
+ * is not the NPC's own: an NPC goes from a point to one on another map at once, as through a door.
+ */
+declare interface NpcWalkPoint { x: number; y: number; wait: number; map?: string }
+/**
+ * A walking NPC's path: a loop of points walked at `speed` pixels a second. With a `night` it is where the NPC is by day:
+ * at the night hour it walks `way`, from its first point to the first of the night's points, spends the night on those,
+ * and comes back the same way in the morning (systems/npcroutine.ts). With one point it stands there, facing `face`.
+ */
+declare interface NpcWalk { speed: number; points: NpcWalkPoint[]; face?: string; night?: NpcNight }
+declare interface NpcNight { way: NpcWalkPoint[]; points: NpcWalkPoint[]; face?: string }
 
 declare interface Npc {
   id: Nullable<number>;
@@ -413,6 +433,7 @@ declare interface StatsData {
   stat_critical_chance: number;
   stat_armor: number;
   stat_damage: number;
+  stat_healing: number;
   stat_health: number;
   stat_stamina: number;
   stat_avoidance: number;
@@ -777,6 +798,7 @@ declare interface PlayerEditorStats {
   stamina: number;
   max_stamina: number;
   stat_damage: number;
+  stat_healing: number;
   stat_armor: number;
   stat_critical_chance: number;
   stat_critical_damage: number;

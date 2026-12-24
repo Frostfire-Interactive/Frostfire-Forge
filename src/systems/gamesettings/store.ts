@@ -4,8 +4,10 @@
 import query from "../../controllers/sqldatabase";
 import assetCache from "../../services/assetCache";
 import log from "../../modules/logger";
-import { MAX_XP_VALUE, SETTINGS, defOf, validateValue, type SettingContext } from "./registry";
+import { MAX_XP_VALUE, SETTINGS, defOf, parseColors, validateValue, type SettingContext } from "./registry";
 import { compileFormula } from "./formula";
+import { clockOffsetSeconds } from "../gameclock";
+import type { RoutineHours } from "../npcroutine";
 
 export type Row = { setting_key: string; value: string; updated_by: string | null; updated_at: number };
 
@@ -162,7 +164,7 @@ function apply(rows: Row[]): void {
   numbersTaken = true;
   ctx.maxLevel = Number(nextValues.maxLevel) || 0;
   for (const d of SETTINGS) if (d.kind === "formula") take(d.key);
-  for (const d of SETTINGS) if (d.kind === "sheet") take(d.key);
+  for (const d of SETTINGS) if (d.kind !== "number" && d.kind !== "formula") take(d.key);
 
   values = nextValues;
   formulas = nextFormulas;
@@ -248,6 +250,7 @@ export function setting(key: string): number {
   if (!def) throw new Error(`Unknown game setting "${key}".`);
   if (def.kind === "formula") throw new Error(`Game setting "${key}" is a formula; use formula().`);
   if (def.kind === "sheet") throw new Error(`Game setting "${key}" is a sprite sheet; use sheetSetting().`);
+  if (def.kind !== "number") throw new Error(`Game setting "${key}" is text; use textSetting().`);
   return Number(values[key] ?? def.default);
 }
 
@@ -255,6 +258,13 @@ export function setting(key: string): number {
 export function sheetSetting(key: string): string {
   const def = defOf(key);
   if (!def || def.kind !== "sheet") throw new Error(`Game setting "${key}" is not a sprite sheet.`);
+  return String(values[key] ?? def.default);
+}
+
+/** A setting that is words or a color: its text as it was saved. */
+export function textSetting(key: string): string {
+  const def = defOf(key);
+  if (!def || (def.kind !== "text" && def.kind !== "color" && def.kind !== "colors")) throw new Error(`Game setting "${key}" is not text.`);
   return String(values[key] ?? def.default);
 }
 
@@ -324,11 +334,52 @@ export async function resetSetting(key: string, _by: string): Promise<boolean> {
   return true;
 }
 
-export const clientSettings = (): { walkSpeed: number; mountSpeedMultiplier: number; ghostSpeedMultiplier: number; chatMaxLength: number } => ({
+/** When NPCs with a routine begin their day and their night, on which clock (systems/npcroutine.ts). */
+export const npcHours = (): RoutineHours => ({
+  day: setting("npcDayHour"), night: setting("npcNightHour"), spread: setting("npcHourSpread"), utcOffset: clockOffsetSeconds(),
+});
+
+/** The names and colors the client draws with (its gamelooks.ts). */
+export interface GameLooks {
+  healerName: string;
+  /** The color of each kind of icon on the maps. */
+  icons: Record<"dungeon" | "raid" | "house" | "cave" | "inn" | "merchant", string>;
+  /** The color the world map paints zones of a kind in. */
+  zoneKinds: Record<string, string>;
+}
+
+export const gameLooks = (): GameLooks => {
+  const kinds = parseColors(textSetting("mapZoneColors"));
+  return {
+    healerName: textSetting("spiritHealerName"),
+    icons: {
+      dungeon: textSetting("mapDungeonColor"), raid: textSetting("mapRaidColor"), house: textSetting("mapHouseColor"),
+      cave: textSetting("mapCaveColor"), inn: textSetting("mapInnColor"), merchant: textSetting("mapMerchantColor"),
+    },
+    zoneKinds: kinds.ok ? kinds.colors : {},
+  };
+};
+
+export const clientSettings = (): {
+  walkSpeed: number; mountSpeedMultiplier: number; ghostSpeedMultiplier: number; chatMaxLength: number; npcHours: RoutineHours; looks: GameLooks;
+  lootListSeconds: number; lootListRows: number; effectParticlesMax: number; shadows: { day: number; night: number; lights: number; length: number; softness: number };
+  zoom: { farthest: number; farthestTouch: number; closest: number }; nameSize: { screen: number; touch: number }; npcReach: number;
+  drag: { lift: number; wiggle: number; sway: number };
+} => ({
   walkSpeed: setting("walkSpeed"),
   mountSpeedMultiplier: setting("mountSpeedMultiplier"),
   ghostSpeedMultiplier: setting("ghostSpeedMultiplier"),
   chatMaxLength: setting("chatMaxLength"),
+  npcHours: npcHours(),
+  looks: gameLooks(),
+  lootListSeconds: setting("lootListSeconds"),
+  lootListRows: setting("lootListRows"),
+  effectParticlesMax: setting("effectParticlesMax"),
+  shadows: { day: setting("shadowDay"), night: setting("shadowNight"), lights: setting("shadowLights"), length: setting("shadowLength"), softness: setting("shadowSoftness") },
+  zoom: { farthest: setting("zoomFarthest"), farthestTouch: setting("zoomFarthestTouch"), closest: setting("zoomClosest") },
+  nameSize: { screen: setting("nameSize"), touch: setting("nameSizeTouch") },
+  npcReach: setting("npcReach"),
+  drag: { lift: setting("dragLift"), wiggle: setting("dragWiggle"), sway: setting("dragSway") },
 });
 
 values = defaultValues();

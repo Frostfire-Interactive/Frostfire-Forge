@@ -413,7 +413,7 @@ describe("player editor snapshot", () => {
         level: Number(data.stats.level) || 1, xp: Number(data.stats.xp) || 0, max_xp: Number(data.stats.max_xp) || 0,
         health: Number(data.stats.health) || 0, max_health: Number(data.stats.max_health) || 0,
         stamina: Number(data.stats.stamina) || 0, max_stamina: Number(data.stats.max_stamina) || 0,
-        stat_damage: Number(data.stats.stat_damage) || 0, stat_armor: Number(data.stats.stat_armor) || 0,
+        stat_damage: Number(data.stats.stat_damage) || 0, stat_healing: Number(data.stats.stat_healing) || 0, stat_armor: Number(data.stats.stat_armor) || 0,
         stat_critical_chance: Number(data.stats.stat_critical_chance) || 0, stat_critical_damage: Number(data.stats.stat_critical_damage) || 0,
         stat_avoidance: Number(data.stats.stat_avoidance) || 0,
       });

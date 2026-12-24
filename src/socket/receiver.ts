@@ -35,6 +35,8 @@ export const currentTargetMap = new Map<string, string | null>();
 
 // Track who is being dragged by whom (draggedPlayerId -> adminId)
 export const draggedPlayersMap = new Map<number, number>();
+/** Whether an admin is dragging the player: they do not walk until put down. */
+export const isDragged = (id: number | string): boolean => draggedPlayersMap.has(id as number) || draggedPlayersMap.has(Number(id));
 
 // Track active tile editors per map (mapName -> Set<playerId>)
 export const chatRateLimit = new Map<number, number[]>();
@@ -43,8 +45,11 @@ export const chatRateLimit = new Map<number, number[]>();
 const questRateLimit = new Map<string, number[]>();
 const QUEST_RATE_MAX = 5;
 const QUEST_RATE_WINDOW = 3000;
-/** Must be within this distance (px) to talk to an NPC. Matches loot chests. */
-export const NPC_INTERACT_RADIUS = 120;
+/** The client offers to talk within the npcReach game setting. A little more is taken here: the NPC may be walking, and the
+ *  player is a moment further on than the server knows. */
+const NPC_REACH_SLACK = 16;
+/** Must be within this distance (px) to talk to an NPC. */
+export const npcReach = (): number => setting("npcReach") + NPC_REACH_SLACK;
 
 registerExploreHooks();
 registerLevelUpHook();
@@ -1117,6 +1122,10 @@ async function triedIt(who: any, { activity, profession, failed, gives }: Attemp
   // it is written: achievements count it (systems/achievements), whatever the re-read below does
   if (!failed) listener.emit(Events.ACTIVITY_COMPLETED, { player: who, activity: activity.name, profession: profession?.name ?? null, items: gives });
   for (const message of messages) tell(who, message);
+  // (what is reeled in on a line is shown by the client as it lands)
+  if (!failed && who.wt && !activity.steps.some((step) => step.kind === "line")) {
+    sendPacket(who.wt, await itemsReceived(gives.map(({ item, quantity }) => ({ itemName: item, quantity }))));
+  }
   const slot = written?.broke?.slot;
   if (slot) {
     await playerEditor.pushEquipment(who, slot, null);
@@ -1264,18 +1273,20 @@ for (const event of [Events.PLAYER_LOGOUT, Events.PLAYER_DISCONNECT]) {
 listener.on(Events.FIXED_UPDATE, checkLines);
 listener.on(Events.FIXED_UPDATE, checkBars);
 
-async function sendMapMarkers(wt: any, map: unknown): Promise<void> {
+/** Which dungeons are raids, for the markers of `map`. */
+async function raidsOf(map: string): Promise<Raids> {
+  const raids = (await dungeonDefs.all()).filter((dungeon) => dungeon.type === "raid");
+  return { ids: new Set(raids.map((dungeon) => dungeon.id)), here: raids.some((dungeon) => dungeon.map === templateOf(map)) };
+}
+
+export async function sendMapMarkers(wt: any, map: unknown): Promise<void> {
   try {
     const name = String(map ?? "").replaceAll(".json", "");
     if (!wt || !name) return;
     const properties = await mapPropertiesOf(name);
     const npcs = await readNpcList();
-    // a world made of cave systems (the underworld): the warps between them are caves too
-    const world: any = getWorldMap(name);
-    const layout = Array.isArray(world?.map?.data?.sections)
-      ? { sections: world.map.data.sections, tileWidth: Number(world.tileWidth), tileHeight: Number(world.tileHeight) }
-      : null;
-    sendPacket(wt, packetManager.mapMarkers({ map: name, markers: keptMapMarkers(name, npcs, properties?.warps, (other) => !!getWorldMap(other), layout) }));
+    sendPacket(wt, packetManager.mapMarkers({ map: name, markers: keptMapMarkers(name, npcs, properties?.warps, (other) => !!getWorldMap(other), properties?.dungeonPortals, await raidsOf(name)) }));
+    await sendWorldMap(wt, name);
     await sendMailboxes(wt, name);
     await sendCraftStations(wt, name);
   } catch (error) {
@@ -1283,10 +1294,17 @@ async function sendMapMarkers(wt: any, map: unknown): Promise<void> {
   }
 }
 
-/** What the loader read of a map: its warps, among others. */
+/** What the loader read of a map: its warps, among others. A dungeon copy has its own: its ways out open when it is cleared. */
 async function mapPropertiesOf(name: string): Promise<any> {
-  return getWorldMap(name)?.properties
+  return (isCopyKey(name) ? undefined : getWorldMap(name)?.properties)
     ?? (((await readHeldList("mapProperties")) || []) as any[]).find((held) => String(held?.name ?? "").replaceAll(".json", "") === name);
+}
+
+/** Sends a player what a map's world map names, the picture uploaded for it, and a dungeon's bosses. */
+export async function sendWorldMap(wt: any, map: string): Promise<void> {
+  const { parentOf } = await import("./mapways");
+  const bosses = isCopyKey(map) || (await dungeonDefs.byMap(map)) ? creatures.dungeonBosses(map) : [];
+  sendPacket(wt, packetManager.worldMap({ ...(await worldMapEditor.worldMapOf(map)), parent: (await parentOf(map))?.map ?? null, bosses }));
 }
 
 /** Sends a player where the mailboxes of a map stand. */
@@ -1328,6 +1346,37 @@ export function mailboxEditorWorld(who: any): mailboxEditor.EditorWorld {
     mailboxesOf: (map) => mailboxesOf(map),
     isMap: async (map) => !!getWorldMap(map) || !!(await mapPropertiesOf(map)),
     maps: async () => (((await assetCache.get("maps")) || []) as any[]).map((held) => String(held?.name ?? "")),
+  };
+}
+
+/** The part of the largest packet a picture file may fill: it is sent as base64, a third longer, beside the places. */
+const PICTURE_SHARE = 0.7;
+
+/** What the world map editor is told of the world: the map its admin is on, which maps there are, and how large. */
+export function worldMapEditorWorld(who: any): worldMapEditor.EditorWorld {
+  // read once for each packet: every map is asked about
+  let held: Promise<Map<string, any>> | null = null;
+  const heldMaps = () => (held ??= (async () => new Map((((await assetCache.get("maps")) || []) as any[])
+    .map((one) => [String(one?.name ?? "").replaceAll(".json", ""), one?.data] as [string, any]).filter(([name]) => !isCopyKey(name))))());
+  return {
+    here: templateOf(standing(who).map.replaceAll(".json", "")),
+    isMap: async (map) => !!getWorldMap(map) || !!(await mapPropertiesOf(map)),
+    maps: async () => [...(await heldMaps()).keys()],
+    factsOf: async (map) => {
+      const { wayInto } = await import("./mapways");
+      const dungeon = await dungeonDefs.byMap(map);
+      const properties = (await heldMaps()).get(map)?.properties;
+      const inside = Array.isArray(properties) && properties.some((p: any) => p?.name === "interior" && p.value === true);
+      const kind = dungeon ? (dungeon.type === "raid" ? "raid" : "dungeon") : getWorldMap(map) ? "world" : inside ? "interior" : "map";
+      return { kind, title: dungeon?.name ?? null, way: await wayInto(map) };
+    },
+    places: (maps) => editorPlaces(maps),
+    sizeOf: async (map) => {
+      const data: any = getWorldMap(map)?.map.data ?? (await heldMaps()).get(map);
+      const width = Number(data?.width) * Number(data?.tilewidth), height = Number(data?.height) * Number(data?.tileheight);
+      return width > 0 && height > 0 ? { width, height } : null;
+    },
+    pictureMax: Math.floor(MAX_FRAME_BYTES * PICTURE_SHARE),
   };
 }
 
@@ -1395,11 +1444,17 @@ export async function resendMapMarkers(): Promise<void> {
 
 export type NpcChange = { map: string; updated?: Record<string, any>; removed?: number; markers?: boolean };
 
-/** Shows this node's players of the map an NPC edit. */
+/** Shows this node's players an NPC edit: those of its map, and those of another map its path goes to who hold it. */
 function npcChangeHere(change: NpcChange): void {
   const packet = change.updated ? packetManager.npcUpdated(change.updated as any) : packetManager.npcRemoved(Number(change.removed));
+  const shown = new Set<string>();
   for (const p of filterPlayersByMap(change.map)) {
+    shown.add(String(p.id));
     if (p.wt && p.wt.readyState === 1) sendPacket(p.wt, packet);
+  }
+  for (const id of playersHoldingNpc(Number(change.updated?.id ?? change.removed))) {
+    const wt = shown.has(String(id)) ? null : playerCache.get(id)?.wt;
+    if (wt && wt.readyState === 1) sendPacket(wt, packet);
   }
   if (change.markers) void resendMapMarkers();
 }
@@ -1496,7 +1551,7 @@ import cooldownManager from "../services/cooldownmanager";
 import effectManager from "../services/effectmanager";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import { checkMapChangesWhenFree, followAssetServerMapChanges, pollMapChanges, onMapsChanged, takeInWorldChange, type MapChange } from "../modules/assetloader";
-import { checkWorldChanges, getWorldMap } from "../modules/worldmaps";
+import { checkWorldChanges, getWorldMap, walkPartAt } from "../modules/worldmaps";
 import { onLeftChangeMissed } from "../modules/mapsaves";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../modules/https_servers.ts";
@@ -1507,6 +1562,8 @@ import "../systems/quests/log";
 import { trackRadiusPlayer } from "../systems/quests/objectives";
 import { markersFor } from "../systems/quests/markers";
 import { withRewardItems } from "../systems/quests/rewards";
+import { itemsReceived, withLootDetails } from "../systems/lootview";
+import { spellParticleList } from "../systems/spellparticles";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/quests/editor";
 import "../systems/friends";
@@ -1520,7 +1577,7 @@ import vendors, { cannotShop, readVendorItems, type VendorAnswer } from "../syst
 import consumables, { CONSUMABLE_COOLDOWN_MS } from "../systems/consumables";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/cooldowns";
-import { keptMapMarkers } from "../systems/mapmarkers";
+import { keptMapMarkers, type Raids } from "../systems/mapmarkers";
 import mail, { atMailbox, mailboxesOn, bodyMax, mailItemsMax, postageCopper, subjectMax, type Mailbox } from "../systems/mail";
 import { chatRateMax, chatRateWindow, chatTooLong, maxChatLength, maxCommandLength } from "../systems/chatlimits";
 export { chatRateMax, chatRateWindow, maxChatLength, maxCommandLength };
@@ -1540,7 +1597,7 @@ import "../systems/particles";
 import worlds from "../systems/worlds";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/npcs";
-import { syncNpcChunks, forgetNpcStream, readNpcList, readHeldList, forgetMapGeometry } from "../systems/npcStreaming";
+import { syncNpcChunks, forgetNpcStream, playersHoldingNpc, readNpcList, readHeldList, forgetMapGeometry } from "../systems/npcStreaming";
 import spellEffects, { registerSpellEffect, cancelEffect, setStunsForPlayer, setSlowsForPlayer } from "../systems/spelleffects";
 import dots from "../systems/dots";
 import { spellManaCost } from "../systems/spellmath";
@@ -1555,7 +1612,7 @@ import * as tiles from "../systems/activities/tiles";
 import type { Attempt, Written } from "../systems/activities/attempt";
 import { checkBars, forgetBar } from "./timingcast";
 import { castingLine, checkLines, dropLine, forgetLine, type LineNews } from "./linecast";
-import { setting, sheetSetting } from "../systems/gamesettings/store";
+import { clientSettings, setting, sheetSetting } from "../systems/gamesettings/store";
 import { HANDOFF_CLAIM_MS, sendStopEcho } from "./selfecho";
 import { castTile, type TileHooks } from "./tilecast";
 import { castAnywhere, castBody, type BodyHooks } from "./bodycast";
@@ -1578,6 +1635,7 @@ import { onPeerNews, tellPeers } from "../cluster/peernews";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/classeditor";
 import * as mailboxEditor from "../systems/mailboxeditor";
+import * as worldMapEditor from "../systems/worldmapeditor";
 import { CRAFT_COUNT_MAX, cannotUseStation, recipesAt, stationRange, stationsOn, type SkillGain } from "../systems/crafting";
 import { professionsView } from "../systems/professionsview";
 import { stationKinds, stationLabel, stationPicture } from "../systems/stationkinds";
@@ -1585,6 +1643,7 @@ import { castCraft, castingCraft, stopCraft, type CraftHooks } from "./craftcast
 import type * as professionEditor from "../systems/professioneditor";
 import classes from "../systems/classes";
 import * as weatherApi from "../systems/weatherapi";
+import * as gameClock from "../systems/gameclock";
 import * as tornadoes from "../systems/tornadoes";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/looteditor";
@@ -1633,6 +1692,8 @@ import { deliverToPlayer, hearDeliveries, isOnline, registerPlayerAction, runOnP
 import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
 import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
+import { editorPlaces } from "../systems/editorplaces";
+import { dungeonDefs, dungeonTitle } from "../systems/dungeons/definitions";
 import { applyPartyMembers, cacheIfHeld, clearParty, inParty as inPartyList } from "./partystate";
 import { clusterBlocks, clusterDirectory, clusterMapAdded, clusterNodes, clusterStore, useEngineHooks } from "../cluster/index";
 import { adoptOwnerEpoch } from "../cluster/ownerepoch";
@@ -1659,7 +1720,7 @@ import { invitations } from "../cluster/invitations";
 import { ghosts } from "../cluster/ghosts";
 import { askOwner, itemOwner, serveItems } from "../cluster/remoteitems";
 import { grantWrittenBefore, recordGrantWrite } from "../systems/grantwrites";
-import { bagRoom, formatMoney, takesSlotPerCopy, type LootError } from "../systems/creatures/kill";
+import { bagRoom, takesSlotPerCopy, type LootError } from "../systems/creatures/kill";
 import type { CorpseItem } from "../systems/creatures/loot";
 import type { SummonInvite } from "./summonstones";
 import { bareMap, entityById, mirrorByUsername, mirrorOwner, mirrorPlayers, mirrorsNearPoint, mirrorsOnLayerNear, playerLayer } from "../cluster/mirrors";
@@ -1810,6 +1871,7 @@ onPeerNews("weather", async (news: { world?: unknown; set?: unknown; shown?: unk
   if (typeof news.set === "string") {
     const existingWorld = worldsCache.find((w) => w.name === world);
     if (existingWorld) existingWorld.weather = news.set;
+    else worldsCache.push({ name: world, weather: news.set, players: 0 });
     resolvedWeatherCache.delete(world);
   }
   if (typeof news.shown === "string" && resolvedWeatherCache.has(world)) {
@@ -1828,11 +1890,21 @@ void weatherApi.startWeatherApi(async (row) => {
   } catch (error) {
     log.error(`Weather API: the reading could not be shown: ${error}`);
   }
-}, (utcOffset) => {
-  const time = packetManager.serverTime(utcOffset);
+}, () => showClockHere());
+
+/** Tells every player on this node the time of day, after it moved (/time, or the real weather's place). */
+export function showClockHere(): void {
+  // NPCs keep their hours by this clock too.
+  const packets = [...packetManager.serverTime(gameClock.shownOffsetSeconds()), ...packetManager.gameSettings(clientSettings())];
   for (const player of Object.values(playerCache.list()) as any[]) {
-    if (player?.wt && player.wt.readyState === 1) sendPacket(player.wt, time);
+    if (player?.wt && player.wt.readyState === 1) sendPacket(player.wt, packets);
   }
+}
+
+// /time on another node of the region.
+onPeerNews("clock", (news: { shift?: unknown }) => {
+  gameClock.setClockShift(news?.shift);
+  showClockHere();
 });
 
 async function waitForSpritesReady() {
@@ -2746,13 +2818,13 @@ export function constructMapMetadata(
     spawnY,
     direction,
     chunks: null,
-    warps: mapProps?.warps || null,
+    // each with the part of the world it comes out in, for the quest markers (systems/quests/places.ts)
+    warps: Array.isArray(mapProps?.warps) ? mapProps.warps.map((warp: any) => ({ ...warp, part: walkPartAt(warp?.map, Number(warp?.x), Number(warp?.y)) ?? undefined })) : mapProps?.warps || null,
     graveyards: mapProps?.graveyards || null,
     chests: mapProps?.chests || null,
     dungeonPortals: mapProps?.dungeonPortals || null,
     summoningStones: mapProps?.summoningStones || null,
     shadowLayerNames: mapProps?.shadowLayerNames || null,
-    sections: Array.isArray(map?.data?.sections) ? map.data.sections : null,
     // The desert zones of a world, as outlines in tiles (modules/worldmaps.ts): a sandstorm is only drawn inside them
     deserts: Array.isArray(map?.data?.deserts) ? map.data.deserts : null,
     // and its snow zones: a blizzard is only drawn inside them
@@ -2861,6 +2933,7 @@ export async function transitionPlayerToMap(
 
   const direction = newPosition.direction || updatedPlayer.location.position?.direction || "down";
   const mapMetadata = constructMapMetadata(newMapName, newPosition.x, newPosition.y, direction, maps, mapPropertiesCache);
+  mapMetadata.title = await dungeonTitle(newMapName);
   sendPacket(wt, loadMapPacket(wt, mapMetadata, null));
   creatures.resyncPlayer(player.id);
   // and its gathering nodes, which it clears the same way
@@ -2988,6 +3061,7 @@ export async function transitionPlayerToMap(
       isGuest: p.isGuest,
       isStealth: p.isStealth,
       isNoclip: p.isNoclip,
+      bodySize: p.bodySize,
       // A ghost changing map (out of a cave, or back to its body) stays one there, and keeps its body's marker.
       isDead: p.isDead || false,
       isGhost: p.isGhost || false,
@@ -3091,7 +3165,8 @@ export function releaseDraggedBy(adminId: string | number) {
 
     const draggedPlayer = playerCache.get(draggedId.toString());
     if (!draggedPlayer) continue;
-    const dragStopPacket = packetManager.dragPlayerStop({ id: draggedId, adminId });
+    const { x, y } = draggedPlayer.location.position;
+    const dragStopPacket = packetManager.dragPlayerStop({ id: draggedId, adminId, x, y });
     for (const p of filterPlayersByMap(draggedPlayer.location.map)) {
       if (p.wt && p.wt.readyState === 1) {
         sendPacket(p.wt, dragStopPacket);
@@ -3720,6 +3795,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       isAdmin: playerData.isAdmin,
       isStealth: playerData.isStealth,
       isNoclip: playerData.isNoclip,
+      bodySize: arrivalState?.bodySize,
       id: wt.data.id,
       userid: playerData.id,
       location: {
@@ -3823,6 +3899,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       maps,
       mapPropertiesCache
     );
+    mapMetadata.title = await dungeonTitle(String(spawnLocation?.map ?? ""));
     // The resumed walk's start, so the spawn below is built after the walk has begun (it reads `moving` and the pose).
     let resumedWalk: Promise<void> | null = null;
     if (resume) {
@@ -3893,7 +3970,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     }
     if (arrival) playerHandoff.landed(String(wt.data?.ticketToken ?? ""), "done_sent");
 
-    sendPacket(wt, packetManager.serverTime(weatherApi.utcOffsetSeconds()));
+    sendPacket(wt, packetManager.serverTime(gameClock.shownOffsetSeconds()));
 
     setTimeout(deferredStep(`The spawn of ${playerData.username}`, async () => {
 
@@ -3962,6 +4039,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
         isGuest: playerData.isGuest,
         isStealth: playerData.isStealth,
         isNoclip: playerData.isNoclip,
+        bodySize: currentPlayer.bodySize,
         isDead: currentPlayer.isDead || false,
         isGhost: currentPlayer.isGhost || false,
         mounted: currentPlayer.mounted === true,
@@ -4047,6 +4125,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       isStealth: p.isStealth,
       isVanished: p.isVanished,
           isNoclip: p.isNoclip,
+          bodySize: p.bodySize,
           isDead: p.isDead || false,
           isGhost: p.isGhost || false,
           ghostTeleportPending: p.ghostTeleportPending || false,
@@ -4280,6 +4359,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     sendPacket(wt, packetManager.bags(playerBags));
     sendPacket(wt, packetManager.collectables(collectablesWithIconUrls));
     sendPacket(wt, packetManager.spells(spellsWithSpriteUrls));
+    sendPacket(wt, packetManager.spellParticles(await spellParticleList()));
     void sendProfessionsOf({ wt, username: playerData.username })
       .catch((error) => log.error(`The professions of ${playerData.username} could not be sent: ${error}`));
     // Quest log + definitions so the client needs no second fetch, then markers.
@@ -4918,6 +4998,7 @@ export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: Sp
   const spellDamage = Number(spell.damage) || 0;
   const creatureEffects = new Set(["damage_over_time", "stun", "slow", "interrupt", "taunt", "threat"]);
   const hasCreatureEffects = Array.isArray(spell.effects) && spell.effects.some((e) => creatureEffects.has(e?.type));
+  const showsOnCreature = Array.isArray(spell.effects) && spell.effects.some((e) => e?.type === "visual");
   if (spellDamage < 0 || (spellDamage === 0 && !hasCreatureEffects)) return fail("invalid_target", "You can't cast that on this target.");
   if ((spell.aoe_radius && spell.aoe_radius > 0) || spell.ground_aoe) return fail("invalid_target", "That spell can't be used on this target yet.");
 
@@ -5046,7 +5127,7 @@ export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: Sp
     // A mirrored creature's text is shown by its owner, which needs the kind (emitCombatText does nothing for a mirror).
     const dealt = creatures.combat.damageCreature(target, after.id, amount, now, 1, target.remote ? (isCrit ? "crit" : "spell") : null);
     creatures.combat.emitCombatText({ ...textBase, kind: isCrit ? "crit" : "spell", amount: dealt });
-    if (hasCreatureEffects) creatures.combat.applySpellToCreature(target, after.id, spell, now);
+    if (hasCreatureEffects || showsOnCreature) creatures.combat.applySpellToCreature(target, after.id, spell, now);
   }
 
   playerCache.set(after.id, after);
@@ -5357,7 +5438,7 @@ async function receiveHanded<T extends { name: string; quantity: number }>(playe
     }
     if (balance) {
       sendPacket(player.wt, packetManager.currency(balance));
-      sendPacket(player.wt, packetManager.notify({ message: `You receive loot: ${formatMoney(copper)}` }));
+      sendPacket(player.wt, packetManager.lootReceived({ copper }));
     }
     return added;
   } catch (error) {
@@ -5430,8 +5511,8 @@ export async function takeCorpseLootHere(player: any, creatureId: number, indice
     const added = await receiveHanded(player, taken.map((item) => ({ name: item.itemName, quantity: item.quantity, item })), copper, "LOOT_TAKE", asked.grantId);
     if (added === null) return "failed" as LootError;
     // As on the owner's own node, only what was really added is told to the player and counted.
+    sendPacket(player.wt, await itemsReceived(added.map(({ item }) => item)));
     for (const { item } of added) {
-      sendPacket(player.wt, packetManager.lootReceived({ itemName: item.itemName, quantity: item.quantity, quality: item.quality || "common" }));
       listener.emit(Events.PLAYER_LOOT_RETRIEVED, { player, itemName: item.itemName, quantity: item.quantity, mapName: bareMap(player.location?.map), x: player.location?.position?.x, y: player.location?.position?.y } as any);
     }
     // That the corpse is no longer lootable to them comes with the mirror's looters from its owner (sendLootableChanges).
@@ -5439,7 +5520,7 @@ export async function takeCorpseLootHere(player: any, creatureId: number, indice
   });
 }
 
-export async function pickupLootHere(player: any, lootId: string): Promise<{ added: boolean; message?: string }> {
+export async function pickupLootHere(player: any, lootId: string): Promise<{ added: boolean; message?: string; item?: { itemName: string; quantity: number } }> {
   return oneItemCallAtATime(itemOwner("PICKUP_REQUEST", String(lootId)), player, () => ({ added: false, message: ITEM_CALL_BUSY }), async () => {
     const asked = await askOwner("PICKUP_REQUEST", String(lootId), player, { lootId: String(lootId) });
     const result = asked
@@ -5480,7 +5561,7 @@ export async function pickupLootHere(player: any, lootId: string): Promise<{ add
     }
     // The owner leaves this hook to the player's node.
     if (asked) listener.emit(Events.PLAYER_LOOT_RETRIEVED, { player, itemName: lootItem.item, quantity: lootItem.quantity, mapName: lootItem.map, x: lootItem.x, y: lootItem.y } as any);
-    return { added: true };
+    return { added: true, item: { itemName: handed[0]!.name, quantity: handed[0]!.quantity } };
   });
 }
 
@@ -5492,7 +5573,7 @@ export async function openChestOnOwner(player: any, chestId: string): Promise<an
     const items = (asked.items as any[]) || [];
     if (!asked.ok) return packetManager.notify({ message: asked.reason || "Could not open chest." });
     if (items.length === 0) return packetManager.notify({ message: "This chest is empty for you." });
-    return packetManager.lootChestContents({ chestId, items });
+    return packetManager.lootChestContents({ chestId, items: await withLootDetails(items) });
   });
 }
 

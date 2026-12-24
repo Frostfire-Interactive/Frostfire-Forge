@@ -33,6 +33,14 @@ export function addCopyEntries(cache: ListCache, held: Held, map: MapData, props
     });
 }
 
+/** Changes a copy's properties entry, in every list that holds it. The edit may run more than once on one entry. */
+export function editCopyProps(cache: ListCache, held: Held, key: string, edit: (props: MapProperties) => void): Promise<void> {
+    return change(cache, held, (_maps, list) => {
+        const entry = list.find((props) => bare(props.name) === bare(key));
+        if (entry) edit(entry);
+    });
+}
+
 export function removeCopyEntries(cache: ListCache, held: Held, key: string): Promise<void> {
     const drop = <T extends { name: string }>(list: T[]) => {
         const at = list.findIndex((entry) => bare(entry.name) === bare(key));

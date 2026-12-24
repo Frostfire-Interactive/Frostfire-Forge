@@ -87,7 +87,40 @@ export interface CreatureAbility {
   max_range: number;
   interruptible: boolean;
   priority: number;
+  /** How hard this creature's use of the spell is, in percent of what the spell deals (or heals) by itself. */
+  damage_pct: number;
+  /** The shape of the ground it marks and hits (areas.ts), or "" to hit its target directly. */
+  area_shape: AreaShape | "";
+  /** Yards: the radius of the area, or the length of a cone or a line. */
+  area_size: number;
+  /** Yards that are safe in the middle of a ring, or a line's width; degrees for a cone. */
+  area_width: number;
+  /** How many players it marks, when its target mode picks players at random. */
+  area_count: number;
+  /** The mark stays on its player until it lands. */
+  area_follows: boolean;
+  /** What a hit takes, in percent of the player's maximum health. 0 uses the spell's own damage. */
+  area_health_pct: number;
+  /** How long the ground goes on burning after it landed. 0 for not at all. */
+  area_lasts_ms: number;
+  area_tick_ms: number;
+  /** What each tick of the burning ground takes, in percent of the player's maximum health. */
+  area_tick_pct: number;
+  /** Shown to the players near while it is cast. */
+  warning: string;
 }
+
+export type AreaShape = "circle" | "ring" | "cone" | "line" | "sight" | "share";
+/** Sizes in px; a cone's width in degrees. */
+export interface AbilityArea { shape: AreaShape; size: number; width: number }
+/** Where an area lies: its middle, or the creature for a cone or a line, which point along `angle` (radians). `follows` names the player it stays on. */
+export interface AreaMark { x: number; y: number; angle: number; follows: string | null }
+/** Ground that goes on burning after an ability landed. */
+export interface BurningGround extends AreaMark {
+  id: number; area: AbilityArea; abilityId: number; spellName: string; tickPct: number; tickMs: number; nextTickAt: number; endsAt: number;
+}
+/** An area as clients are told of it. */
+export interface ShownArea extends AreaMark, AbilityArea {}
 
 export interface CreatureSpawn {
   id: number;
@@ -180,6 +213,8 @@ export interface CreatureInstance {
   pendingRefresh?: boolean;
   auras: CreatureAuras;
   casting: CreatureCast | null;
+  /** Ground its abilities left burning (areas.ts), while it fights. */
+  burning?: BurningGround[];
   /** ability id -> scheduling state */
   abilityStates: Map<number, AbilityState>;
   /** Cluster mode: a read-only mirror of a creature another node owns (never ticked, written or targeted here). */
@@ -204,6 +239,8 @@ export interface CreatureCast {
   startedAt: number;
   endsAt: number;
   interruptible: boolean;
+  /** The ground it marks, for an ability with an area. */
+  area?: { area: AbilityArea; marks: AreaMark[]; warning: string };
 }
 
 export interface CreatureCombatState {
@@ -223,6 +260,13 @@ export interface CreatureCombatState {
   lastRepathAt: number;
   pathTargetX: number;
   pathTargetY: number;
+  /** Where its victim stood last tick, and when that one last moved. */
+  seenVictimId: string | null;
+  seenVictimX: number;
+  seenVictimY: number;
+  victimMovedAt: number;
+  /** When it last took a step of its chase. */
+  steppedAt: number;
   corpseUntil: number;
   /** First player to act against the creature; owns XP, loot and quest credit. */
   tapper: { playerId: string; username: string } | null;
@@ -260,7 +304,7 @@ export interface CreatureSnapshot {
   lootable: boolean;
   /** What the receiving player can do on this body. Absent for nothing. */
   uses?: BodyUse[];
-  casting: { spell: string; durationMs: number; remainingMs: number; targetId: string } | null;
+  casting: { spell: string; durationMs: number; remainingMs: number; targetId: string; areas?: ShownArea[]; warning?: string } | null;
   auras: AuraPayload[];
   spriteType: CreatureSpriteType;
   sprite: string | null;

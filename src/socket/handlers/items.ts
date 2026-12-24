@@ -6,6 +6,7 @@ import { readNpcList } from "../../systems/npcStreaming";
 import consumables, { CONSUMABLE_COOLDOWN_MS, bindingOf, isKept } from "../../systems/consumables";
 import equipment from "../../systems/equipment.ts";
 import homes, { cannotSetHome } from "../../systems/homes";
+import { itemsReceived, withLootDetails } from "../../systems/lootview";
 import inventory from "../../systems/inventory";
 import log from "../../modules/logger";
 import loot from "../../systems/loot";
@@ -63,7 +64,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             sendPacket(wt, packetManager.notify({ message: lootErrors[opened] }));
             break;
           }
-          sendPacket(wt, packetManager.creatureLootContents({ id: creatureId, items: opened.items, copper: opened.copper }));
+          sendPacket(wt, packetManager.creatureLootContents({ id: creatureId, items: await withLootDetails(opened.items), copper: opened.copper }));
           break;
         }
         const rawIndices = (data as any)?.indices;
@@ -80,7 +81,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
         if (result.full) sendPacket(wt, packetManager.notify({ message: lootErrors.full }));
         // The loot window shows what is left, or closes when nothing is.
-        sendPacket(wt, packetManager.creatureLootContents({ id: creatureId, items: result.remaining, copper: 0 }));
+        sendPacket(wt, packetManager.creatureLootContents({ id: creatureId, items: await withLootDetails(result.remaining), copper: 0 }));
         break;
       }
 
@@ -635,6 +636,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         currentPlayer.inventory = await patchInventoryBagSlots(await inventory.get(currentPlayer.username), currentPlayer.username);
         playerCache.set(currentPlayer.id, currentPlayer);
         sendPacket(wt, packetManager.inventory(currentPlayer.inventory, await getInventorySlots(currentPlayer)));
+        if (picked.item) sendPacket(wt, await itemsReceived([picked.item]));
         break;
       }
 
@@ -655,7 +657,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         currentPlayer.inventory = await patchInventoryBagSlots(await inventory.get(currentPlayer.username), currentPlayer.username);
         playerCache.set(currentPlayer.id, currentPlayer);
         sendPacket(wt, packetManager.inventory(currentPlayer.inventory, await getInventorySlots(currentPlayer)));
-        sendPacket(wt, packetManager.notify({ message: `Picked up ${items.length} item(s).` }));
+        sendPacket(wt, await itemsReceived(items.map((item) => ({ itemName: item.item, quantity: item.quantity }))));
         break;
       }
 
@@ -682,7 +684,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const result = await lootChest.open(chestId, String(currentPlayer.id));
         if (!result) { sendPacket(wt, packetManager.notify({ message: "Could not open chest." })); break; }
         if (result.items.length === 0) { sendPacket(wt, packetManager.notify({ message: "This chest is empty for you." })); break; }
-        sendPacket(wt, packetManager.lootChestContents({ chestId, items: result.items }));
+        sendPacket(wt, packetManager.lootChestContents({ chestId, items: await withLootDetails(result.items) }));
         break;
       }
 
@@ -700,15 +702,13 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         playerCache.set(currentPlayer.id, currentPlayer);
         const invSlots = await getInventorySlots(currentPlayer);
         sendPacket(wt, packetManager.inventory(currentPlayer.inventory, invSlots));
+        sendPacket(wt, await itemsReceived(result.taken));
         if (result.allTaken) {
           sendPacket(wt, packetManager.lootChestDespawn(chestId));
-          sendPacket(wt, packetManager.notify({ message: `Took ${result.taken.length} item(s). Chest emptied.` }));
         } else if (result.full) {
           // The window took the clicked row away: it shows what is left again, as the bags had no room for it.
-          sendPacket(wt, packetManager.lootChestContents({ chestId, items: result.remaining }));
-          sendPacket(wt, packetManager.notify({ message: result.taken.length > 0 ? `Took ${result.taken.length} item(s). Your bags are full.` : "Your bags are full." }));
-        } else {
-          sendPacket(wt, packetManager.notify({ message: `Took ${result.taken.length} item(s). ${result.remaining.length} item(s) remain.` }));
+          sendPacket(wt, packetManager.lootChestContents({ chestId, items: await withLootDetails(result.remaining) }));
+          sendPacket(wt, packetManager.notify({ message: "Your bags are full." }));
         }
         break;
       }
@@ -726,13 +726,13 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         playerCache.set(currentPlayer.id, currentPlayer);
         const invSlots = await getInventorySlots(currentPlayer);
         sendPacket(wt, packetManager.inventory(currentPlayer.inventory, invSlots));
+        sendPacket(wt, await itemsReceived(result.taken));
         if (result.allTaken) {
           sendPacket(wt, packetManager.lootChestDespawn(chestId));
-          sendPacket(wt, packetManager.notify({ message: `Took all ${result.taken.length} item(s).` }));
         } else {
           // The bags had no room for the rest: it stays in the chest, and the window shows it.
-          sendPacket(wt, packetManager.lootChestContents({ chestId, items: result.remaining }));
-          sendPacket(wt, packetManager.notify({ message: result.taken.length > 0 ? `Took ${result.taken.length} item(s). Your bags are full.` : "Your bags are full." }));
+          sendPacket(wt, packetManager.lootChestContents({ chestId, items: await withLootDetails(result.remaining) }));
+          sendPacket(wt, packetManager.notify({ message: "Your bags are full." }));
         }
         break;
       }

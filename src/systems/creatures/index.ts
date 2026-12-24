@@ -52,15 +52,17 @@ import { DEBUG_EVERY_TICKS, LAYER_SYNC_EVERY_TICKS, SYNC_EVERY_TICKS, TICK_MS, r
 import { COMBAT_TEXT_KINDS, CreatureCombatSystem, type CombatText, type ForwardedHit, type PlayerUnit } from "./engine";
 import { NavGridCache } from "./navgrid";
 import registry from "./registry";
+import { shownAreas } from "./areas";
 import repository, { CACHE_KEYS } from "./repository";
 import { CreatureSpawner, isOutOfCombat, withPoolCopies, type SpawnerData } from "./spawner";
-import { bossCount, copyInstances, scaleSpellDamage } from "./copyspawn";
+import { bossCount, bossSpots, copyInstances, scaleSpellDamage, type BossSpot } from "./copyspawn";
 import { nextEntityId } from "../../cluster/entityids";
-import { isCopyKey } from "../dungeons/copykey";
+import { bareName, isCopyKey, templateOf } from "../dungeons/copykey";
 import type { ModeMultiplier } from "../dungeons/types";
 import { CreatureSync, type SyncPlayer } from "./sync";
 import { AIState, type CreatureAbility, type CreatureInstance, type CreatureMoveState, type CreaturePatrolPath, type CreatureSpawn, type CreatureSpawnPool, type CreatureTemplate } from "./types";
-import { auraStatePayload, aurasPayload, aurasState, createAuras, type AuraState, type CreatureAuras } from "./auras";
+import { particleNames } from "../spellparticles";
+import { AURA_EFFECT, type AuraLooks, auraStatePayload, aurasPayload, aurasState, createAuras, type AuraState, type CreatureAuras } from "./auras";
 import { ThreatTable, createCombatState } from "./threat";
 import { registerHostileEffectType, registerSpellEffect } from "../spelleffects";
 import { setCreatureZoneHandler } from "../groundaoe";
@@ -138,6 +140,7 @@ function toPlayerUnit(id: string, p: any): PlayerUnit | null {
     critDamagePct: Number(stats.stat_critical_damage) || 0,
     statDamage: Number(stats.stat_damage) || 0,
     armorPct: Number(stats.stat_armor) || 0,
+    maxHealth: Number(stats.total_max_health ?? stats.max_health) || 1,
   };
 }
 
@@ -159,8 +162,8 @@ export const sync = new CreatureSync({
   decorate: (snapshot, creature, playerId) => {
     snapshot.spriteLayers = spriteLayersByTemplate.get(creature.templateId) ?? null;
     snapshot.auras = creature.remote
-      ? auraStatePayload((creature.mirrorAuras ?? []) as AuraState[], Date.now(), spellIcon)
-      : aurasPayload(creature.auras, Date.now(), spellIcon);
+      ? auraStatePayload((creature.mirrorAuras ?? []) as AuraState[], Date.now(), spellLooks)
+      : aurasPayload(creature.auras, Date.now(), spellLooks);
     snapshot.tap = tapStateFor(creature, playerId);
     const username = playerCache.get(playerId)?.username;
     // A mirror's corpse loot stays with its owner (phase 5); who may loot it comes with its shown state.
@@ -399,7 +402,16 @@ export const combat = new CreatureCombatSystem(registry, {
       spell: cast.spellName,
       durationMs: cast.endsAt - cast.startedAt,
       targetId: cast.target.kind === "creature" ? `creature:${cast.target.id}` : cast.target.id,
+      ...shownAreas(cast),
+      // what lands on marked ground, shown as it does
+      ...(cast.area ? { particles: groundParticles.get(cast.spellName) } : {}),
     });
+    toViewers(creature.id, packets);
+  },
+  onBurningGround: (creature, ground, over) => {
+    const packets = packetManager.creatureGround(over
+      ? { id: creature.id, ground: ground.id, over: true }
+      : { id: creature.id, ground: ground.id, ...ground.area, x: ground.x, y: ground.y, angle: ground.angle, leftMs: Math.max(0, ground.endsAt - Date.now()), particles: groundParticles.get(ground.spellName) });
     toViewers(creature.id, packets);
   },
   onSpellLaunch: (creature, spell, target) => {
@@ -419,7 +431,7 @@ export const combat = new CreatureCombatSystem(registry, {
     toViewers(creature.id, packets);
   },
   onAurasChanged: (creature) => {
-    const packets = packetManager.creatureAuras({ id: creature.id, auras: aurasPayload(creature.auras, Date.now(), spellIcon) });
+    const packets = packetManager.creatureAuras({ id: creature.id, auras: aurasPayload(creature.auras, Date.now(), spellLooks) });
     toViewers(creature.id, packets);
   },
   linkedCreatures: (creature) => {
@@ -515,6 +527,17 @@ export async function refreshSpells(): Promise<void> {
   lastParticleList = particles;
   spellsById = new Map(list.filter((s) => s?.id != null).map((s) => [Number(s.id), s]));
   spellIcons = new Map(list.filter((s) => s?.name).map((s) => [s.name, getSpriteUrl((s as any).icon ?? null)]));
+  effectParticles = new Map();
+  groundParticles = new Map();
+  for (const spell of list) {
+    if (!spell?.name) continue;
+    const thrown = particleNames(spell.particles);
+    if (thrown.length > 0) groundParticles.set(spell.name, thrown);
+    for (const effect of Array.isArray(spell.effects) ? spell.effects : []) {
+      const names = particleNames(effect?.target_particles);
+      if (names.length > 0) effectParticles.set(`${effect.type}:${spell.name}`, names);
+    }
+  }
   particlesByName = new Map(particles.filter((p) => p?.name).map((p) => [String(p.name).toLowerCase(), p]));
 }
 
@@ -539,7 +562,14 @@ let particlesByName = new Map<string, Record<string, unknown>>();
 
 /** spell name -> icon URL, for creature buff/debuff icons */
 let spellIcons = new Map<string, string | null>();
-const spellIcon = (spell: string): string | null => spellIcons.get(spell) ?? null;
+/** "effect type:spell name" -> the names of the particles that effect shows on its target */
+let effectParticles = new Map<string, string[]>();
+/** spell name -> the names of its own particles, for ground that goes on burning */
+let groundParticles = new Map<string, string[]>();
+const spellLooks: AuraLooks = {
+  icon: (spell) => spellIcons.get(spell) ?? null,
+  particles: (spell, kind) => effectParticles.get(`${AURA_EFFECT[kind]}:${spell}`),
+};
 
 async function buildSpawnerData(): Promise<SpawnerData> {
   const tList = ((await assetCache.get(CACHE_KEYS.templates)) || []) as CreatureTemplate[];
@@ -642,6 +672,12 @@ export async function copyCreatures(template: string, key: string, mult: ModeMul
   const pools = new Map<number, CreatureSpawnPool>(list.map((p) => [p.id, p]));
   const instances = copyInstances(spawnCache, templates, template, key, mult, nextEntityId, { pools });
   return { instances, bosses: bossCount(instances, templates) };
+}
+
+/** The bosses of a dungeon, for the world map of a player in it: `map` is the copy they are in, or the dungeon's own map. */
+export function dungeonBosses(map: string): BossSpot[] {
+  const key = bareName(map);
+  return bossSpots(spawnCache, templates, templateOf(key), isCopyKey(key) ? registry.onMap(key) : null, (id) => spriteLayersByTemplate.get(id));
 }
 
 /** Puts a dungeon copy's creatures in the world. They are not spawn slots: nothing respawns them. */
@@ -1441,6 +1477,7 @@ export default {
   creatureChoices,
   reload,
   copyCreatures,
+  dungeonBosses,
   spawnCopyCreatures,
   despawnCopyCreatures,
   applyDataChange,
@@ -1534,7 +1571,7 @@ function sendLootableChanges(c: CreatureInstance, before: string[]): void {
 
 /** Sends a mirror's shown state to its viewers here, after a full resend replaced it. */
 function resendMirror(c: CreatureInstance): void {
-  const auras = auraStatePayload((c.mirrorAuras ?? []) as AuraState[], Date.now(), spellIcon);
+  const auras = auraStatePayload((c.mirrorAuras ?? []) as AuraState[], Date.now(), spellLooks);
   const packets = [
     ...packetManager.creatureHealth({ id: c.id, health: c.health, maxHealth: c.maxHealth }),
     ...packetManager.creatureState({ id: c.id, state: c.state, victimId: c.combat.threat.victimId ?? null }),

@@ -93,6 +93,11 @@ export function utcOffsetSeconds(): number | null {
   return utcOffset;
 }
 
+/** How far the game's clock is ahead of UTC, in seconds: the weather place's, or this computer's when it is not known. */
+export function clockOffsetSeconds(now = new Date()): number {
+  return utcOffset ?? -now.getTimezoneOffset() * 60;
+}
+
 /** The values of "weather_api" now, as a weather of the table would carry them. */
 export function currentWeather(): WeatherData {
   return held.row;

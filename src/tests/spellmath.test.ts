@@ -30,24 +30,30 @@ describe("cast time coefficient (classic WoW)", () => {
 });
 
 describe("heals", () => {
-  test("level roll plus the cast-time share of the damage stat", () => {
+  test("level roll plus the cast-time share of the Healing stat", () => {
     // roll 0 -> 38 at level 10; crit roll 0.99 -> no crit; 3.5s cast gets all 35 bonus.
-    const heal = rollHeal(-20, { level: 10, stat_damage: 35, stat_critical_chance: 5 }, 3.5, seq(0, 0.99));
+    const heal = rollHeal(-20, { level: 10, stat_healing: 35, stat_critical_chance: 5 }, 3.5, seq(0, 0.99));
     expect(heal).toEqual({ amount: 38 + 35, isCrit: false });
   });
 
   test("instant heals get the GCD share of the bonus", () => {
-    const heal = rollHeal(-20, { level: 1, stat_damage: 35 }, 0, seq(0, 0.99));
+    const heal = rollHeal(-20, { level: 1, stat_healing: 35 }, 0, seq(0, 0.99));
     expect(heal.amount).toBe(Math.floor(20 + 35 * (1.5 / 3.5)));
   });
 
   test("crits restore 150%", () => {
-    const heal = rollHeal(-20, { level: 1, stat_damage: 0, stat_critical_chance: 50 }, 2, seq(0, 0.1));
+    const heal = rollHeal(-20, { level: 1, stat_healing: 0, stat_critical_chance: 50 }, 2, seq(0, 0.1));
     expect(heal).toEqual({ amount: Math.floor(20 * healCritMultiplier()), isCrit: true });
   });
 
+  test("Damage adds nothing to a heal: gearing for one is not gearing for the other", () => {
+    const hitter = { level: 1, stat_damage: 500, stat_healing: 0 }, healer = { level: 1, stat_damage: 0, stat_healing: 35 };
+    expect(rollHeal(-20, hitter, 3.5, seq(0, 0.99)).amount).toBe(20);
+    expect(rollHeal(-20, healer, 3.5, seq(0, 0.99)).amount).toBe(55);
+  });
+
   test("never negative, even with a negative stat", () => {
-    expect(rollHeal(0, { level: 1, stat_damage: -50 }, 2, () => 0.5).amount).toBe(0);
+    expect(rollHeal(0, { level: 1, stat_healing: -50 }, 2, () => 0.5).amount).toBe(0);
   });
 });
 

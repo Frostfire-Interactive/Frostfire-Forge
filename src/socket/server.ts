@@ -3,6 +3,8 @@ let lastSessionValidationTime = 0;
 const MAX_BUFFER_SIZE = 1024 * 1024 * 1024;
 const packetQueue = new Map<string, (() => void)[]>();
 import { forgetNpcStream, warmStreamDataWithin } from "../systems/npcStreaming";
+import { ensureAreaColumns } from "../systems/creatures/repository";
+import { ensureGearColumn } from "../systems/lootTable";
 import { ensureNpcTitleColumn, ensureNpcWalkColumn } from "../systems/npcs";
 import { ensureObjectiveAreaColumn } from "../systems/quests/definitions";
 import "../utility/validate_config.ts";
@@ -23,9 +25,11 @@ import { nearInn } from "./logout_runtime";
 import player, { ensureAmbienceColumn, ensureLoginColumns, SESSION_HEARTBEAT_MS } from "../systems/player.ts";
 import { ensureCloudsColumn } from "../systems/weather.ts";
 import { ensureClassSchema } from "../systems/classes.ts";
+import { ensureHealingColumns } from "../systems/healingstat";
 import { ensureMailSchema } from "../systems/mail.ts";
 import auctions, { ensureAuctionPermission, ensureAuctionSchema } from "../systems/auctions.ts";
 import { ensureMailboxSchema } from "../systems/mailboxeditor.ts";
+import { ensureWorldMapSchema } from "../systems/worldmapeditor.ts";
 import { ensureGatheringSchema } from "../systems/gathering/areas.ts";
 import { initTiles } from "../systems/activities/tiles";
 import { forgetLine } from "./linecast";
@@ -215,6 +219,8 @@ setInterval(() => {
 }, SESSION_HEARTBEAT_MS).unref();
 // The classes table and accounts.class_id (characters), the same way.
 await ensureClassSchema();
+// The Healing stat of items, stats and classes, the same way: before anyone can log in.
+await ensureHealingColumns();
 // The mail table, the same way.
 await ensureMailSchema();
 // The auctions table and npcs.auctioneer, the same way.
@@ -232,8 +238,12 @@ setInterval(() => {
 }, 60_000).unref();
 // The mailboxes placed by hand (/mailbox), the same way.
 await ensureMailboxSchema();
+// The places named on world maps (/worldmap), the same way.
+await ensureWorldMapSchema();
 // npcs.subname (an NPC's title), the same way.
 await ensureNpcTitleColumn();
+await ensureAreaColumns();
+await ensureGearColumn();
 await ensureNpcWalkColumn();
 // quest_objectives.target_map (a kill or collect objective's area), the same way.
 await ensureObjectiveAreaColumn();
@@ -788,6 +798,8 @@ export function handoffState(p: any): {
   lastAttackAgoMs: number | null;
   mounted: boolean;
   mount_type: string | null;
+  /** The size /zoom draws them at, or undefined for the usual one. */
+  bodySize: number | undefined;
   /** The shared consumable cooldown left (ms, 0 when ready): the arrival sets it with consumables' setReadyIn. */
   consumableReadyIn: number;
   /** The warp cooldown left (ms, 0 when ready): the arrival sets it with warpcooldown's setWarpReadyIn. */
@@ -826,6 +838,7 @@ export function handoffState(p: any): {
     lastAttackAgoMs: typeof p.last_attack === "number" ? Math.max(0, Math.round(now - p.last_attack)) : null,
     mounted: !!p.mounted,
     mount_type: p.mount_type ?? null,
+    bodySize: p.bodySize,
     consumableReadyIn: consumableReadyIn(p.username),
     warpReadyIn: warpReadyIn(p.username),
     walk: walkOf(p),

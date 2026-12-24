@@ -9,10 +9,13 @@ export type SettingDef = {
   section: string;
   label: string;
   help: string;
-  kind: "number" | "formula" | "sheet";
+  /** "colors" is a list of words, each with a color: "forest #3f7440, desert #dcb96e". */
+  kind: "number" | "formula" | "sheet" | "text" | "color" | "colors";
   default: number | string;
   /** For "sheet": the sprite sheet slot it is picked from (body, head). */
   slot?: string;
+  /** For "text" and "colors": the most characters it holds. */
+  maxLength?: number;
   min?: number;
   max?: number;
   integer?: boolean;
@@ -71,6 +74,13 @@ const DEFAULT_RESPAWN_MULTIPLIER = Number(creatureCfg.respawnMultiplier) || 1;
 const limit = (key: string, label: string, def: number, help: string, min = 1, max = def * 10): SettingDef => ({
   key, section: "Inventory and economy", label, help, kind: "number", default: def, min, max, integer: true,
 });
+
+/** The color of one kind of icon on the minimap and the world map. */
+const iconColor = (key: string, what: string, def: string, more = ""): SettingDef => ({
+  key, section: "Maps", label: `${what} icon color`, kind: "color", default: def,
+  help: `The color of the ${what.toLowerCase()} icon on the minimap and the world map.${more} Applies at once.`,
+});
+const SWIRL_SHADES = " Its light shades and the color of its name are worked out from it.";
 
 export const SETTINGS: readonly SettingDef[] = [
   // Progression
@@ -131,6 +141,18 @@ export const SETTINGS: readonly SettingDef[] = [
       + "or heal. Applies from the next cast." },
   { key: "creatureSpellLevelMax", section: "Combat and regen", label: "Creature spell damage per level (highest)", kind: "number", default: 1.8, min: 0, max: 50,
     help: "The most a creature's spell adds per level above 1 to its own damage or heal (see the lowest). Applies from the next cast." },
+  { key: "creatureChaseSpeed", section: "Combat and regen", label: "Creature chase speed, at least (x player walk speed)", kind: "number", default: 1.25, min: 0, max: 5,
+    help: "The slowest any creature runs after a player, times the player's walk speed: above 1, one on foot cannot outrun it. "
+      + "A creature with a faster run speed of its own keeps it, and slows still work. 0: each creature's own run speed alone. "
+      + "Applies at once." },
+  { key: "effectParticlesMax", section: "Combat and regen", label: "Spell particles on one target", kind: "number", default: 8, min: 0, max: 40, integer: true,
+    help: "The most different particles that spell effects show on one player or creature at once; the newest are shown." },
+  { key: "creatureSpacing", section: "Combat and regen", label: "Space between creatures on one player (px)", kind: "number", default: 28, min: 0, max: 200, integer: true,
+    help: "Creatures that fight the same player each take a place of their own round them, this far apart, instead of standing "
+      + "on one another. More of them than fit round the player stand closer. 0: they may share a place. Applies at once." },
+  { key: "dungeonAggroHolds", section: "Combat and regen", label: "Creatures never give up in dungeons (1 on, 0 off)", kind: "number", default: 1, min: 0, max: 1, integer: true,
+    help: "1: a creature in a dungeon chases without a leash range and never drops a player it cannot reach. It resets once "
+      + "every player it fights is dead, hidden or gone. 0: as in the open world. Applies at once." },
 
   // Inventory and economy
   limit("mailRange", "Mailbox reach (px)", 120, "How far from a mailbox a player may stand and still use it; applies from the next mailbox action."),
@@ -192,10 +214,16 @@ export const SETTINGS: readonly SettingDef[] = [
     help: "How close a player must stand to pick up ground loot; applies from the next pickup." },
   { key: "groundLootDespawnMinutes", section: "Loot and corpses", label: "Ground loot lifetime (minutes)", kind: "number", default: 30, min: 1, max: 1440,
     help: "How long dropped loot stays on the ground; applies to loot dropped from now on." },
+  { key: "lootListSeconds", section: "Loot and corpses", label: "Loot list row (seconds)", kind: "number", default: 5, min: 1, max: 60,
+    help: "How long an item or money a player gets stays in the loot list on their screen; applies to the next one." },
+  { key: "lootListRows", section: "Loot and corpses", label: "Loot list rows", kind: "number", default: 6, min: 1, max: 20, integer: true,
+    help: "The most rows the loot list shows at once; the oldest goes when another comes in." },
   { key: "corpseWithLootSeconds", section: "Loot and corpses", label: "Corpse with loot (seconds)", kind: "number", default: 300, min: 10, max: 3600,
     help: "How long a creature corpse with loot left on it stays; applies to creatures killed from now on." },
   { key: "corpseEmptySeconds", section: "Loot and corpses", label: "Empty corpse (seconds)", kind: "number", default: 60, min: 10, max: 3600,
     help: "How long a looted or empty creature corpse stays; applies to creatures killed from now on." },
+  { key: "spiritHealerName", section: "Loot and corpses", label: "Spirit Healer name", kind: "text", default: "Spirit Healer", maxLength: 40,
+    help: "What the NPC that resurrects ghosts at a graveyard is called: under it, on its window and in its messages. Applies at once." },
   { key: "spiritHealerBody", section: "Loot and corpses", label: "Spirit Healer body", kind: "sheet", slot: "body", default: "",
     help: "The body sprite sheet the Spirit Healer wears, as an NPC's; with neither body nor head the default NPC image is drawn. Ghosts released after the change see it." },
   { key: "spiritHealerHead", section: "Loot and corpses", label: "Spirit Healer head", kind: "sheet", slot: "head", default: "",
@@ -212,13 +240,67 @@ export const SETTINGS: readonly SettingDef[] = [
     help: "Cluster mode: a player who leaves a map (into a house or a dungeon) and comes back to it within this time is put "
       + "back on the layer they left when it has room, so they see the same players again. Their party's layer comes "
       + "first. 0 seats them as anyone arriving." },
+  { key: "warpPreloadRange", section: "World", label: "Warp preload range (px)", kind: "number", default: 500, min: 0, max: 5000, integer: true,
+    help: "How near a warp, portal or dungeon entrance (or the way out) a player comes before the map on its far side is sent ahead, "
+      + "so stepping through does not wait for it. 0: nothing is sent ahead. Applies at once." },
   { key: "npcTalkPause", section: "World", label: "NPC talk pause (seconds)", kind: "number", default: 8, min: 0, max: 300, integer: true,
     help: "How long an NPC that walks a path stops and faces a player who talks to it before walking on. 0: it does not stop." },
+  { key: "npcReach", section: "World", label: "NPC talk reach (pixels)", kind: "number", default: 60, min: 16, max: 400, integer: true,
+    help: "How near a player must stand to an NPC to talk to it. A tile is usually 16 pixels. Too little, and nobody reaches a shopkeeper across a counter. Applies at once." },
+  { key: "dragLift", section: "World", label: "Dragged player height (pixels)", kind: "number", default: 14, min: 0, max: 100, integer: true,
+    help: "How high over the ground a player hangs while an admin drags them. 0: they stay on the ground. Applies at once." },
+  { key: "dragWiggle", section: "World", label: "Dragged player wiggle (degrees)", kind: "number", default: 9, min: 0, max: 45, integer: true,
+    help: "How far a player swings from side to side while an admin carries them about. 0: they do not wiggle. Applies at once." },
+  { key: "dragSway", section: "World", label: "Dragged player sway when held still (degrees)", kind: "number", default: 1.5, min: 0, max: 45,
+    help: "How far a player sways, slowly, while an admin holds them in one place. 0: they hang still. Applies at once." },
   { key: "npcGiveWay", section: "World", label: "NPC give way distance (pixels)", kind: "number", default: 32, min: 0, max: 200, integer: true,
     help: "How close an NPC that walks a path comes to another walking NPC before it stops a moment to let it pass. Two "
       + "heading into each other do not both stop. 0: they walk through each other." },
+  { key: "npcDayHour", section: "World", label: "NPC day begins (hour)", kind: "number", default: 6, min: 0, max: 24,
+    help: "The hour of the game's clock at which NPCs with a night path come back out to their day path, 0 to 24; 6.5 is "
+      + "half past six. The same as the night hour: they keep to their day path. Applies at once." },
+  { key: "npcNightHour", section: "World", label: "NPC night begins (hour)", kind: "number", default: 20, min: 0, max: 24,
+    help: "The hour of the game's clock at which NPCs with a night path finish their round and walk to it. Applies at once." },
+  { key: "npcHourSpread", section: "World", label: "NPC hours spread (minutes)", kind: "number", default: 60, min: 0, max: 240, integer: true,
+    help: "NPCs do not all go at once: each goes up to this many minutes after the hour, always at its own time." },
+  { key: "partyMapSeconds", section: "World", label: "Party on the world map (seconds)", kind: "number", default: 1, min: 0, max: 60, integer: true,
+    help: "How often an open world map asks where the player's party members are. 0: the world map does not show them." },
+  { key: "shadowDay", section: "World", label: "Character shadows by day (%)", kind: "number", default: 35, min: 0, max: 100, integer: true,
+    help: "How dark the shadows of players, NPCs and creatures are in full daylight, and close to a light at night. Applies at once." },
+  { key: "shadowNight", section: "World", label: "Character shadows in the dark (%)", kind: "number", default: 12, min: 0, max: 100, integer: true,
+    help: "How dark they are at night and on dark maps, away from any light; they fade to this as the day ends. Applies at once." },
+  { key: "shadowLights", section: "World", label: "Shadows thrown by lights (%)", kind: "number", default: 85, min: 0, max: 100, integer: true,
+    help: "How dark the shadow is that falls away from a torch, lantern or window nearby. 0: lights throw none. Applies at once." },
+  { key: "shadowLength", section: "World", label: "Character shadow length (%)", kind: "number", default: 60, min: 0, max: 200, integer: true,
+    help: "How long the shadows are that fall away from the sun and from lights. At 100 the longest is about as long as a player is tall. "
+      + "0 leaves only the shade under the feet. Applies at once." },
+  { key: "shadowSoftness", section: "World", label: "Character shadow softness (pixels)", kind: "number", default: 2.5, min: 0, max: 10,
+    help: "How blurred the edge of those shadows is. 0 gives a sharp edge. Applies at once." },
+  { key: "zoomFarthest", section: "World", label: "Farthest zoom", kind: "number", default: 2, min: 1, max: 4,
+    help: "How far players can zoom out on a computer, as times the world's normal size. 1 shows the most of the world; at 2 they see "
+      + "half as much of it across and down. Only pixel-perfect zooms are used: on most screens those are whole numbers, and 1.5 becomes 2. Applies at once." },
+  { key: "zoomFarthestTouch", section: "World", label: "Farthest zoom on phones and tablets", kind: "number", default: 1, min: 1, max: 4,
+    help: "The same for touch screens, which are smaller and show less of the world at any zoom. Applies at once." },
+  { key: "zoomClosest", section: "World", label: "Closest zoom", kind: "number", default: 3, min: 1, max: 6,
+    help: "How far players can zoom in, as times the world's normal size. Below the farthest zoom, players cannot zoom at all. Applies at once." },
+  { key: "nameSize", section: "World", label: "Name size (pixels)", kind: "number", default: 21, min: 8, max: 32,
+    help: "How big the names of players, NPCs and creatures are, in pixels of the screen: the same at every zoom. The titles and guilds under them are a little smaller. Applies at once." },
+  { key: "nameSizeTouch", section: "World", label: "Name size on phones and tablets (pixels)", kind: "number", default: 12, min: 8, max: 32,
+    help: "The same for touch screens, which are smaller. Applies at once." },
   { key: "weatherCycleMinutes", section: "World", label: "Weather cycle (minutes)", kind: "number", default: 30, min: 1, max: 1440, integer: true,
     help: "How long a random-weather world keeps the weather it settled on; applies from the next weather change." },
+
+  // Maps
+  iconColor("mapDungeonColor", "Dungeon", "#1448be", SWIRL_SHADES),
+  iconColor("mapRaidColor", "Raid", "#0e7a2c", SWIRL_SHADES),
+  iconColor("mapHouseColor", "House", "#c8553d", " Towns are marked in it too."),
+  iconColor("mapCaveColor", "Cave", "#5b6270"),
+  iconColor("mapInnColor", "Inn", "#d99a2b"),
+  iconColor("mapMerchantColor", "Merchant", "#3d8f62"),
+  { key: "mapZoneColors", section: "Maps", label: "Zone colors by kind", kind: "colors", maxLength: 2000,
+    default: "grassland #6f9a45, forest #3f7440, rock #8a6848, desert #dcb96e, snow #dfe8ee",
+    help: "The color the world map paints zones in, by their kind: each kind with its color, with commas between them. The zone map offers "
+      + "these kinds. A zone with a color of its own keeps that one, and a kind that is not listed shows the map's own tiles. Applies at once." },
 ];
 
 const BY_KEY = new Map(SETTINGS.map((d) => [d.key, d]));
@@ -321,7 +403,43 @@ function statFormulasMisfit(ctx: SettingContext, cap: number): string | undefine
 /** The longest sprite sheet name a "sheet" setting holds (the NPC sprite columns are VARCHAR(255)). */
 export const SHEET_NAME_MAX = 255;
 
+/** A color as the settings hold it. */
+const COLOR = /^#[0-9a-f]{6}$/;
+/** A zone's kind, as modules/zones.ts takes one. */
+const KIND_WORD = /^[a-z]{1,32}$/;
+
+/** A "colors" value read: each word with its color, or why it cannot be. Empty text is an empty list. */
+export function parseColors(text: string): { ok: true; colors: Record<string, string> } | { ok: false; error: string } {
+  const colors: Record<string, string> = {};
+  for (const part of text.split(/[,\n]/).map((p) => p.trim().toLowerCase()).filter(Boolean)) {
+    const [word = "", color = "", ...more] = part.split(/[\s:=]+/);
+    if (!KIND_WORD.test(word) || !COLOR.test(color) || more.length) return { ok: false, error: `"${part}" is not a kind and a color. One looks like forest #3f7440.` };
+    if (Object.hasOwn(colors, word)) return { ok: false, error: `${word} is listed twice.` };
+    colors[word] = color;
+  }
+  return { ok: true, colors };
+}
+
+/** The checks of the settings that are words or colors. */
+function validateText(def: SettingDef, raw: unknown): ValidateResult {
+  if (typeof raw !== "string") return { ok: false, error: `${def.label} must be text.` };
+  const text = raw.trim();
+  if (def.kind === "color") {
+    const color = text.toLowerCase();
+    return COLOR.test(color) ? { ok: true, value: color } : { ok: false, error: `${def.label} must be a color such as #3f7440.` };
+  }
+  if (def.maxLength !== undefined && text.length > def.maxLength) return { ok: false, error: `${def.label} is ${def.maxLength} characters at most.` };
+  if (def.kind === "colors") {
+    const read = parseColors(text);
+    return read.ok ? { ok: true, value: Object.entries(read.colors).map(([word, color]) => `${word} ${color}`).join(", ") } : read;
+  }
+  if (!text) return { ok: false, error: `${def.label} cannot be empty.` };
+  if (/[\u0000-\u001f]/.test(text)) return { ok: false, error: `${def.label} is one line of plain text.` };
+  return { ok: true, value: text };
+}
+
 export function validateValue(def: SettingDef, raw: unknown, ctx: SettingContext): ValidateResult {
+  if (def.kind === "text" || def.kind === "color" || def.kind === "colors") return validateText(def, raw);
   if (def.kind === "sheet") {
     if (typeof raw !== "string") return { ok: false, error: `${def.label} must be a sprite sheet name.` };
     const name = String(raw ?? "").trim();

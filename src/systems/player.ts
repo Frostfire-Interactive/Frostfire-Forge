@@ -1253,6 +1253,7 @@ const player = {
       stat_critical_damage: stats.stat_critical_damage,
       stat_armor: stats.stat_armor,
       stat_damage: stats.stat_damage,
+      stat_healing: stats.stat_healing,
       stat_health: stats.stat_health,
       stat_stamina: stats.stat_stamina,
       stat_avoidance: stats.stat_avoidance,
@@ -1307,10 +1308,11 @@ const player = {
       stat_critical_chance: stats.stat_critical_chance,
       stat_armor: stats.stat_armor,
       stat_damage: stats.stat_damage,
+      stat_healing: stats.stat_healing || 0,
       stat_avoidance: stats.stat_avoidance,
     };
     const response = await writing(statRows, username, async () => query(
-      "UPDATE stats SET health = ?, max_health = ?, stamina = ?, max_stamina = ?, xp = ?, max_xp = ?, level = ?, stat_critical_damage = ?, stat_critical_chance = ?, stat_armor = ?, stat_damage = ?, stat_avoidance = ? WHERE character_id = ?",
+      "UPDATE stats SET health = ?, max_health = ?, stamina = ?, max_stamina = ?, xp = ?, max_xp = ?, level = ?, stat_critical_damage = ?, stat_critical_chance = ?, stat_armor = ?, stat_damage = ?, stat_healing = ?, stat_avoidance = ? WHERE character_id = ?",
       [...Object.values(saved), await needCharacterId(username)]
     ));
     await wrote(statRows, username, saved, whole(...Object.values(saved)));
@@ -2009,6 +2011,7 @@ const player = {
       currentStats.stat_critical_damage = baseStats.stat_critical_damage || 0;
       currentStats.stat_armor = baseStats.stat_armor || 0;
       currentStats.stat_damage = baseStats.stat_damage || 0;
+      currentStats.stat_healing = baseStats.stat_healing || 0;
       currentStats.stat_avoidance = baseStats.stat_avoidance || 0;
     }
 
@@ -2034,6 +2037,7 @@ const player = {
         currentStats.stat_critical_damage += itemData?.stat_critical_damage || 0;
         currentStats.stat_armor += itemData?.stat_armor || 0;
         currentStats.stat_damage += itemData?.stat_damage || 0;
+        currentStats.stat_healing += itemData?.stat_healing || 0;
         currentStats.stat_avoidance += itemData?.stat_avoidance || 0;
       }
     }
@@ -2125,7 +2129,7 @@ const player = {
       guildResult,
       isSubscribed,
     ] = await Promise.all([
-      query("SELECT max_health, health, max_stamina, stamina, xp, max_xp, level, stat_critical_damage, stat_critical_chance, stat_armor, stat_damage, stat_health, stat_stamina, stat_avoidance FROM stats WHERE character_id = ?", [characterId]) as Promise<any[]>,
+      query("SELECT max_health, health, max_stamina, stamina, xp, max_xp, level, stat_critical_damage, stat_critical_chance, stat_armor, stat_damage, stat_healing, stat_health, stat_stamina, stat_avoidance FROM stats WHERE character_id = ?", [characterId]) as Promise<any[]>,
       // Permissions are the account's.
       query("SELECT permissions FROM permissions WHERE username = ?", [accountUsername]) as Promise<any[]>,
       query("SELECT copper, silver, gold FROM currency WHERE character_id = ?", [characterId]) as Promise<any[]>,
@@ -2204,6 +2208,7 @@ const player = {
         stat_critical_damage: stats.stat_critical_damage || 0,
         stat_armor: stats.stat_armor || 0,
         stat_damage: stats.stat_damage || 0,
+        stat_healing: stats.stat_healing || 0,
         stat_health: stats.stat_health || 0,
         stat_stamina: stats.stat_stamina || 0,
         stat_avoidance: stats.stat_avoidance || 0,

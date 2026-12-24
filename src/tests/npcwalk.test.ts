@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { anchorOf, cycleMs, directionOf, forgetAnchor, giveWay, GIVE_WAY_MS, npcPose, pauseForTalk, progressAt, walkOf, walkPose, walkText } from "../systems/npcwalk";
+import { anchorOf, cycleMs, directionOf, forgetAnchor, giveWay, GIVE_WAY_MS, npcPose, npcSpot, pauseForTalk, progressAt, walkMaps, walkOf, walkOnMaps, walkPose, walkText } from "../systems/npcwalk";
 
 // A square loop, 100 px a side at 50 px a second (2 s a side), waiting 1 s at the first corner.
 const square: NpcWalk = { speed: 50, points: [{ x: 0, y: 0, wait: 1000 }, { x: 100, y: 0, wait: 0 }, { x: 100, y: 100, wait: 0 }, { x: 0, y: 100, wait: 0 }] };
@@ -101,5 +101,54 @@ describe("walking NPCs giving way", () => {
     pauseForTalk(a(), 0, 50, 0, 8000);
     expect(giveWay([a(), b()], 100, 24)).toEqual([]);
     clear();
+  });
+});
+
+describe("a path through a door", () => {
+  // Walks 100 px to the door (2 s), is in the house at once, walks 50 px in (1 s), waits 4 s, walks back out (1 s) and home (2 s).
+  const text = '{"speed":50,"points":[[0,0,0],[100,0,0],[20,80,0,"house_1"],[20,30,4000,"house_1"],[20,80,0,"house_1"],[100,0,0]]}';
+  const visitor = (id: number) => ({ id, map: "overworld.json", position: { x: 0, y: 0, direction: "down" }, walk: walkOf(text, "overworld") }) as unknown as Npc;
+
+  test("names the maps that are not the NPC's own, and drops its own map's name", () => {
+    expect(walkText(walkOf(text))).toBe(text);
+    expect(walkMaps(walkOf(text))).toEqual(["house_1"]);
+    expect(walkText({ speed: 50, points: [{ x: 0, y: 0, wait: 0, map: "Overworld" }, { x: 9, y: 0, wait: 0, map: "house_1.json" }] }, "overworld.json")).toBe('{"speed":50,"points":[[0,0,0],[9,0,0,"house_1"]]}');
+  });
+
+  test("takes no time through the door, however far apart the two points are", () => {
+    expect(cycleMs(walkOf(text)!)).toBe(2000 + 1000 + 4000 + 1000 + 2000);
+  });
+
+  test("has it on one map at a time, facing the way it goes", () => {
+    const at = (ms: number) => walkPose(walkOf(text)!, ms);
+    expect(at(1000)).toEqual({ x: 50, y: 0, direction: "right", moving: true });
+    expect(at(2500)).toEqual({ x: 20, y: 55, direction: "up", moving: true, map: "house_1" });
+    expect(at(5000)).toEqual({ x: 20, y: 30, direction: "up", moving: false, map: "house_1" });
+    expect(at(7500)).toEqual({ x: 20, y: 55, direction: "down", moving: true, map: "house_1" });
+    expect(at(9000)).toEqual({ x: 50, y: 0, direction: "left", moving: true });
+  });
+
+  test("one that waits as it comes through faces the way it goes on", () => {
+    const walk = walkOf({ speed: 50, points: [[0, 0, 0], [10, 0, 0], [5, 90, 1000, "house_1"], [5, 40, 0, "house_1"]] })!;
+    expect(walkPose(walk, 300)).toEqual({ x: 5, y: 90, direction: "up", moving: false, map: "house_1" });
+  });
+
+  test("the spot players must be near is the one on the map it is on", () => {
+    forgetAnchor(40);
+    expect(npcSpot(visitor(40), 1000)).toEqual({ map: "overworld", x: 50, y: 0 });
+    expect(npcSpot(visitor(40), 5000)).toEqual({ map: "house_1", x: 20, y: 30 });
+  });
+
+  test("clients are sent every point's map, or none for a path that stays on one", () => {
+    expect(walkOnMaps(walkOf(text), "overworld.json")!.points.map((p) => p.map)).toEqual(["overworld", "overworld", "house_1", "house_1", "house_1", "overworld"]);
+    expect(walkOnMaps(square, "overworld")).toBe(square);
+  });
+
+  test("gives way to those on the map it is on, and to nobody across the door", () => {
+    const stander = (id: number, map: string) => ({ id, map, position: { x: 0, y: 0, direction: "down" }, walk: { speed: 50, points: [{ x: 20, y: 40, wait: 60_000 }, { x: 20, y: 0, wait: 0 }] } }) as unknown as Npc;
+    [40, 41].forEach(forgetAnchor);
+    expect(giveWay([visitor(40), stander(41, "overworld")], 2400, 32)).toEqual([]);
+    expect(giveWay([visitor(40), stander(41, "house_1")], 2400, 32).map((s) => [s.id, s.map])).toEqual([[40, "house_1"]]);
+    [40, 41].forEach(forgetAnchor);
   });
 });

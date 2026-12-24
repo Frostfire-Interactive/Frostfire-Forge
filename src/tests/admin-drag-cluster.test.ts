@@ -21,17 +21,28 @@ const make = (names: string[], code: string): ((given: Record<string, any>) => a
   new Function(`"use strict";\n${transpiler.transformSync(`function make({ ${names.join(", ")} }: any) { ${code} }`)}\nreturn make;`)();
 
 const stepSource = cut("export async function dragStep(", /\n}\r?\n/).replace("export async function", "async function") + "\n}";
+const tellSource = cut("function tellDrag(", /\n}\r?\n/) + "\n}";
 const actionSource = cut(`adminAction("cells-drag", async (target, by, tell, args) => {`, /\n}\);\r?\n/) + "\n});";
 const caseSource = cut(`      case "DRAG_PLAYER_START":`, /\n {6}case "COMMAND"/);
 
 function world() {
   const sent: Array<{ to: any; type: string }> = [];
+  const stopped: any[] = [];
+  const emitted: any[] = [];
   const relayed: string[] = [];
   const moves: any[] = [];
   const saved: any[] = [];
   const draggedPlayersMap = new Map<any, any>();
   const timers: Array<() => void> = [];
   const deps = {
+    dragIdle: new Map(),
+    DRAG_IDLE_MS: 5_000,
+    setTimeout: (run: () => void) => { timers.push(run); return timers.length; },
+    clearTimeout: (timer: number) => { if (timer) timers[timer - 1] = () => {}; },
+    gameLoop: { isPlayerMoving: () => false },
+    forceStopPlayerMovement: async (p: any) => { p.moving = false; stopped.push([p.id, p.mounted === true]); },
+    listener: { emit: (event: string, data: any) => { emitted.push([event, data.mounted]); } },
+    Events: { PLAYER_MOUNT: "onPlayerMount" },
     draggedPlayersMap,
     packetManager: {
       dragPlayerStart: (d: any) => [{ type: "DRAG_PLAYER_START", d }],
@@ -50,23 +61,18 @@ function world() {
     stateRevision: () => 1,
     broadcastToAOI: (_p: any, packet: any[]) => moves.push(packet[0].d.d),
   };
-  const dragStep = make(Object.keys(deps), `${stepSource}\nreturn dragStep;`)(deps);
+  const dragStep = make(Object.keys(deps), `${tellSource}\n${stepSource}\nreturn dragStep;`)(deps);
   const told: string[] = [];
   const actions: Record<string, (target: any, by: string, tell: (m: string) => void, args: any) => Promise<void>> = {};
   const actionDeps = {
     adminAction: (name: string, run: any) => { actions[name] = run; },
-    remoteDragIdle: new Map(),
     isHeld: (target: any) => target.held === true,
     heldNote: () => "held in a scene",
-    draggedPlayersMap,
     dragStep,
-    REMOTE_DRAG_IDLE_MS: 5_000,
-    setTimeout: (run: () => void) => { timers.push(run); return timers.length; },
-    clearTimeout: () => {},
   };
   make(Object.keys(actionDeps), actionSource)(actionDeps);
   const drag = (target: any, args: any) => actions["cells-drag"](target, "lillious", (m) => told.push(m), args);
-  return { dragStep, drag, sent, relayed, moves, saved, draggedPlayersMap, timers, told };
+  return { stopped, emitted, dragStep, drag, sent, relayed, moves, saved, draggedPlayersMap, timers, told };
 }
 
 const hero = () => ({ id: 7, username: "hero", location: { map: "main", position: { x: 100, y: 100, direction: "down" } } });
@@ -86,6 +92,62 @@ describe("an admin drag on the player's node", () => {
     expect(w.draggedPlayersMap.has(7)).toBe(false);
     expect(w.saved).toHaveLength(1);
     expect(w.relayed).toEqual(["DRAG_PLAYER_START", "DRAG_PLAYER_STOP"]);
+  });
+});
+
+describe("a dragged player is held, and always let go", () => {
+  test("their walk ends as they are picked up, once", async () => {
+    const w = world(), target = { ...hero(), moving: true };
+    await w.dragStep(target, "start", 1, 0, 0);
+    await w.dragStep(target, "start", 1, 0, 0);
+    expect(w.stopped).toEqual([[7, false]]);
+    expect(w.emitted).toEqual([]);
+  });
+
+  test("a rider is off the mount before the pose is sent, and told once", async () => {
+    const w = world(), target: any = { ...hero(), mounted: true, mount_type: "unicorn" };
+    await w.dragStep(target, "start", 1, 0, 0);
+    await w.dragStep(target, "start", 1, 0, 0);
+    expect(target).toMatchObject({ mounted: false, mount_type: null });
+    expect(w.stopped).toEqual([[7, false]]);
+    expect(w.emitted).toEqual([["onPlayerMount", false]]);
+  });
+
+  test("nobody mounts while dragged; getting off is always allowed", () => {
+    const moves = readFileSync(join(import.meta.dir, "..", "socket", "handlers", "movement.ts"), "utf8").replace(/\r\n/g, "\n");
+    const mount = moves.slice(moves.indexOf('case "MOUNT": {'));
+    const check = mount.indexOf("if (!dismounting && isDragged(currentPlayer.id)) {");
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(mount.indexOf("currentPlayer.mounted = !currentPlayer.mounted;"));
+  });
+
+  test("with no word of the drag they are let go, and a word in time keeps them held", async () => {
+    const w = world(), target = hero(), admin = { readyState: 1 };
+    await w.dragStep(target, "start", 1, 0, 0, admin);
+    const first = w.timers.length;
+    await w.dragStep(target, "start", 1, 0, 0, admin);
+    w.timers.slice(0, first).forEach((run) => run());
+    expect(w.draggedPlayersMap.has(7)).toBe(true);
+    w.timers.at(-1)!();
+    expect(w.draggedPlayersMap.has(7)).toBe(false);
+    expect(w.sent.at(-1)).toEqual({ to: admin, type: "DRAG_PLAYER_STOP" });
+  });
+
+  test("another admin neither takes over nor ends the drag", async () => {
+    const w = world(), target = hero();
+    await w.dragStep(target, "start", 1, 0, 0);
+    await w.dragStep(target, "start", 2, 0, 0);
+    await w.dragStep(target, "stop", 2, 0, 0);
+    expect(w.draggedPlayersMap.get(7)).toBe(1);
+  });
+
+  test("taken to another map meanwhile: the drag is over and does not move them there", async () => {
+    const w = world(), target = hero();
+    await w.dragStep(target, "start", 1, 0, 0);
+    target.location = { map: "cave", position: { x: 5, y: 5, direction: "down" } };
+    await w.dragStep(target, "update", 1, 640, 320);
+    expect(target.location.position).toMatchObject({ x: 5, y: 5 });
+    expect(w.draggedPlayersMap.has(7)).toBe(false);
   });
 });
 

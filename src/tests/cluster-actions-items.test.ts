@@ -714,7 +714,7 @@ test("the owner takes chest items for a mirror without writing them: some by ind
 });
 
 const helping = compile(
-  "atomically, nothingWritten, inventory, currencySystem, sendPacket, packetManager, formatMoney, log, itemOwner, askOwner, bagRoom, takesSlotPerCopy, creatures, listener, Events, bareMap, lootChest, loot, playerCache",
+  "withLootDetails, itemsReceived, atomically, nothingWritten, inventory, currencySystem, sendPacket, packetManager, formatMoney, log, itemOwner, askOwner, bagRoom, takesSlotPerCopy, creatures, listener, Events, bareMap, lootChest, loot, playerCache",
   sliceOf("function stillHere(", "/** getPlayersNearPoint, and the mirrored players"),
   "{ receiveHanded, takeCorpseLootHere, takeChestItems, openCorpseHere, pickupLootHere, openChestOnOwner, stillHere }",
 );
@@ -732,6 +732,7 @@ function player(over: Record<string, any> = {}) {
   let session: any = me;
   let answer: any = { ok: true, items: [], copper: 0 };
   const given: Record<string, any> = {
+    withLootDetails: async (loot: any[]) => loot.map((entry) => ({ ...entry, item: { name: entry.itemName, stat_health: 3 } })),
     atomically: async (_names: string[], work: any) => work({}),
     // The real one: the stand-in batch above marks nothing as unsent, so every failure counts as one that may be written.
     nothingWritten,
@@ -739,7 +740,8 @@ function player(over: Record<string, any> = {}) {
     playerCache: { get: () => session },
     loot: { pickup: (...args: any[]) => { calls.push(["pickup", ...args]); return { success: true, item: { item: "Bone", quantity: 1, map: "main.json", x: 1, y: 2 } }; } },
     currencySystem: { add: async (name: string, amount: any) => { calls.push(["pay", name, amount.copper]); return { copper: amount.copper, silver: 0, gold: 0 }; } },
-    sendPacket: (_wt: any, packets: any[]) => { sentTo.push(packets[0]); },
+    sendPacket: (_wt: any, packets: any[]) => { sentTo.push(...packets); },
+    itemsReceived: async (items: any[]) => items.map((item) => `lootReceived:${JSON.stringify({ itemName: item.itemName, quantity: item.quantity, quality: item.quality || "common" })}`),
     packetManager: new Proxy({}, { get: (_t, kind) => (data: any) => [`${String(kind)}:${JSON.stringify(data)}`] }),
     formatMoney: (copper: number) => `${copper} copper`,
     log: { error: (message: string) => { errors.push(message); } },
@@ -793,7 +795,7 @@ test("a corpse another node owns is taken by a call with the room in the bags, a
   // is no longer lootable comes once, with the mirror's looters from its owner, not here as well.
   expect(t.sentTo).toEqual([
     'currency:{"copper":11,"silver":0,"gold":0}',
-    'notify:{"message":"You receive loot: 11 copper"}',
+    'lootReceived:{"copper":11}',
     'lootReceived:{"itemName":"Bone","quantity":2,"quality":"rare"}',
   ]);
   expect(t.emitted).toEqual([["retrieved", { player: t.me, itemName: "Bone", quantity: 2, mapName: "main", x: 4, y: 5 }]]);
@@ -864,10 +866,9 @@ test("the packet cases hand over to the helpers, and the batch pickup stays on t
   once("const result = await takeChestItems(currentPlayer, String(chestId), indices);");
   once("const result = await takeChestItems(currentPlayer, String(chestId), null);");
   // Bags too full for some of it: the window shows what is left again (a click took its row away), and the chest stays.
-  expect(receiverSource.split("sendPacket(wt, packetManager.lootChestContents({ chestId, items: result.remaining }));").length - 1).toBe(2);
-  expect(receiverSource.split('result.taken.length > 0 ? `Took ${result.taken.length} item(s). Your bags are full.` : "Your bags are full."').length - 1).toBe(2);
-  expect(receiverSource).not.toContain(`sendPacket(wt, packetManager.lootChestDespawn(chestId));
-        sendPacket(wt, packetManager.notify({ message: \`Took all`);
+  expect(receiverSource.split("sendPacket(wt, packetManager.lootChestContents({ chestId, items: await withLootDetails(result.remaining) }));").length - 1).toBe(2);
+  // Both cases tell the player what they took, for their loot list.
+  expect(receiverSource.split("sendPacket(wt, await itemsReceived(result.taken));").length - 1).toBe(2);
   // A chest another node owns is answered there and the case ends: it does not go on to look in this node's chests.
   once(`if (openedRemote) {
           sendPacket(wt, openedRemote);
@@ -1052,13 +1053,13 @@ test("a chest is opened on its owner with the packets that answer, and not at al
   t.answerWith({ ok: true, items: [] });
   expect(await t.helpers.openChestOnOwner(t.me, "c1")).toEqual(['notify:{"message":"This chest is empty for you."}']);
   t.answerWith({ ok: true, items: [{ index: 0, itemName: "Gem" }] });
-  expect(await t.helpers.openChestOnOwner(t.me, "c1")).toEqual(['lootChestContents:{"chestId":"c1","items":[{"index":0,"itemName":"Gem"}]}']);
+  expect(await t.helpers.openChestOnOwner(t.me, "c1")).toEqual(['lootChestContents:{"chestId":"c1","items":[{"index":0,"itemName":"Gem","item":{"name":"Gem","stat_health":3}}]}']);
 });
 
 test("ground loot is picked up here as before: the hook is the owner's", async () => {
   const t = player();
   t.answerWith(null);
-  expect(await t.helpers.pickupLootHere(t.me, "loot_1")).toEqual({ added: true });
+  expect(await t.helpers.pickupLootHere(t.me, "loot_1")).toEqual({ added: true, item: { itemName: "Bone", quantity: 1 } });
   expect(t.calls).toEqual([["ask", "PICKUP_REQUEST", "loot_1", t.me, { lootId: "loot_1" }], ["pickup", t.me, "loot_1"], ["add", "Zed", { name: "Bone", quantity: 1 }]]);
   expect(t.emitted).toEqual([]);
   // A write that throws on this node's own loot is not caught here, as before.
@@ -1070,7 +1071,7 @@ test("ground loot of another node is added here and counted here, and what is re
   const t = player();
   t.answerWith({ ok: true, item: { item: "Pelt", quantity: 3, map: "main.json", x: 1, y: 2 } });
 
-  expect(await t.helpers.pickupLootHere(t.me, "loot_1")).toEqual({ added: true });
+  expect(await t.helpers.pickupLootHere(t.me, "loot_1")).toEqual({ added: true, item: { itemName: "Pelt", quantity: 3 } });
 
   expect(t.calls.slice(1)).toEqual([["add", "Zed", { name: "Pelt", quantity: 3 }]]);
   expect(t.emitted).toEqual([["retrieved", { player: t.me, itemName: "Pelt", quantity: 3, mapName: "main.json", x: 1, y: 2 }]]);
@@ -1122,7 +1123,7 @@ test("only the items that were really added are written, told and counted; the r
   const result = await t.helpers.takeCorpseLootHere(t.me, 50, null);
 
   expect(result).toMatchObject({ taken: [expect.objectContaining({ itemName: "Bone" }), expect.objectContaining({ itemName: "Junk" })] });
-  expect(t.sentTo.filter((packet: string) => packet.startsWith("lootReceived"))).toEqual(['lootReceived:{"itemName":"Bone","quantity":2,"quality":"common"}']);
+  expect(t.sentTo.filter((packet: string) => packet.startsWith("lootReceived"))).toEqual(['lootReceived:{"copper":3}', 'lootReceived:{"itemName":"Bone","quantity":2,"quality":"common"}']);
   expect(t.emitted.map((event: any) => event[1].itemName)).toEqual(["Bone"]);
   expect(t.errors.length).toBe(1);
   expect(t.errors[0]).toContain("1 x Junk");

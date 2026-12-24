@@ -90,6 +90,12 @@ describe("a dungeon level's weather is its map's world weather", () => {
     expect(command).not.toContain("getPlayersOnMap(");
   });
 
+  test("/weather gives a map that has no weather yet its own", () => {
+    const command = cut(receiver, `case "WEATHER": {`, /\n {10}case "GIVE": \{/);
+    expect(command).toContain("await worlds.add(world);");
+    expect(command).toContain("worldsCache.push(world);");
+  });
+
   test("the random cycle and lightning reach the copies too", () => {
     expect(fn("function scheduleWeatherCycle(")).toContain("mapIndex.playersInWorld(world.name)");
     expect(fn("function scheduleLightning(")).toContain("mapIndex.mapsInWorld(world.name)");

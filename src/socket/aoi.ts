@@ -378,6 +378,7 @@ export function queueSpawnPlayerPacket(
       isStealth: spawnedPlayer.isStealth,
       isVanished: spawnedPlayer.isVanished,
       isNoclip: spawnedPlayer.isNoclip,
+      bodySize: spawnedPlayer.bodySize,
       isDead: spawnedPlayer.isDead || false,
       isGhost: spawnedPlayer.isGhost || false,
       ghostTeleportPending: spawnedPlayer.ghostTeleportPending || false,
@@ -407,6 +408,18 @@ export function broadcastCombatState(player: any): void {
   for (const viewer of findPlayersWithTargetInAOI(player.id)) {
     if (viewer.wt) sendPacket(viewer.wt, frames);
   }
+  relayToMirrorViewers(player, frames, false);
+}
+
+/** Tells the player and everyone who sees them (here and on other nodes) the size they are drawn at (/zoom). */
+export function broadcastBodySize(player: any): void {
+  if (!player?.id) return;
+  const frames = packetManager.playerSize({ id: String(player.id), size: player.bodySize ?? 1 });
+  for (const viewer of new Set([player, ...findPlayersWithTargetInAOI(player.id)])) {
+    if (viewer.wt) sendPacket(viewer.wt, frames);
+  }
+  // A mirror's record has the size too, for those who come into view later.
+  ghosts.touch("player", player.id);
   relayToMirrorViewers(player, frames, false);
 }
 

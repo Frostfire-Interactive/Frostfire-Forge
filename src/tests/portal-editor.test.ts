@@ -40,6 +40,13 @@ describe("portalSave", () => {
         const out: any = portalSave([], form({ destination: "teleport", target: { map: "fields", x: 30, y: 40 }, mirror: false }), ctx);
         expect(out.portals[0]).toMatchObject({ kind: "teleport", dungeonId: null, mirror: false, target: { map: "fields", x: 30, y: 40 } });
     });
+    test("a way out that opens when the dungeon is cleared is kept, unless the portal leads into a dungeon or is a teleport", () => {
+        const out: any = portalSave([], form({ whenCleared: true }), ctx);
+        expect(out.portals[0]).toMatchObject({ kind: "dungeon", dungeonId: null, whenCleared: true });
+        expect("whenCleared" in (portalSave(out.portals, form({ original: "Gate" }), ctx) as any).portals[0]).toBe(false);
+        expect((portalSave([base("Gate", { dungeonId: 3 })], form({ original: "Gate", whenCleared: true }), ctx) as any).fields).toHaveProperty("whenCleared");
+        expect("whenCleared" in (portalSave([], form({ destination: "teleport", target: { map: "town", x: 1, y: 1 }, whenCleared: true }), ctx) as any).portals[0]).toBe(false);
+    });
     test("place at my position centres the portal on the player", () => {
         const out: any = portalSave([], form({ atMe: true }), ctx);
         expect(out.portals[0].position).toEqual({ x: 484, y: 376 });
@@ -91,6 +98,12 @@ describe("linking from the dungeon editor", () => {
         expect(plan.map((c) => c.map)).toEqual(["town"]);
         expect(plan[0]!.portals.map((p) => [p.name, p.dungeonId])).toEqual([["A", null], ["B", 1], ["T", null]]);
         expect(relinkPlan(all, 1, { map: "town", name: "A" })).toEqual([]);
+    });
+    test("a way out that opens when a dungeon is cleared is never its entrance", () => {
+        const out = [{ map: "town", portals: [base("Out", { whenCleared: true })] }];
+        expect(linkablePortals(out, 1)).toEqual([]);
+        expect(dungeonPortalRefs(out)).toEqual([]);
+        expect(relinkPlan(out, 1, { map: "town", name: "Out" })).toEqual([]);
     });
     test("no pick unlinks every portal of the dungeon", () => {
         const plan = relinkPlan(all, 2, null);

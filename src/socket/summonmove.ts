@@ -122,6 +122,7 @@ export async function summonMove(target: any, to: SummonSpot, by: any | null): P
       isGuest: target.isGuest,
       isStealth: target.isStealth,
       isNoclip: target.isNoclip,
+      bodySize: target.bodySize,
       stats: target.stats,
       animation: null,
       spriteData: targetSpritesData,

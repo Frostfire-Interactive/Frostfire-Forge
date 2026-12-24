@@ -1,13 +1,19 @@
 import { isInnkeeper } from "./homes";
 import vendors from "./vendors";
+import type { DungeonPortalObject } from "./dungeons/types";
 
 /** A place a map marks: what it is, where (map px), and its name when it has one. */
 export interface MapMarker {
-  kind: "inn" | "merchant" | "cave" | "house";
+  kind: "inn" | "merchant" | "cave" | "house" | "dungeon" | "entrance" | "exit";
   x: number;
   y: number;
   name: string | null;
+  /** A dungeon that is a raid, or the way in or out of one: the maps draw it green. */
+  raid?: true;
 }
+
+/** Which dungeons are raids: the ones portals lead to, by id, and whether the map itself is one. */
+export interface Raids { ids: ReadonlySet<number>; here: boolean }
 
 /** A place an NPC is found at: where (map px), and the NPC's name. */
 export interface NpcMarker {
@@ -81,36 +87,16 @@ export function merchantMarkers(map: string, npcs: Npc[], warps: Warps, outdoors
   return npcMarkers(map, (npcs || []).filter((npc) => !npc.hidden && vendors.isVendor(npc)), warps, outdoors);
 }
 
-export interface MapSections {
-  sections: Array<{ x: number; y: number; width: number; height: number }>;
-  tileWidth: number;
-  tileHeight: number;
-}
-
-/** The section a point (map px) lies in, or -1. */
-function sectionAt(layout: MapSections, x: number, y: number): number {
-  const c = x / layout.tileWidth, r = y / layout.tileHeight;
-  return layout.sections.findIndex((s) => c >= s.x && c < s.x + s.width && r >= s.y && r < s.y + s.height);
-}
-
-export function caveMarkers(map: string, warps: Warps, outdoors: Outdoors, layout?: MapSections | null): Array<{ x: number; y: number }> {
+/** Where a map's caves are marked: its warps to another outdoor map. A warp to the same map is none. */
+export function caveMarkers(map: string, warps: Warps, outdoors: Outdoors): Array<{ x: number; y: number }> {
   const here = mapName(map);
   if (!outdoors(here)) return [];
-  const sectioned = !!layout?.sections?.length && layout.tileWidth > 0 && layout.tileHeight > 0;
   const marked: Array<{ x: number; y: number }> = [];
   for (const warp of listed(warps)) {
     const to = mapName(warp?.map);
-    if (!to || !outdoors(to)) continue;
+    if (!to || to === here || !outdoors(to)) continue;
     const at = topOf(warp);
-    if (!at) continue;
-    if (to === here) {
-      // the same map: a cave only from one cave system into another
-      if (!sectioned) continue;
-      const from = sectionAt(layout!, at.x, Number(warp.position?.y) + (Number(warp.size?.height) || 0) / 2);
-      const into = sectionAt(layout!, Number(warp.x), Number(warp.y));
-      if (from < 0 || into < 0 || from === into) continue;
-    }
-    marked.push(at);
+    if (at) marked.push(at);
   }
   return marked;
 }
@@ -131,31 +117,64 @@ export function houseMarkers(map: string, warps: Warps, outdoors: Outdoors): Arr
   return marked;
 }
 
-/** Everything a map marks: its inns, its merchants, its caves, then its houses. A house with an inn or a merchant in it is marked as both. */
-const keptMarkers = new WeakMap<readonly Npc[], Map<string, { warps: Warps; sections: unknown; markers: MapMarker[] }>>();
+/** Where a map's dungeons are marked: the middle of each portal that is linked to one, by the portal's name. */
+export function dungeonMarkers(map: string, portals: readonly DungeonPortalObject[] | null | undefined, outdoors: Outdoors, raids?: Raids): Array<NpcMarker & { raid?: true }> {
+  if (!Array.isArray(portals) || !outdoors(mapName(map))) return [];
+  return (portals as readonly DungeonPortalObject[])
+    .filter((portal) => portal?.kind === "dungeon" && portal.dungeonId != null && !portal.returnOf)
+    .flatMap((portal) => middleOf(portal, portal.name || null).map((at) => (raids?.ids.has(Number(portal.dungeonId)) ? { ...at, raid: true as const } : at)));
+}
+
+/** Where a dungeon's entrance is marked, on its own map: the middle of the portal players come in by, which leads back out. */
+export function entranceMarkers(portals: readonly DungeonPortalObject[] | null | undefined): NpcMarker[] {
+  return waysOut(portals, (portal) => !!portal.returnOf);
+}
+
+/** Where a dungeon's exits are marked, on its own map: the middle of each way out that opens when it is cleared. A copy has them from then on. */
+export function exitMarkers(portals: readonly DungeonPortalObject[] | null | undefined): NpcMarker[] {
+  return waysOut(portals, (portal) => portal.whenCleared === true);
+}
+
+function waysOut(portals: readonly DungeonPortalObject[] | null | undefined, wanted: (portal: DungeonPortalObject) => boolean): NpcMarker[] {
+  if (!Array.isArray(portals)) return [];
+  return (portals as readonly DungeonPortalObject[]).filter((portal) => portal?.kind === "dungeon" && wanted(portal)).flatMap((portal) => middleOf(portal, null));
+}
+
+/** The middle of a portal, or nothing for one that does not say where it is. */
+function middleOf(portal: DungeonPortalObject, name: string | null): NpcMarker[] {
+  const x = Number(portal.position?.x) + (Number(portal.size?.width) || 0) / 2, y = Number(portal.position?.y) + (Number(portal.size?.height) || 0) / 2;
+  return Number.isFinite(x) && Number.isFinite(y) ? [{ x, y, name }] : [];
+}
+
+const keptMarkers = new WeakMap<readonly Npc[], Map<string, { warps: Warps; portals: unknown; raids: string; markers: MapMarker[] }>>();
 
 /**
- * A map's markers (mapMarkers), worked out once per NPC list and the map's warps and layout: they are the same for
+ * A map's markers (mapMarkers), worked out once per NPC list and the map's warps and portals: they are the same for
  * everyone on the map, and working them out goes over every NPC there is. A list that changes is a new array, a map
- * whose warps change has a new warps value, so either is worked out again.
+ * whose warps or portals change has a new value of them, so either is worked out again.
  */
-export function keptMapMarkers(map: string, npcs: Npc[], warps: Warps, outdoors: Outdoors, layout?: MapSections | null): MapMarker[] {
+export function keptMapMarkers(map: string, npcs: Npc[], warps: Warps, outdoors: Outdoors, portals?: readonly DungeonPortalObject[] | null, raids?: Raids): MapMarker[] {
   let byMap = keptMarkers.get(npcs);
   if (!byMap) keptMarkers.set(npcs, (byMap = new Map()));
   const key = mapName(map);
   const kept = byMap.get(key);
-  const sections = layout?.sections ?? null;
-  if (kept && kept.warps === warps && kept.sections === sections) return kept.markers;
-  const markers = mapMarkers(map, npcs, warps, outdoors, layout);
-  byMap.set(key, { warps, sections, markers });
+  const raidKey = raids ? `${raids.here}:${[...raids.ids].join()}` : "";
+  if (kept && kept.warps === warps && kept.portals === portals && kept.raids === raidKey) return kept.markers;
+  const markers = mapMarkers(map, npcs, warps, outdoors, portals, raids);
+  byMap.set(key, { warps, portals, raids: raidKey, markers });
   return markers;
 }
 
-export function mapMarkers(map: string, npcs: Npc[], warps: Warps, outdoors: Outdoors, layout?: MapSections | null): MapMarker[] {
+/** Everything a map marks: its inns, its merchants, its caves, its houses, its dungeons, then, in a dungeon, its entrance and its exit. A house with an inn or a merchant in it is marked as both. */
+export function mapMarkers(map: string, npcs: Npc[], warps: Warps, outdoors: Outdoors, portals?: readonly DungeonPortalObject[] | null, raids?: Raids): MapMarker[] {
+  const own = raids?.here ? { raid: true as const } : {};
   return [
     ...innMarkers(map, npcs, warps, outdoors).map((inn) => ({ kind: "inn" as const, ...inn })),
     ...merchantMarkers(map, npcs, warps, outdoors).map((merchant) => ({ kind: "merchant" as const, ...merchant })),
-    ...caveMarkers(map, warps, outdoors, layout).map((cave) => ({ kind: "cave" as const, ...cave, name: null })),
+    ...caveMarkers(map, warps, outdoors).map((cave) => ({ kind: "cave" as const, ...cave, name: null })),
     ...houseMarkers(map, warps, outdoors).map((house) => ({ kind: "house" as const, ...house, name: null })),
+    ...dungeonMarkers(map, portals, outdoors, raids).map((dungeon) => ({ kind: "dungeon" as const, ...dungeon })),
+    ...entranceMarkers(portals).map((entrance) => ({ kind: "entrance" as const, ...entrance, ...own })),
+    ...exitMarkers(portals).map((exit) => ({ kind: "exit" as const, ...exit, ...own })),
   ];
 }

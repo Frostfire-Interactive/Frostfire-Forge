@@ -65,13 +65,16 @@ export function portalFrom(raw: any): DungeonPortalObject | null {
   if (!finite(raw.size?.width) || !finite(raw.size?.height) || raw.size.width < 1 || raw.size.height < 1) return null;
   const kind = kindFrom(raw.kind);
   const returnOf = linkFrom(raw.returnOf?.map, raw.returnOf?.name);
+  const dungeonId = kind === "dungeon" ? wholeFrom(raw.dungeonId, 1) : null;
+  const whenCleared = kind === "dungeon" && dungeonId === null && !returnOf && (raw.whenCleared === true || raw.whenCleared === "true");
   return {
     name: typeof raw.name === "string" ? raw.name : String(raw.name ?? ""), kind,
-    dungeonId: kind === "dungeon" ? wholeFrom(raw.dungeonId, 1) : null,
+    dungeonId,
     mirror: mirrorFrom(raw.mirror),
     target: kind === "teleport" ? spotFrom(raw.target?.map, raw.target?.x, raw.target?.y) : null,
     position: { x: raw.position.x, y: raw.position.y }, size: { width: raw.size.width, height: raw.size.height }, layer: layerOf(raw.layer),
     ...(returnOf ? { returnOf } : {}),
+    ...(whenCleared ? { whenCleared } : {}),
   };
 }
 
@@ -94,12 +97,14 @@ export function portalTiledProperties(p: DungeonPortalObject): Array<{ name: str
   if (p.returnOf) {
     props.push({ name: "return_of_map", type: "string", value: p.returnOf.map }, { name: "return_of", type: "string", value: p.returnOf.name });
   }
+  if (p.whenCleared) props.push({ name: "when_cleared", type: "bool", value: true });
   return props;
 }
 
 /**
  * A Tiled `dungeon_portal` object: properties dungeon (whole number, 1 or more), kind, mirror, a teleport's map, x and
- * y, and a return portal's return_of_map and return_of (its source).
+ * y, a return portal's return_of_map and return_of (its source), and when_cleared on a way out that opens when the
+ * dungeon is cleared.
  */
 export function readPortalObject(obj: any, layer: string | null): DungeonPortalObject | null {
   if (!finite(obj?.x) || !finite(obj?.y) || !finite(obj?.width) || !finite(obj?.height)) return null;
@@ -109,7 +114,7 @@ export function readPortalObject(obj: any, layer: string | null): DungeonPortalO
   return portalFrom({
     name: String(obj.name ?? ""), kind: props.get("kind"), dungeonId: props.get("dungeon"), mirror: props.get("mirror"),
     target: { map: props.get("map"), x: props.get("x"), y: props.get("y") },
-    returnOf: { map: props.get("return_of_map"), name: props.get("return_of") },
+    returnOf: { map: props.get("return_of_map"), name: props.get("return_of") }, whenCleared: props.get("when_cleared"),
     position: { x: Math.floor(obj.x), y: Math.floor(obj.y) }, size: { width, height }, layer,
   });
 }

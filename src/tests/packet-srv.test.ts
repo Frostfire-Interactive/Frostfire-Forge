@@ -693,6 +693,11 @@ describe("players' combat state for viewers", () => {
     expect("combat" in parse(packetManager.spawnPlayer(spawn({ combat: false }))[0]).data).toBe(false);
   });
 
+  test("a spawn says the size a player is drawn at only when it is not the usual one", () => {
+    expect(parse(packetManager.spawnPlayer(spawn({ bodySize: 2 }))[0]).data.bodySize).toBe(2);
+    expect("bodySize" in parse(packetManager.spawnPlayer(spawn({}))[0]).data).toBe(false);
+  });
+
   test("PLAYER_COMBAT carries the id and the flag", () => {
     expect(parse(packetManager.playerCombat({ id: "7", combat: true })[0])).toEqual({ type: "PLAYER_COMBAT", data: { id: "7", combat: true } });
     expect(parse(packetManager.playerCombat({ id: "7", combat: false })[0]).data.combat).toBe(false);

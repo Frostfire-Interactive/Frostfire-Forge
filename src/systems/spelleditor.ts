@@ -9,6 +9,7 @@ import { onPeerNews, tellPeers } from "../cluster/peernews";
 import { rowCache, tableCache } from "../services/datacache";
 import permissions from "./permissions";
 import spells from "./spells";
+import { spellParticleList } from "./spellparticles";
 import { listSprites, type SpriteSheetOption } from "./creatures/editor";
 import { CACHE_KEYS as CREATURES } from "./creatures/repository";
 
@@ -164,7 +165,10 @@ export const EFFECT_TYPES: EffectTypeRule[] = [
   },
   {
     type: "taunt", label: "Taunt", summary: "Forces a creature to attack the caster. Does nothing to players.",
-    fields: [seconds("Duration (seconds)", "How long the creature is forced onto the caster. 0 uses 3 seconds.", 0, 3)],
+    fields: [
+      seconds("Duration (seconds)", "How long the creature is forced onto the caster. 0 uses 3 seconds.", 0, 3),
+      { key: "value", label: "Threat lead %", hint: "How far above everyone else's threat the caster is put, so the creature stays on them afterwards. 0 only matches the highest.", min: 0, max: 1000, decimals: 0, initial: 0 },
+    ],
   },
   {
     type: "feign_death", label: "Feign death", summary: "The caster drops off the threat list of every creature they are fighting. Higher-level creatures can resist.",
@@ -548,6 +552,13 @@ onPeerNews("spell-changed", (news) => {
 
 /** Send the spell book again to this node's online players who know the spell `name`. */
 async function spellBooksHere(name: string): Promise<void> {
+  // Everyone may see the spell cast, so everyone online gets the particles it shows now.
+  const saved = (((await assetCache.get("spells")) as SpellData[] | null) || []).find((spell) => spell.name === name);
+  const shown = saved ? await spellParticleList(saved) : [];
+  if (shown.length > 0) {
+    const packets = packetManager.spellParticles(shown);
+    for (const live of Object.values(playerCache.list() as Record<string, any>)) if (live?.wt) send(live.wt, packets);
+  }
   for (const live of Object.values(playerCache.list() as Record<string, any>)) {
     if (!live?.wt || !live.username || !live.learnedSpells?.[name]) continue;
     try {

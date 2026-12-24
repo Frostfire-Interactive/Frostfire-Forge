@@ -207,6 +207,7 @@ const createItemsTable = async () => {
         icon TEXT DEFAULT NULL,
         stat_armor INTEGER DEFAULT NULL,
         stat_damage INTEGER DEFAULT NULL,
+        stat_healing INTEGER DEFAULT NULL,
         stat_critical_chance INTEGER DEFAULT NULL,
         stat_critical_damage INTEGER DEFAULT NULL,
         stat_health INTEGER DEFAULT NULL,
@@ -249,6 +250,7 @@ const createStatsTable = async () => {
         stat_critical_chance INTEGER NOT NULL DEFAULT 0,
         stat_armor INTEGER NOT NULL DEFAULT 0,
         stat_damage INTEGER NOT NULL DEFAULT 0,
+        stat_healing INTEGER NOT NULL DEFAULT 0,
         stat_health INTEGER NOT NULL DEFAULT 0,
         stat_stamina INTEGER NOT NULL DEFAULT 0,
         stat_avoidance INTEGER NOT NULL DEFAULT 0
@@ -402,6 +404,7 @@ const createPermissionTypesTable = async () => {
       ('tools.dungeon_editor'),
       ('tools.portal_editor'),
       ('tools.mailbox_editor'),
+      ('tools.worldmap_editor'),
       ('tools.profession_editor'),
       ('tools.creature_editor'),
       ('tools.item_editor'),
@@ -418,6 +421,8 @@ const createPermissionTypesTable = async () => {
       ('admin.subscription'),
       ('admin.auction'),
       ('admin.speed'),
+      ('admin.time'),
+      ('admin.zoom'),
       ('admin.stripe');
   `;
   await query(sql);
@@ -488,6 +493,8 @@ const createMailTable = async () => {
   `);
   // The mailboxes placed by hand (/mailbox): a map's spots as a JSON list. A map without a row has them in front of its inns.
   await query(`CREATE TABLE IF NOT EXISTS mailbox_spots (map TEXT NOT NULL PRIMARY KEY, spots TEXT NOT NULL)`);
+  // The places named on world maps (/worldmap): a map's places as a JSON list, and whether its zones are drawn.
+  await query(`CREATE TABLE IF NOT EXISTS map_places (map TEXT NOT NULL PRIMARY KEY, places TEXT NOT NULL, zones INTEGER NOT NULL DEFAULT 1)`);
 };
 
 /** Every trade two players completed: what each gave (JSON: items and coins). Times are milliseconds since the epoch. */
@@ -640,7 +647,12 @@ const createParticleTable = async () => {
         time_on TEXT DEFAULT NULL,
         time_off TEXT DEFAULT NULL,
         image TEXT DEFAULT NULL,
-        blend TEXT NOT NULL DEFAULT 'light'
+        blend TEXT NOT NULL DEFAULT 'light',
+        color_end TEXT DEFAULT NULL,
+        size_end INTEGER NOT NULL DEFAULT 0,
+        flicker FLOAT NOT NULL DEFAULT 0,
+        ground_light FLOAT NOT NULL DEFAULT 0,
+        fade_in FLOAT NOT NULL DEFAULT 0.4
     );
   `;
   await query(sql);
@@ -1109,7 +1121,8 @@ const createLootTables = async () => {
     CREATE TABLE IF NOT EXISTS loot_tables (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL UNIQUE,
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      gear_min INTEGER NOT NULL DEFAULT 0
     );
   `);
   await query(`
@@ -1234,6 +1247,17 @@ const createCreatureTables = async () => {
     max_range REAL NOT NULL DEFAULT 30.00,
     interruptible INTEGER NOT NULL DEFAULT 1,
     priority INTEGER NOT NULL DEFAULT 0,
+    damage_pct REAL NOT NULL DEFAULT 100,
+    area_shape TEXT NOT NULL DEFAULT '',
+    area_size REAL NOT NULL DEFAULT 0,
+    area_width REAL NOT NULL DEFAULT 0,
+    area_count INTEGER NOT NULL DEFAULT 1,
+    area_follows INTEGER NOT NULL DEFAULT 0,
+    area_health_pct REAL NOT NULL DEFAULT 0,
+    area_lasts_ms INTEGER NOT NULL DEFAULT 0,
+    area_tick_ms INTEGER NOT NULL DEFAULT 1000,
+    area_tick_pct REAL NOT NULL DEFAULT 0,
+    warning TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (template_id) REFERENCES creature_templates(id) ON DELETE CASCADE
   )`);
   await query(`CREATE TABLE IF NOT EXISTS creature_patrol_paths (

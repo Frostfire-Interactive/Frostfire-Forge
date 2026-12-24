@@ -1,3 +1,4 @@
+import { particleNames } from "../../systems/spellparticles";
 import { ghosts } from "../../cluster/ghosts";
 import { readHeldList } from "../../systems/npcStreaming";
 import cooldownManager from "../../services/cooldownmanager";
@@ -323,7 +324,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           // Send a projectile packet from caster to self as a visual indicator
           broadcastToAOIBestEffort(currentPlayer, packetManager.projectile({
             id: currentPlayer.id, time: 0.3, target_id: currentPlayer.id,
-            spell: spell.name, icon: getIconUrl(spell.icon), entity: false
+            spell: spell.name, icon: getIconUrl(spell.icon), entity: false, particles: particleNames(spell.particles)
           }));
 
           const splashTargets: Array<{ target: any }> = [];
@@ -554,11 +555,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
           const isHeal = spell_damage < 0;
           const isThrown = spell?.is_thrown === 1;
-          const resolvedParticles = spell.particles
-            ? (typeof spell.particles === 'string'
-              ? spell.particles.split(',').map((s: string) => s.trim()).filter(Boolean)
-              : [])
-            : [];
+          const resolvedParticles = particleNames(spell.particles);
 
           if (isThrown) {
             const casterPos = currentPlayer.location.position;
@@ -731,7 +728,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             // Visual projectile from caster to ground position
             broadcastToAOIBestEffort(currentPlayer, packetManager.projectile({
               id: currentPlayer.id, time: 0.3, target_id: currentPlayer.id,
-              spell: spell.name, icon: getIconUrl(spell.icon), entity: false
+              spell: spell.name, icon: getIconUrl(spell.icon), entity: false, particles: particleNames(spell.particles)
             }));
           }
 

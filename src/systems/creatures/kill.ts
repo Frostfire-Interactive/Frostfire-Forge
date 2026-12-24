@@ -18,6 +18,7 @@ import { Events, listener } from "../events";
 import inventory from "../inventory";
 import { slotPerCopyOf } from "../itembinding";
 import lootTable from "../lootTable";
+import { itemsReceived } from "../lootview";
 import { credit, stillNeeds } from "../quests/objectives";
 import { markersFor } from "../quests/markers";
 import { corpseEmptyMs, corpseWithLootMs, CreatureFlags, randInt, yards } from "./constants";
@@ -431,7 +432,7 @@ export async function takeCorpseLoot(
     const recipient = findPlayerByUsername(name);
     if (recipient?.wt) {
       send(recipient.wt, packetManager.currency(newBalance));
-      send(recipient.wt, packetManager.notify({ message: `You receive loot: ${formatMoney(copper)}` }));
+      send(recipient.wt, packetManager.lootReceived({ copper }));
     }
   }
   if (away.length > 0) {
@@ -439,8 +440,8 @@ export async function takeCorpseLoot(
       .finally(() => pending.delete(paying));
     pending.add(paying);
   }
+  send(player.wt, await itemsReceived(added));
   for (const item of added) {
-    send(player.wt, packetManager.lootReceived({ itemName: item.itemName, quantity: item.quantity, quality: item.quality || "common" }));
     listener.emit(Events.PLAYER_LOOT_RETRIEVED, { player, itemName: item.itemName, quantity: item.quantity, mapName: creature!.map, x: creature!.x, y: creature!.y } as any);
   }
   // The looter has nothing left here: the corpse is empty, or (personal) their own record is. Every other member of a
@@ -528,7 +529,7 @@ async function grantCopper(body: GrantBody, mustBeHere: boolean): Promise<GrantO
     if (member?.wt) {
       send(member.wt, packetManager.currency(balance));
       // Made here from the amount, never taken from the body.
-      send(member.wt, packetManager.notify({ message: `You receive loot: ${formatMoney(copper)}` }));
+      send(member.wt, packetManager.lootReceived({ copper }));
     }
     return "given";
   } catch (error) {

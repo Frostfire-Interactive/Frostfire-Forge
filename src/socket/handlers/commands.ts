@@ -6,6 +6,7 @@ import * as cutsceneEditor from "../../systems/cutscenes";
 import * as cutscenePlayer from "../../systems/cutsceneplayer";
 import * as itemEditor from "../../systems/itemeditor";
 import * as mailboxEditor from "../../systems/mailboxeditor";
+import * as worldMapEditor from "../../systems/worldmapeditor";
 import * as professionEditor from "../../systems/professioneditor";
 import * as moderation from "../../systems/moderation";
 import * as mountEditor from "../../systems/mounteditor";
@@ -15,6 +16,7 @@ import * as questEditor from "../../systems/quests/editor";
 import * as resurrection from "../../systems/resurrection";
 import * as spellEditor from "../../systems/spelleditor";
 import * as weatherApi from "../../systems/weatherapi";
+import * as gameClock from "../../systems/gameclock";
 import * as weatherEditor from "../../systems/weathereditor";
 import achievements from "../../systems/achievements";
 import assetCache from "../../services/assetCache";
@@ -27,13 +29,14 @@ import loot from "../../systems/loot";
 import lootChest from "../../systems/lootChest";
 import lootTable, { normalizeDropChance } from "../../systems/lootTable";
 import mapIndex from "../../services/mapindex";
-import { templateOf } from "../../systems/dungeons/copykey";
+import { isCopyKey, templateOf } from "../../systems/dungeons/copykey";
 import parties from "../../systems/parties.ts";
 import permissions, { canGrant, outranks } from "../../systems/permissions";
 import player from "../../systems/player.ts";
 import playerCache from "../../services/playermanager.ts";
 import spellEffects from "../../systems/spelleffects";
 import worlds from "../../systems/worlds";
+import { itemsReceived } from "../../systems/lootview";
 import { Events } from "../../systems/events";
 import { GuildPermission, refusalText } from "../../systems/guildranks";
 import { audience as chatAudience } from "../../systems/chatgate";
@@ -44,7 +47,9 @@ import { followServerOrders, sendServerOrder, serverOrdersKept } from "../../clu
 import { onPeerNews, tellPeers } from "../../cluster/peernews";
 import { settledPick } from "../../systems/weathercycle";
 import { MAX_SPEED_OVERRIDE, MIN_SPEED_OVERRIDE } from "../../systems/speedoverride";
+import { bodySizeOf, MAX_BODY_SIZE, MIN_BODY_SIZE } from "../../systems/bodysize";
 import { greetContacts, tellContactsOffline } from "../contacts";
+import { copyEntrance } from "../dungeons";
 import { registerWhisperReach, whisperReach } from "../stealthoffline";
 import { decryptPrivateKey, decryptRsa, _privateKey } from "../../modules/cipher";
 import { drainQueries } from "../../controllers/sqldatabase";
@@ -53,7 +58,7 @@ import { ghosts } from "../../cluster/ghosts";
 import { gracefulShutdown } from "../server.ts";
 import { followWhitelist, isWhitelistEnabled, setWhitelistEnabled, shareWhitelistChanges } from "../../services/whitelist";
 import { listener } from "../../modules/event_bus";
-import { notifyLayerChanged, updatePlayerAOI, broadcastToAOI, relayToMirrorViewers } from "../aoi";
+import { notifyLayerChanged, updatePlayerAOI, broadcastToAOI, relayToMirrorViewers, broadcastBodySize } from "../aoi";
 import { packetManager } from "../packet_manager";
 import { randomBytes } from "../../modules/hash";
 import { reloadMap } from "../../modules/assetloader";
@@ -61,7 +66,8 @@ import { resetCooldowns } from "../../systems/cooldowns";
 import { setLock as setSubscriptionLock, isLockId as isSubscriptionLock, subscriptionState, onSubscriptionChanged, onSubscriptionSettingsChanged, followSubscriptionChanges, subscriptionEndLogsOut, refreshSubscriptions } from "../../systems/subscriptions";
 import { forgetLook } from "../looks";
 import { summonMove } from "../summonmove";
-import { maxCommandLength, TORNADO, bumpStateRevision, busyNote, channelLineOk, chatHearing, chatLinksOf, chatRateOk, defaultMap, despawnBatchQueue, destinationLayerFor, draggedPlayersMap, filterPlayersByMap, getAnimationNameForDirection, guardedAction, guildDone, guildEditOk, handlePlayerDeath, isCiphertext, kickedFromGuild, mapPropertiesCache, maps, noticeRegion, offerInvitation, officerChat, panelCommands, panelHears, pushGuild, queueSpawnForReceivers, resolvedWeatherCache, reviveDeps, resyncNpcChunks, rowOf, sendAnimationTo, sendIgnoreAnswer, sendPacket, sendReport, sendToWholeMap, spawnBatchQueue, stateRevision, subscriptionLocked, takeInMapChange, transitionPlayerToMap, weatherShown, withSender, worldsCache } from "../receiver";
+import gameLoop from "../../services/gameloop";
+import { maxCommandLength, TORNADO, bumpStateRevision, busyNote, channelLineOk, chatHearing, chatLinksOf, chatRateOk, defaultMap, despawnBatchQueue, destinationLayerFor, draggedPlayersMap, filterPlayersByMap, forceStopPlayerMovement, getAnimationNameForDirection, guardedAction, guildDone, guildEditOk, handlePlayerDeath, isCiphertext, kickedFromGuild, mapPropertiesCache, maps, noticeRegion, offerInvitation, officerChat, panelCommands, panelHears, placePlayer, pushGuild, queueSpawnForReceivers, resolvedWeatherCache, showClockHere, reviveDeps, resyncNpcChunks, rowOf, sendAnimationTo, sendIgnoreAnswer, sendPacket, sendReport, sendToWholeMap, spawnBatchQueue, stateRevision, subscriptionLocked, takeInMapChange, transitionPlayerToMap, weatherShown, withSender, worldsCache } from "../receiver";
 import { remoteAdminOf } from "../arrival";
 import { revivePlayer } from "../revive";
 import { trackPacket } from "../../cluster/inflight";
@@ -84,37 +90,67 @@ function heldInScene(wt: any, target: any, admin: any): boolean {
 
 export type DragStep = "start" | "update" | "stop";
 
-/** A drag run here for an admin on another node ends when no step came for this long (the admin left mid-drag). */
-export const REMOTE_DRAG_IDLE_MS = 5_000;
-const remoteDragIdle = new Map<string, ReturnType<typeof setTimeout>>();
+/**
+ * A drag ends by itself when no step came for this long. The admin's client says "still held" every second or two
+ * (playerdrag.ts), so a stop that never came (a lost window, a dropped connection) cannot leave the player held.
+ */
+export const DRAG_IDLE_MS = 5_000;
+const dragIdle = new Map<string, { timer: ReturnType<typeof setTimeout>; map: string }>();
+
+/** Tells everyone who can see the player, and the player, that a drag started (or still goes on) or stopped. */
+function tellDrag(target: any, packet: any[], adminWt: any): void {
+  if (adminWt) sendPacket(adminWt, packet);
+  for (const p of filterPlayersByMap(target.location.map)) if (p.wt && p.wt.readyState === 1 && p.wt !== adminWt) sendPacket(p.wt, packet);
+  // Cluster mode: and the viewers of the player's mirrors on neighbouring nodes.
+  relayToMirrorViewers(target, packet, false);
+}
 
 /**
- * One step of an admin dragging a player (Ctrl or Shift and the left button, input.ts), on the player's node: the
- * player is held here while dragged (no handoff, handoffwatch.ts), moved without collision, and saved where dropped.
+ * One step of an admin dragging a player (Ctrl or Shift and the left button, playerdrag.ts), on the player's node: the
+ * player is held here while dragged (no walking, handlers/movement.ts; no handoff, handoffwatch.ts), moved without
+ * collision, and saved where dropped. Only the admin who picked them up moves them or puts them down.
  * `adminWt`: the admin's connection when the admin is on this node, told the drag started and stopped.
  */
 export async function dragStep(target: any, step: DragStep, adminId: unknown, x: number, y: number, adminWt: any = null): Promise<void> {
   const id = target.id;
-  if (step === "start") {
-    draggedPlayersMap.set(id, adminId as number);
-    const packet = packetManager.dragPlayerStart({ id, adminId });
-    if (adminWt) sendPacket(adminWt, packet);
-    for (const p of filterPlayersByMap(target.location.map)) if (p.wt && p.wt.readyState === 1 && p.wt !== adminWt) sendPacket(p.wt, packet);
-    // Cluster mode: and the viewers of the player's mirrors on neighbouring nodes.
-    relayToMirrorViewers(target, packet, false);
-    return;
-  }
+  const key = String(id);
+  const by = draggedPlayersMap.get(id);
+  if (step === "start" ? by !== undefined && String(by) !== String(adminId) : by === undefined || String(by) !== String(adminId)) return;
+  const going = by === undefined ? undefined : dragIdle.get(key);
+  clearTimeout(dragIdle.get(key)?.timer);
+  dragIdle.delete(key);
+  // Taken to another map meanwhile (a summon, a graveyard): the admin's points are not on it, so the drag is over.
+  if (going && going.map !== String(target.location.map)) step = "stop";
   if (step === "stop") {
     draggedPlayersMap.delete(id);
-    const packet = packetManager.dragPlayerStop({ id, adminId });
-    if (adminWt) sendPacket(adminWt, packet);
-    for (const p of filterPlayersByMap(target.location.map)) if (p.wt && p.wt.readyState === 1 && p.wt !== adminWt) sendPacket(p.wt, packet);
-    relayToMirrorViewers(target, packet, false);
+    // (with where they were put down: a move is a datagram, and the last one may be lost)
+    const { x: atX, y: atY } = target.location.position;
+    tellDrag(target, packetManager.dragPlayerStop({ id, adminId, x: atX, y: atY }), adminWt);
     try {
       await player.setLocation(target.id, target.location.map, target.location.position);
     } catch (e) {
       log.error(`Failed to set location for dragged player: ${e}`);
     }
+    return;
+  }
+  const timer = setTimeout(() => {
+    void dragStep(target, "stop", adminId, 0, 0, adminWt);
+  }, DRAG_IDLE_MS);
+  (timer as any).unref?.();
+  dragIdle.set(key, { timer, map: String(target.location.map) });
+  if (step === "start") {
+    draggedPlayersMap.set(id, adminId as number);
+    // Sent again while the drag goes on: whoever comes into view meanwhile shows the player held too.
+    tellDrag(target, packetManager.dragPlayerStart({ id, adminId }), adminWt);
+    if (by !== undefined) return;
+    // Picked up off their mount, and a walk going on ends: everyone who sees them gets the new pose with the stop.
+    const rode = target.mounted === true;
+    if (rode) {
+      target.mounted = false;
+      target.mount_type = null;
+    }
+    if (rode || target.moving || gameLoop.isPlayerMoving(id)) await forceStopPlayerMovement(target);
+    if (rode) listener.emit(Events.PLAYER_MOUNT, { player: target, mounted: false, mountType: null });
     return;
   }
   // Moved without a collision check (an admin drag goes through walls).
@@ -187,7 +223,7 @@ export async function catchUpServerOrders(): Promise<void> {
   if (kept.restartEndsAt !== null) followServerOrder({ what: "restart", endsAt: kept.restartEndsAt }, serverOrderDeps());
 }
 
-/** The RESPAWN command's body: at the default map's spawn, alive. An offline target is a row: where they will log in changes. */
+/** The RESPAWN command's body: alive, at the entrance of the dungeon they are in, or at the default map's spawn. An offline target is a row: where they will log in changes. */
 async function respawnPlayer(targetPlayer: any, tell: (message: string) => void): Promise<void> {
   const defaultMapProps = mapPropertiesCache.find(
     (m: any) => m.name === `${defaultMap}.json`
@@ -199,19 +235,27 @@ async function respawnPlayer(targetPlayer: any, tell: (message: string) => void)
     ? (defaultMapProps.height * defaultMapProps.tileHeight) / 2
     : 0;
 
-  // By username: the target may be offline, and has a session id only while online.
-  await player.setLocationByUsername(targetPlayer.username, `${defaultMap}`, {
-    x: centerX,
-    y: centerY,
-    direction: "down",
-  });
+  const online = !!playerCache.get(targetPlayer.id);
+  const here = online ? String(targetPlayer.location.map).replace(".json", "") : "";
+  const entrance = isCopyKey(here) ? await copyEntrance(here).catch((e: any) => {
+    log.error(`Copy entrance for ${targetPlayer.username} could not be read: ${e?.message || e}`);
+    return null;
+  }) : null;
+  const spot = { map: entrance ? here : String(defaultMap).replace(".json", ""), x: Math.round(entrance?.x ?? centerX), y: Math.round(entrance?.y ?? centerY) };
 
-  if (playerCache.get(targetPlayer.id)) {
-    targetPlayer.location.position = {
-      x: Math.round(centerX),
-      y: Math.round(centerY),
+  if (!entrance) {
+    // By username: the target may be offline, and has a session id only while online.
+    await player.setLocationByUsername(targetPlayer.username, `${defaultMap}`, {
+      x: centerX,
+      y: centerY,
       direction: "down",
-    };
+    });
+  }
+
+  if (online) {
+    // To another map they are moved once they are alive, below.
+    const onThisMap = spot.map === here;
+    targetPlayer.location.position = onThisMap ? { x: spot.x, y: spot.y, direction: "down" } : { ...targetPlayer.location.position, direction: "down" };
     targetPlayer.isDead = false;
     targetPlayer.isGhost = false;
     targetPlayer.corpse = null;
@@ -227,7 +271,7 @@ async function respawnPlayer(targetPlayer: any, tell: (message: string) => void)
       targetPlayer.stats.stamina = targetPlayer.stats.total_max_stamina;
     }
     playerCache.set(targetPlayer.id, targetPlayer);
-    await resyncNpcChunks(targetPlayer, targetPlayer.wt); // respawned at the map's centre
+    if (onThisMap) await resyncNpcChunks(targetPlayer, targetPlayer.wt); // the NPCs round the spot
     try {
       await player.setDeadState(targetPlayer.username, 0, null);
     } catch (e: any) {
@@ -248,7 +292,7 @@ async function respawnPlayer(targetPlayer: any, tell: (message: string) => void)
         r: stateRevision(),
         s: targetPlayer.isStealth ? 1 : 0
       };
-      sendPacket(player.wt, packetManager.moveXY(moveData));
+      if (onThisMap) sendPacket(player.wt, packetManager.moveXY(moveData));
       sendPacket(player.wt, packetManager.playerGhost({ id: targetPlayer.id, ghost: false }));
       if (targetPlayer.stats) {
         sendPacket(player.wt, packetManager.revive({
@@ -259,6 +303,7 @@ async function respawnPlayer(targetPlayer: any, tell: (message: string) => void)
       }
     });
     spellEffects.broadcastEffectsUpdate(targetPlayer);
+    if (!onThisMap) await placePlayer(targetPlayer, spot.map, spot.x, spot.y);
   }
 
   tell(`Respawned ${targetPlayer.username.charAt(0).toUpperCase() + targetPlayer.username.slice(1)}`);
@@ -309,7 +354,7 @@ async function giveItem(targetName: string, id: string, itemDef: Item, quantity:
       existing.quantity += quantity;
       if (cachedTarget.wt) {
         sendPacket(cachedTarget.wt, packetManager.addInventoryItem(existing));
-        sendPacket(cachedTarget.wt, packetManager.notify({ message: `You received ${quantity}x ${itemDef.name}` }));
+        sendPacket(cachedTarget.wt, await itemsReceived([{ itemName: itemDef.name, quantity }]));
       }
     } else {
       const newItem = {
@@ -327,6 +372,7 @@ async function giveItem(targetName: string, id: string, itemDef: Item, quantity:
         stat_stamina: itemDef?.stat_stamina ?? null,
         stat_armor: itemDef?.stat_armor ?? null,
         stat_damage: itemDef?.stat_damage ?? null,
+        stat_healing: itemDef?.stat_healing ?? null,
         stat_critical_chance: itemDef?.stat_critical_chance ?? null,
         stat_critical_damage: itemDef?.stat_critical_damage ?? null,
         stat_avoidance: itemDef?.stat_avoidance ?? null,
@@ -336,7 +382,7 @@ async function giveItem(targetName: string, id: string, itemDef: Item, quantity:
       cachedTarget.inventory.push(newItem);
       if (cachedTarget.wt) {
         sendPacket(cachedTarget.wt, packetManager.addInventoryItem(newItem));
-        sendPacket(cachedTarget.wt, packetManager.notify({ message: `You received ${quantity}x ${itemDef.name}` }));
+        sendPacket(cachedTarget.wt, await itemsReceived([{ itemName: itemDef.name, quantity }]));
       }
     }
     playerCache.set(cachedTarget.id, cachedTarget);
@@ -371,24 +417,11 @@ adminAction("cells-cooldowns", (target, _by, tell) => endCooldowns(target, tell)
 adminAction("cells-drag", async (target, by, tell, args) => {
   const step = args?.step;
   if (step !== "start" && step !== "update" && step !== "stop") return;
-  const key = String(target.id);
-  clearTimeout(remoteDragIdle.get(key));
-  remoteDragIdle.delete(key);
   if (step === "start" && isHeld(target)) return tell(heldNote(target, by));
   const x = Number(args?.x);
   const y = Number(args?.y);
   if (step === "update" && (!Number.isFinite(x) || !Number.isFinite(y))) return;
-  // A step for a drag that was not started here (lost, or already ended by the idle time) is not taken.
-  if (step !== "start" && !draggedPlayersMap.has(target.id)) return;
   await dragStep(target, step, args?.adminId, Math.round(x), Math.round(y));
-  if (step === "stop") return;
-  // No next step in time (the admin left, or their node went away): the drag ends where the player is.
-  const timer = setTimeout(() => {
-    remoteDragIdle.delete(key);
-    if (draggedPlayersMap.has(target.id)) void dragStep(target, "stop", args?.adminId, 0, 0);
-  }, REMOTE_DRAG_IDLE_MS);
-  (timer as any).unref?.();
-  remoteDragIdle.set(key, timer);
 });
 
 adminAction("cells-kill", async (target, by, tell) => {
@@ -573,7 +606,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           if (type === "DRAG_PLAYER_START") sendPacket(wt, packetManager.notify({ message: "Permissions not loaded" }));
           break;
         }
-        if (!currentPlayer.permissions.some((p: string) => p === "admin.drag" || p === "admin.*")) break;
+        // (whoever picked a player up may always put them down, also when the permission went meanwhile)
+        if (type !== "DRAG_PLAYER_STOP" && !currentPlayer.permissions.some((p: string) => p === "admin.drag" || p === "admin.*")) break;
         const step: DragStep = type === "DRAG_PLAYER_START" ? "start" : type === "DRAG_PLAYER_STOP" ? "stop" : "update";
         const targetPlayerId = (data as any)?.id;
         if (targetPlayerId === undefined || targetPlayerId === null || targetPlayerId === "") break;
@@ -1387,6 +1421,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
                 isGuest: targetPlayer.isGuest,
                 isStealth: targetPlayer.isStealth,
                 isNoclip: targetPlayer.isNoclip,
+                bodySize: targetPlayer.bodySize,
                 stats: targetPlayer.stats,
                 animation: null,
                 spriteData: targetSpritesDataTeleport,
@@ -2171,6 +2206,15 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             break;
           }
 
+          case "WORLDMAP": {
+            if (!(await worldMapEditor.canUseEditor(currentPlayer))) {
+              sendPacket(wt, packetManager.notify({ message: "You don't have permission to use this command" }));
+              break;
+            }
+            sendPacket(wt, packetManager.toggleWorldMapEditor());
+            break;
+          }
+
           case "PROFESSIONS": {
             if (!(await professionEditor.canUseEditor(currentPlayer))) {
               sendPacket(wt, packetManager.notify({ message: "You don't have permission to use this command" }));
@@ -2488,6 +2532,27 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             currentPlayer.speedOverride = Math.max(MIN_SPEED_OVERRIDE, multiplier);
             currentPlayer._stepCarry = undefined;
             sendPacket(wt, packetManager.notify({ message: `Your speed is set to ${currentPlayer.speedOverride}x` }));
+            break;
+          }
+
+          case "ZOOM": {
+            if (
+              !currentPlayer.permissions.some(
+                (p: string) => p === "admin.zoom" || p === "admin.*"
+              )
+            ) {
+              sendPacket(wt, packetManager.notify({ message: "You don't have permission to use this command" }));
+              break;
+            }
+            const word = String(args[0] ?? "").toLowerCase();
+            const size = !word || word === "reset" ? 1 : Number(word);
+            if (!(size >= MIN_BODY_SIZE && size <= MAX_BODY_SIZE)) {
+              sendPacket(wt, packetManager.notify({ message: `Usage: /zoom <${MIN_BODY_SIZE} to ${MAX_BODY_SIZE} | reset>` }));
+              break;
+            }
+            currentPlayer.bodySize = bodySizeOf(size);
+            broadcastBodySize(currentPlayer);
+            sendPacket(wt, packetManager.notify({ message: size === 1 ? "Your size is back to normal" : `Your size is set to ${size}x` }));
             break;
           }
 
@@ -3012,10 +3077,14 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             const currentMapName = templateOf(currentPlayer.location.map);
 
             const existingWorld = worldsCache.find((w) => w.name === currentMapName);
-            await worlds.update({ name: currentMapName, weather: weatherName, players: existingWorld?.players || 0 });
-
             if (existingWorld) {
+              await worlds.update({ name: currentMapName, weather: weatherName, players: existingWorld.players || 0 });
               existingWorld.weather = weatherName;
+            } else {
+              // a map that had no weather, such as a new dungeon, has one from now on
+              const world = { name: currentMapName, weather: weatherName, players: 0 };
+              await worlds.add(world);
+              worldsCache.push(world);
             }
 
             resolvedWeatherCache.delete(currentMapName);
@@ -3056,6 +3125,39 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
               wt,
               packetManager.notify({ message: `Weather changed to '${weatherName}' for world '${currentMapName}'` })
             );
+            break;
+          }
+          case "TIME": {
+            if (
+              !currentPlayer.permissions.some(
+                (p: string) => p === "admin.time" || p === "admin.*"
+              )
+            ) {
+              sendPacket(wt, packetManager.notify({ message: "You don't have permission to use this command" }));
+              break;
+            }
+            const asked = args.join(" ").trim().toLowerCase();
+            if (!asked) {
+              const moved = gameClock.clockShift() === 0 ? "the real time" : "set with /time";
+              sendPacket(wt, packetManager.notify({ message: `It is ${gameClock.writtenTime(gameClock.timeOfDay())}, ${moved}. To change it: /time <21:30 | 9pm | day | night | reset>` }));
+              break;
+            }
+            if (asked === "reset") {
+              gameClock.setClockShift(0);
+            } else {
+              const seconds = gameClock.parseTimeOfDay(asked);
+              if (seconds === null) {
+                sendPacket(wt, packetManager.notify({ message: "Usage: /time <21:30 | 9pm | day | night | reset>" }));
+                break;
+              }
+              gameClock.setTimeOfDay(seconds);
+            }
+            showClockHere();
+            // Cluster mode: the region's other nodes show it to their players too.
+            void tellPeers("clock", { shift: gameClock.clockShift() });
+            const written = gameClock.writtenTime(gameClock.timeOfDay());
+            log.info(`${currentPlayer.username} set the time of day to ${asked === "reset" ? "the real time" : written}`);
+            sendPacket(wt, packetManager.notify({ message: asked === "reset" ? `Back to the real time: ${written}` : `The time is now ${written} for everyone` }));
             break;
           }
           case "GIVE": {

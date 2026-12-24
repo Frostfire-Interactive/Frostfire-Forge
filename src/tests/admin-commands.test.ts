@@ -20,6 +20,8 @@ mock.module("../controllers/sqldatabase", () => databaseModule({
 
 const { default: permissions, canGrant, outranks } = await import("../systems/permissions");
 const { clearCaches } = await import("../services/datacache");
+const { bodySizeOf } = await import("../systems/bodysize");
+const { isCopyKey } = await import("../systems/dungeons/copykey");
 const { followServerOrder, restartState, shutdownEverywhere, startRestart, toggleRestart } = await import("../socket/serverorders");
 
 const source = receiverSource();
@@ -35,15 +37,15 @@ function commandBlock(name: string): string {
 
 /** What a command's body may name: the receiver's own, each one a fake here. */
 const NAMES = [
-  "commandName", "currentPlayer", "wt", "args", "sendPacket", "packetManager", "player", "playerCache", "permissions", "log",
+  "itemsReceived", "commandName", "currentPlayer", "wt", "args", "sendPacket", "packetManager", "player", "playerCache", "permissions", "log",
   "listener", "Events", "maps", "mapPropertiesCache", "transitionPlayerToMap", "spawnBatchQueue", "despawnBatchQueue",
   "gracefulShutdown", "drainQueries", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "Bun",
   "defaultMap", "resurrection", "resyncNpcChunks", "filterPlayersByMap", "spellEffects", "canGrant", "outranks",
   "runOnPlayer", "tryOnPlayer", "isOnline", "whetherOnline", "broadcastWorld", "panelHears", "clearShared", "heldInScene",
   "restartState", "toggleRestart", "shutdownEverywhere", "sendServerOrder",
   "resetCooldowns", "assetCache", "inventory", "getIconUrl", "settleStoreAttached", "settleForAdmin", "settlingNotice", "noticeRegion",
-  "MAX_SPEED_OVERRIDE", "MIN_SPEED_OVERRIDE",
-  "summonMove",
+  "MAX_SPEED_OVERRIDE", "MIN_SPEED_OVERRIDE", "MAX_BODY_SIZE", "MIN_BODY_SIZE", "bodySizeOf", "broadcastBodySize",
+  "summonMove", "isCopyKey", "copyEntrance", "placePlayer",
 ];
 /** Functions beside the commands that they call, which use the same names. */
 const HELPERS = ["serverOrderDeps", "respawnPlayer", "endCooldowns", "killRefusal", "giveItem", "notSent"];
@@ -92,6 +94,8 @@ let timeouts: Array<{ run: () => any; ms: number; cleared: boolean }>;
 let intervals: Array<{ run: () => any; ms: number; cleared: boolean }>;
 let moved: any[][];
 let transitions: any[][];
+/** Each player put on another map: who, whether they were still dead, and where. */
+let placed: any[][];
 /** Rows the location update reports as changed. */
 let locationRows: number;
 /** Players online on another node of the cluster. */
@@ -107,6 +111,8 @@ let regionNotices: any[][];
 let added: any[][];
 let answers: string[][];
 let deaths: any[][];
+/** Each size shown to those who see the player. */
+let resized: any[][];
 
 const accountOf = (username: string) => accounts.find((row) => row.username === String(username).toLowerCase());
 /** The columns of an account a saved location is. */
@@ -142,6 +148,10 @@ function names(name: string, args: string[], over: Row = {}): Row {
     commandName: name,
     MAX_SPEED_OVERRIDE: 5,
     MIN_SPEED_OVERRIDE: 0.1,
+    MAX_BODY_SIZE: 3,
+    MIN_BODY_SIZE: 0.1,
+    bodySizeOf,
+    broadcastBodySize: (who: any) => resized.push([who.username, who.bodySize]),
     currentPlayer: boss,
     wt: boss.wt,
     args,
@@ -235,6 +245,13 @@ function names(name: string, args: string[], over: Row = {}): Row {
     resurrection: { clearSickness: () => {} },
     resyncNpcChunks: async () => {},
     summonMove: async () => true,
+    isCopyKey,
+    copyEntrance: async (key: string) => (key === "crypt~a" ? { x: 500, y: 600 } : null),
+    // As the receiver's: to another map through its transition, on the same one at once.
+    placePlayer: async (who: any, map: string, x: number, y: number) => {
+      placed.push([who.username, who.isDead ?? false, map, x, y]);
+      who.location = { map, position: { ...who.location.position, x, y } };
+    },
     filterPlayersByMap: (map: string) => Object.values(online).filter((live) => live.location.map === map),
     spellEffects: { broadcastEffectsUpdate: () => {} },
     // As cluster/deliver.ts answers: a player here, or on another node, is online; the action runs on the node that holds them.
@@ -254,6 +271,7 @@ function names(name: string, args: string[], over: Row = {}): Row {
     assetCache: { get: async () => [{ name: "Iron Ore", type: "material" }] },
     inventory: { add: async (...call: any[]) => { added.push(call); } },
     getIconUrl: () => null,
+    itemsReceived: async (items: any[]) => items.map((item) => ({ type: "LOOT_RECEIVED", data: item })),
     settleStoreAttached: () => false,
     settleForAdmin: async () => null,
     settlingNotice: () => "",
@@ -314,6 +332,7 @@ beforeEach(async () => {
   intervals = [];
   moved = [];
   transitions = [];
+  placed = [];
   locationRows = 1;
   elsewhere = new Set();
   storeOut = false;
@@ -323,6 +342,7 @@ beforeEach(async () => {
   added = [];
   answers = [];
   deaths = [];
+  resized = [];
   accounts = [
     { username: "ac_boss", banned: 0, role: 1 },
     { username: "ac_mod", banned: 0, role: 1 },
@@ -657,6 +677,36 @@ describe("/speed", () => {
   });
 });
 
+describe("/zoom", () => {
+  test("sets the admin's own size and shows it, and reset, 1 or nothing takes it away", async () => {
+    await run("ZOOM", ["2.5"]);
+    expect(boss.bodySize).toBe(2.5);
+    expect(resized).toEqual([["ac_boss", 2.5]]);
+    for (const usual of [["reset"], ["1"], []]) {
+      boss.bodySize = 2;
+      await run("ZOOM", usual);
+      expect(boss.bodySize).toBeUndefined();
+    }
+    expect(told(boss)).toEqual(["Your size is set to 2.5x", ...Array(3).fill("Your size is back to normal")]);
+  });
+
+  test("a value that is not a number from 0.1 to 3 is refused and changes nothing", async () => {
+    for (const bad of ["big", "0", "0.05", "-1", "3.1", "Infinity"]) await run("ZOOM", [bad]);
+    expect(boss.bodySize).toBeUndefined();
+    expect(resized).toEqual([]);
+    expect(told(boss)).toEqual(Array(6).fill("Usage: /zoom <0.1 to 3 | reset>"));
+  });
+
+  test("needs admin.zoom or admin.*", async () => {
+    boss.permissions = ["admin.speed"];
+    await run("ZOOM", ["3"]);
+    expect(resized).toEqual([]);
+    boss.permissions = ["admin.zoom"];
+    await run("ZOOM", ["3"]);
+    expect(resized).toEqual([["ac_boss", 3]]);
+  });
+});
+
 describe("/unban", () => {
   test("a name with no account is answered", async () => {
     await run("UNBAN", ["ac_nobody"]);
@@ -884,7 +934,7 @@ describe("/respawn", () => {
   test("of another player who is online moves them and saves where they are, by name or by connection id", async () => {
     for (const identifier of ["AC_Hero", "9103"]) {
       delete accountOf("ac_hero")!.position;
-      hero.location.position = { x: 10, y: 20, direction: "up" };
+      hero.location = { map: "main", position: { x: 10, y: 20, direction: "up" } };
       sent = [];
       emitted = [];
 
@@ -893,8 +943,36 @@ describe("/respawn", () => {
       expect(accountOf("ac_hero")).toMatchObject({ map: "cave", position: "160,320", direction: "down" });
       expect(hero.location.position).toEqual({ x: 160, y: 320, direction: "down" });
       expect(told(boss)).toEqual(["Respawned Ac_hero"]);
-      expect(emitted).toEqual([["onPlayerRespawn", { player: hero, mapName: "main", x: 160, y: 320 }]]);
+      expect(emitted).toEqual([["onPlayerRespawn", { player: hero, mapName: "cave", x: 160, y: 320 }]]);
     }
+  });
+
+  test("in a dungeon is at its entrance, on the same copy, and leaves the saved place alone", async () => {
+    hero.location = { map: "crypt~a", position: { x: 10, y: 20, direction: "up" } };
+    hero.isDead = true;
+    await run("RESPAWN", ["ac_hero"]);
+    expect(hero.location).toEqual({ map: "crypt~a", position: { x: 500, y: 600, direction: "down" } });
+    expect(hero.isDead).toBe(false);
+    expect(placed).toEqual([]);
+    expect(accountOf("ac_hero")!.position).toBeUndefined();
+  });
+
+  test("in a dungeon that was deleted, and on any map but the default one, takes them to the default map alive", async () => {
+    for (const map of ["gone~b", "underworld"]) {
+      hero.location = { map, position: { x: 10, y: 20, direction: "up" } };
+      hero.isDead = true;
+      placed = [];
+      await run("RESPAWN", ["ac_hero"]);
+      expect(placed).toEqual([["ac_hero", false, "cave", 160, 320]]);
+      expect(hero.location).toEqual({ map: "cave", position: { x: 160, y: 320, direction: "down" } });
+    }
+  });
+
+  test("on the default map itself moves them there without a map change", async () => {
+    hero.location = { map: "cave", position: { x: 10, y: 20, direction: "up" } };
+    await run("RESPAWN", ["ac_hero"]);
+    expect(placed).toEqual([]);
+    expect(hero.location.position).toEqual({ x: 160, y: 320, direction: "down" });
   });
 
   test("of a player who is offline saves it for their next login, and nobody is announced as respawned", async () => {
@@ -1037,7 +1115,7 @@ describe("the commands a player's node runs", () => {
     await remoteActions()["cells-respawn"](hero, { by: "ac_far" });
     expect(hero.location.position).toEqual({ x: 160, y: 320, direction: "down" });
     expect(answers).toEqual([["ac_far", "Respawned Ac_hero"]]);
-    expect(emitted).toEqual([["onPlayerRespawn", { player: hero, mapName: "main", x: 160, y: 320 }]]);
+    expect(emitted).toEqual([["onPlayerRespawn", { player: hero, mapName: "cave", x: 160, y: 320 }]]);
   });
 
   test("a kill goes through the death flow, by a stand-in for the admin", async () => {
@@ -1065,6 +1143,7 @@ describe("the commands a player's node runs", () => {
     await remoteActions()["cells-give"](hero, { by: "ac_far", item: "Iron Ore", quantity: 2 });
     expect(added).toEqual([["ac_hero", { name: "Iron Ore", quantity: 2 }]]);
     expect(hero.inventory).toEqual([{ name: "Iron Ore", quantity: 3 }]);
+    expect(sent.some((entry) => entry.to === hero.wt && entry.packets[0].type === "LOOT_RECEIVED" && entry.packets[0].data.itemName === "Iron Ore")).toBe(true);
     expect(answers).toEqual([["ac_far", "Gave 2x Iron Ore to ac_hero"]]);
   });
 

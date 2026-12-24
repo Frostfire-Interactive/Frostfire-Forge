@@ -31,7 +31,7 @@ const stealthOf = (mirror: any) => !!(mirror._stateStealth || mirror._moveStealt
 function shown(player: any) {
   return {
     isAdmin: !!player.isAdmin, isGuest: !!player.isGuest, isStealth: !!player.isStealth, isVanished: !!player.isVanished,
-    isNoclip: !!player.isNoclip, isDead: !!player.isDead, isGhost: !!player.isGhost, ghostTeleportPending: !!player.ghostTeleportPending,
+    isNoclip: !!player.isNoclip, bodySize: player.bodySize ?? null, isDead: !!player.isDead, isGhost: !!player.isGhost, ghostTeleportPending: !!player.ghostTeleportPending,
     stats: player.stats ?? null, mounted: !!player.mounted, mount_type: player.mount_type ?? null,
     guild: player.guild ?? null, guild_name: player.guild_name ?? null,
     equipment: player.equipment ?? null, equipmentRevision: player.equipmentRevision ?? 0,

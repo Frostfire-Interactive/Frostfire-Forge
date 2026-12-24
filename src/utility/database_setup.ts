@@ -180,6 +180,7 @@ const createItemsTable = async () => {
         icon VARCHAR(1000) DEFAULT NULL,
         stat_armor INT DEFAULT NULL,
         stat_damage INT DEFAULT NULL,
+        stat_healing INT DEFAULT NULL,
         stat_critical_chance INT DEFAULT NULL,
         stat_critical_damage INT DEFAULT NULL,
         stat_health INT DEFAULT NULL,
@@ -222,6 +223,7 @@ const createStatsTable = async () => {
         stat_critical_chance INT NOT NULL DEFAULT 0,
         stat_armor INT NOT NULL DEFAULT 0,
         stat_damage INT NOT NULL DEFAULT 0,
+        stat_healing INT NOT NULL DEFAULT 0,
         stat_health INT NOT NULL DEFAULT 0,
         stat_stamina INT NOT NULL DEFAULT 0,
         stat_avoidance INT NOT NULL DEFAULT 0
@@ -490,8 +492,14 @@ const createPermissionTypesTable = async () => {
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('admin.stripe')`);
   // /speed
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('admin.speed')`);
+  // /zoom
+  await query(`INSERT IGNORE INTO permission_types (name) VALUES ('admin.zoom')`);
+  // /time
+  await query(`INSERT IGNORE INTO permission_types (name) VALUES ('admin.time')`);
   // The mailbox editor (/mailbox).
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('tools.mailbox_editor')`);
+  // The world map editor (/worldmap).
+  await query(`INSERT IGNORE INTO permission_types (name) VALUES ('tools.worldmap_editor')`);
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('tools.profession_editor')`);
 };
 
@@ -602,7 +610,12 @@ const createParticleTable = async () => {
       time_on VARCHAR(5) DEFAULT NULL,
       time_off VARCHAR(5) DEFAULT NULL,
       image VARCHAR(255) DEFAULT NULL,
-      blend VARCHAR(16) NOT NULL DEFAULT 'light'
+      blend VARCHAR(16) NOT NULL DEFAULT 'light',
+      color_end VARCHAR(32) DEFAULT NULL,
+      size_end INT NOT NULL DEFAULT 0,
+      flicker FLOAT NOT NULL DEFAULT 0,
+      ground_light FLOAT NOT NULL DEFAULT 0,
+      fade_in FLOAT NOT NULL DEFAULT 0.4
     )
   `;
   await query(sql);
@@ -901,6 +914,8 @@ const createMailTable = async () => {
   `);
   // The mailboxes placed by hand (/mailbox): a map's spots as a JSON list. A map without a row has them in front of its inns.
   await query(`CREATE TABLE IF NOT EXISTS mailbox_spots (map VARCHAR(191) NOT NULL PRIMARY KEY, spots MEDIUMTEXT NOT NULL)`);
+  // The places named on world maps (/worldmap): a map's places as a JSON list, and whether its zones are drawn.
+  await query(`CREATE TABLE IF NOT EXISTS map_places (map VARCHAR(191) NOT NULL PRIMARY KEY, places MEDIUMTEXT NOT NULL, zones TINYINT NOT NULL DEFAULT 1)`);
 };
 
 /** Every trade two players completed: what each gave (JSON: items and coins). Times are milliseconds since the epoch. */
@@ -1133,7 +1148,8 @@ const createLootTablesTable = async () => {
   await query(`CREATE TABLE IF NOT EXISTS loot_tables (
     id INT NOT NULL AUTO_INCREMENT PRIMARY KEY UNIQUE,
     name VARCHAR(255) NOT NULL UNIQUE,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    gear_min INT NOT NULL DEFAULT 0
   )`);
 };
 
@@ -1323,6 +1339,17 @@ const createCreatureTables = async () => {
     max_range DECIMAL(6,2) NOT NULL DEFAULT 30.00,
     interruptible TINYINT(1) NOT NULL DEFAULT 1,
     priority INT NOT NULL DEFAULT 0,
+    damage_pct DECIMAL(7,2) NOT NULL DEFAULT 100,
+    area_shape VARCHAR(20) NOT NULL DEFAULT '',
+    area_size DECIMAL(6,2) NOT NULL DEFAULT 0,
+    area_width DECIMAL(6,2) NOT NULL DEFAULT 0,
+    area_count INT NOT NULL DEFAULT 1,
+    area_follows TINYINT(1) NOT NULL DEFAULT 0,
+    area_health_pct DECIMAL(6,2) NOT NULL DEFAULT 0,
+    area_lasts_ms INT NOT NULL DEFAULT 0,
+    area_tick_ms INT NOT NULL DEFAULT 1000,
+    area_tick_pct DECIMAL(6,2) NOT NULL DEFAULT 0,
+    warning VARCHAR(160) NOT NULL DEFAULT '',
     FOREIGN KEY (template_id) REFERENCES creature_templates(id) ON DELETE CASCADE
   )`);
   await query(`CREATE TABLE IF NOT EXISTS creature_patrol_paths (

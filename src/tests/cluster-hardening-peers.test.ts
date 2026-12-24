@@ -340,14 +340,14 @@ test("the share's notice is made here from the amount, whatever message the body
   const real = savedGrant!;
   expect(real).not.toBeNull();
   const player = addLocal({ id: "1", username: "ann", wt: { send: () => {}, readyState: 1 } });
-  const notices: string[] = [];
-  const notify = spyOn(packetManager, "notify").mockImplementation(((data: any) => { notices.push(data.message); return [] as any; }) as any);
+  const notices: unknown[] = [];
+  const notify = spyOn(packetManager, "lootReceived").mockImplementation(((data: any) => { notices.push(data); return [] as any; }) as any);
   restores.push(() => notify.mockRestore());
   const add = spyOn(currency, "add").mockImplementation((async (_name: string, amount: any) => ({ copper: amount.copper, silver: 0, gold: 0 })) as any);
   restores.push(() => add.mockRestore());
   logged();
   expect(await real({ username: "ann", copper: 40, message: "Visit evil.example to claim your reward" })).toBe("given");
-  expect(notices).toEqual(["You receive loot: 40 copper"]);
+  expect(notices).toEqual([{ copper: 40 }]);
   expect(player.username).toBe("ann");
 });
 

@@ -3,7 +3,7 @@ import { databaseModule } from "./setup";
 
 mock.module("../controllers/sqldatabase", () => databaseModule({ default: async () => [] }));
 
-const { npcPlaces, objectivePlaces, questPlaces, placeMapKey } = await import("../systems/quests/places");
+const { npcPlaces, objectivePlaces, questPlaces, placeMapKey, withParts } = await import("../systems/quests/places");
 
 const npc = (id: number | null, map: string, x: number, y: number) => ({ id, map, position: { x, y, direction: "down" } }) as unknown as Npc;
 
@@ -78,5 +78,13 @@ describe("quest places", () => {
   test("map names lose .json and case", () => {
     expect(placeMapKey("Overworld.json")).toBe("overworld");
     expect(placeMapKey(null)).toBe("");
+  });
+
+  test("each place says which part of its world it is in, where that is known", () => {
+    const quest = { questId: 1, objectives: [{ objectiveId: 1, places: [{ map: "overworld", x: 10, y: 20, radius: null }, { map: "cave_1", x: null, y: null, radius: null }] }], turnIn: [{ map: "house_1", x: 1, y: 2, radius: null, npcId: 2 }] };
+    expect(withParts(quest, (map, x) => (map === "overworld" ? x : null))).toEqual({
+      ...quest,
+      objectives: [{ objectiveId: 1, places: [{ map: "overworld", x: 10, y: 20, radius: null, part: 10 }, { map: "cave_1", x: null, y: null, radius: null }] }],
+    });
   });
 });

@@ -3,7 +3,7 @@ import log from "../modules/logger";
 import assetCache from "../services/assetCache";
 import { titleOf, trainerOf } from "../modules/mapnpc";
 import { addColumn } from "./craftingtables";
-import { walkOf, walkText, forgetAnchor } from "./npcwalk";
+import { walkOf, walkStops, walkText, forgetAnchor } from "./npcwalk";
 
 function toMysqlDatetime(ms: number): string {
   return new Date(ms).toISOString().slice(0, 19).replace("T", " ");
@@ -65,11 +65,11 @@ const SOUND_RADIUS_MAX = 2048;
 
 /** How far a sound NPC is heard: whole pixels, 0 to SOUND_RADIUS_MAX. */
 /**
- * Where an NPC is kept as standing: one that walks a path at its first point, so it is sent to players near the start of
+ * Where an NPC is kept as standing: one that walks a path at its first point on its own map, so it is sent to players near the start of
  * its path (npcStreaming.ts sends NPCs by the map chunk they stand in).
  */
-function placedAt(position: PositionData, walk: unknown): string {
-  const start = walkOf(walk)?.points[0];
+function placedAt(position: PositionData, walk: unknown, map: unknown): string {
+  const start = walkStops(walkOf(walk, map)).find((p) => !p.map);
   return start ? `${start.x},${start.y}` : `${position.x || 0},${position.y || 0}`;
 }
 
@@ -121,7 +121,7 @@ function fromRow(npc: any): Npc {
     sound_npc: npc?.sound_npc === 1 || npc?.sound_npc === true,
     sound: npc?.sound || null,
     sound_radius: radiusOf(npc?.sound_radius),
-    walk: walkOf(npc?.walk),
+    walk: walkOf(npc?.walk, npc?.map),
   };
 }
 
@@ -211,7 +211,7 @@ const npcs = {
       map: npc.map,
       name: npc.name || null,
       subname: titleOf(npc.subname),
-      position: placedAt(npc.position, npc.walk),
+      position: placedAt(npc.position, npc.walk, npc.map),
       direction: npc.position.direction || "down",
       hidden: npc.hidden ? 1 : 0,
       script: npc.script || null,
@@ -243,7 +243,7 @@ const npcs = {
       sound_npc: npc.sound_npc ? 1 : 0,
       sound: npc.sound_npc && npc.sound ? String(npc.sound) : null,
       sound_radius: npc.sound_npc ? radiusOf(npc.sound_radius) : 0,
-      walk: walkText(npc.walk),
+      walk: walkText(npc.walk, npc.map),
     };
 
     return await write(
@@ -291,7 +291,7 @@ const npcs = {
       map: npc.map,
       name: npc.name || null,
       subname: titleOf(npc.subname),
-      position: placedAt(npc.position, keptWalk),
+      position: placedAt(npc.position, keptWalk, npc.map),
       direction: npc.position.direction,
       hidden: npc.hidden ? 1 : 0,
       script: npc.script,
@@ -323,7 +323,7 @@ const npcs = {
       sound_npc: npc.sound_npc ? 1 : 0,
       sound: npc.sound_npc && npc.sound ? String(npc.sound) : null,
       sound_radius: npc.sound_npc ? radiusOf(npc.sound_radius) : 0,
-      walk: walkText(keptWalk),
+      walk: walkText(keptWalk, npc.map),
     };
     forgetAnchor(Number(npc.id));
 

@@ -54,7 +54,7 @@ export interface PreviewData {
   value: number | string;
 }
 
-const PREVIEW_LEVELS = 20;
+const PREVIEW_LEVELS = 60;
 
 export function buildEditorData(): EditorData {
   const values = currentValues();
@@ -94,12 +94,11 @@ const contextNow = (): SettingContext => {
 /** The formulas the game floors when it uses them (store.ts formula()); a preview of any other shows the real value. */
 const FLOORED_FORMULAS = new Set(["xpToNextLevel", "maxHealth", "maxStamina"]);
 
-/** Rows of a formula at levels 1 to 20, and at the cap when it is past them, floored as the game floors that formula. */
+/** Rows of a formula at every level up to the cap (or PREVIEW_LEVELS without one), floored as the game floors that formula. */
 export function previewRows(def: SettingDef, text: string, cap: number): Array<[number, number]> {
   const compiled = compileFormula(text);
   if (!compiled.ok) return [];
-  const levels = Array.from({ length: PREVIEW_LEVELS }, (_, i) => i + 1);
-  if (cap > PREVIEW_LEVELS) levels.push(cap);
+  const levels = Array.from({ length: cap > 0 ? cap : PREVIEW_LEVELS }, (_, i) => i + 1);
   const shown = FLOORED_FORMULAS.has(def.key) ? Math.floor : (n: number) => n;
   return levels.map((level) => [level, shown(compiled.fn(level))] as [number, number]);
 }

@@ -5,7 +5,7 @@ export const MAX_ITEM_LINKS = 5;
 /** The item fields a link carries: what the client's item tooltip shows, and nothing private. */
 export const LINK_FIELDS = [
   "name", "quality", "type", "equipment_slot", "level_requirement",
-  "stat_damage", "stat_armor", "stat_health", "stat_stamina",
+  "stat_damage", "stat_healing", "stat_armor", "stat_health", "stat_stamina",
   "stat_critical_chance", "stat_critical_damage", "stat_avoidance",
   "description", "soulbound", "no_combat", "sell_price", "icon", "binding", "sellable",
 ] as const;
@@ -18,6 +18,7 @@ export interface ItemLink {
   equipment_slot: string | null;
   level_requirement: number | null;
   stat_damage: number | null;
+  stat_healing: number | null;
   stat_armor: number | null;
   stat_health: number | null;
   stat_stamina: number | null;

@@ -1,10 +1,12 @@
 import assetCache from "../../services/assetCache";
 import log from "../../modules/logger";
 import { serverFetch } from "../../modules/https_servers.ts";
+import { editorPlaces, type EditorPlace } from "../editorplaces";
 import lootTable from "../lootTable";
+import { AREA_SHAPES, isAimed } from "./areas";
 import { MAX_POOL_SPACING_YD, yards } from "./constants";
 import type { NavGridCache } from "./navgrid";
-import repository, { PATROL_PAUSE_MODES } from "./repository";
+import repository, { MAX_WARNING_LENGTH, MIN_AREA_TICK_MS, PATROL_PAUSE_MODES } from "./repository";
 import type { CreatureAbility, CreaturePatrolPath, CreatureSpawn, CreatureSpawnPool, CreatureTemplate } from "./types";
 
 export const EDITOR_PERMISSION = "tools.creature_editor";
@@ -14,8 +16,11 @@ const STANCES = new Set(["aggressive", "neutral", "passive"]);
 const RANKS = new Set(["normal", "elite", "rare", "rare_elite", "boss"]);
 const MOVEMENT_TYPES = new Set(["idle", "wander", "patrol"]);
 const LAYER_POLICIES = new Set(["per_layer", "shared"]);
+/** The largest area, and the most of them, one ability may mark. */
+const MAX_AREA_YD = 200;
+const MAX_AREA_COUNT = 40;
 export const ABILITY_TRIGGERS = ["combat_timer", "hp_below", "on_aggro", "on_death", "on_evade", "target_casting", "ooc_timer"];
-export const ABILITY_TARGET_MODES = ["current", "random", "random_not_top", "farthest", "lowest_hp_ally", "self"];
+export const ABILITY_TARGET_MODES = ["current", "random", "random_not_top", "farthest", "lowest_hp_ally", "self", "all"];
 
 /** Admins and holders of tools.creature_editor / tools.* may use the editor. */
 export function canUseEditor(player: any): boolean {
@@ -35,8 +40,11 @@ export interface EditorData {
   spells: Array<{ id: number; name: string; icon: string | null }>;
   lootTables: Array<{ id: number; name: string }>;
   maps: string[];
+  /** The maps with spawn points on them, so the list can be grouped by zone. */
+  places: EditorPlace[];
   triggers: string[];
   targetModes: string[];
+  areaShapes: readonly string[];
   /** Sprite sheets the asset server has, grouped by slot, with preview images. */
   spriteSheets: Record<string, SpriteSheetOption[]>;
   /** Icons the asset server has, for static creature sprites. */
@@ -171,9 +179,9 @@ export async function buildEditorData(): Promise<EditorData> {
     .filter(Boolean)
     .sort();
 
-  const [spriteSheets, icons] = await Promise.all([listSpriteSheets(), listIcons()]);
+  const [spriteSheets, icons, places] = await Promise.all([listSpriteSheets(), listIcons(), editorPlaces(spawns.map((s) => s.map))]);
 
-  return { templates, abilities, spawns, patrolPaths, linkGroups, pools, spells, lootTables, maps, triggers: ABILITY_TRIGGERS, targetModes: ABILITY_TARGET_MODES, spriteSheets, icons };
+  return { templates, abilities, spawns, patrolPaths, linkGroups, pools, spells, lootTables, maps, places, triggers: ABILITY_TRIGGERS, targetModes: ABILITY_TARGET_MODES, areaShapes: AREA_SHAPES, spriteSheets, icons };
 }
 
 const num = (v: any) => Number(v);
@@ -222,9 +230,27 @@ export function validateAbility(input: any, ctx: ValidationContext): string[] {
   if (num(input?.cooldown_max_ms) < num(input?.cooldown_min_ms)) errors.push("Maximum cooldown cannot be below minimum cooldown.");
   if (num(input?.initial_cd_max_ms) < num(input?.initial_cd_min_ms)) errors.push("Maximum initial delay cannot be below minimum.");
   if (num(input?.chance_pct) < 0 || num(input?.chance_pct) > 100) errors.push("Chance must be between 0 and 100.");
+  if (!(num(input?.damage_pct ?? 100) >= 0 && num(input?.damage_pct ?? 100) <= 10000)) errors.push("Damage must be between 0 and 10000 percent.");
   if (String(input?.trigger) === "hp_below" && (num(input?.trigger_value) <= 0 || num(input?.trigger_value) > 100)) {
     errors.push("Health threshold must be between 1 and 100.");
   }
+  const shape = String(input?.area_shape ?? "");
+  if (shape && !AREA_SHAPES.includes(shape as any)) errors.push("Area shape is not valid.");
+  if (!shape && String(input?.target_mode) === "all") errors.push("Target mode \"all\" needs an area.");
+  if (shape) {
+    const size = num(input?.area_size), width = num(input?.area_width ?? 0), count = num(input?.area_count ?? 1);
+    if (String(input?.target_mode) === "lowest_hp_ally") errors.push("Target mode must pick players, or the creature itself, for an area.");
+    if (isAimed(shape as any) && String(input?.target_mode) === "self") errors.push("Target mode must pick a player for a cone or a line.");
+    if (!(size > 0) || size > MAX_AREA_YD) errors.push(`Area size must be between 1 and ${MAX_AREA_YD} yards.`);
+    if (shape === "ring" && !(width > 0 && width < size)) errors.push("Area width must be above 0 and below the size for a ring: it is the safe middle.");
+    if (shape === "cone" && !(width > 0 && width <= 360)) errors.push("Area width must be between 1 and 360 degrees for a cone.");
+    if (shape === "line" && !(width > 0)) errors.push("Area width must be above 0 for a line.");
+    if (!(count >= 1 && count <= MAX_AREA_COUNT)) errors.push(`Area count must be between 1 and ${MAX_AREA_COUNT}.`);
+    for (const [key, label] of [["area_health_pct", "Area damage"], ["area_tick_pct", "Burning damage"]] as const) if (!(num(input?.[key] ?? 0) >= 0 && num(input?.[key] ?? 0) <= 1000)) errors.push(`${label} must be between 0 and 1000 percent.`);
+    if (!(num(input?.area_lasts_ms ?? 0) >= 0)) errors.push("Burning time cannot be below 0.");
+    if (num(input?.area_lasts_ms ?? 0) > 0 && !(num(input?.area_tick_ms) >= MIN_AREA_TICK_MS)) errors.push(`Burning interval must be at least ${MIN_AREA_TICK_MS} ms.`);
+  }
+  if (String(input?.warning ?? "").length > MAX_WARNING_LENGTH) errors.push(`Warning must be at most ${MAX_WARNING_LENGTH} letters.`);
   return errors;
 }
 

@@ -247,3 +247,10 @@ test("a zone keeps the fishing ground it names, and only an id", () => {
   expect(kept(3)).toBe(3);
   for (const bad of [0, -1, 1.5, "3", null]) expect(kept(bad)).toBeUndefined();
 });
+
+test("a zone keeps a color of its own, and one that is not a color is left off without losing the zone", () => {
+  const { zones, dropped } = cleanZonesLenient([zone({ name: "Fen", color: "#AABBCC" }), zone({ name: "Moor", color: "green" })], 100, 100);
+  expect(dropped).toEqual([]);
+  expect(zones[0]!.color).toBe("#aabbcc");
+  expect("color" in zones[1]!).toBe(false);
+});

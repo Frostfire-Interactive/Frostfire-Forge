@@ -8,6 +8,8 @@ export interface MapZone {
   music?: string;
   /** "desert" draws a sandstorm, "snow" a blizzard; the generator also writes words such as "forest". */
   kind?: string;
+  /** The color the world map paints it in, "#rrggbb"; without one it has the color of its kind (a game setting). */
+  color?: string;
   /** The rule sets that decide in it, of activities done on tiles (systems/activities/tiles.ts): one for each at most. */
   rules?: number[];
   /** The fishing ground its water was before it could have rule sets. It is read until the zone is saved with some, or none. */
@@ -23,6 +25,7 @@ export interface MapZone {
 export const ZONE_LIMITS = { zones: 256, minPoints: 3, maxPoints: 512, name: 64, text: 80, kind: 32, music: 128, rules: 32 };
 
 const KIND = /^[a-z]{1,32}$/;
+const COLOR = /^#[0-9a-f]{6}$/i;
 const MUSIC = /^[a-z0-9 _\-.()']{1,128}$/;
 
 /** Whether a point is inside a ring or on its border. */
@@ -132,7 +135,7 @@ function cleanZone(raw: any, widthTiles: number, heightTiles: number): MapZone |
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
   if (!name) return "A zone has no name";
   if (name.length > ZONE_LIMITS.name) return `Zone ${name.slice(0, 20)}... has a name longer than ${ZONE_LIMITS.name} characters`;
-  const { bbox: _bbox, outline: rawOutline, text: rawText, music: rawMusic, kind: rawKind, fishing: rawFishing, rules: rawRules, name: _name, ...rest } = raw;
+  const { bbox: _bbox, outline: rawOutline, text: rawText, music: rawMusic, kind: rawKind, color: rawColor, fishing: rawFishing, rules: rawRules, name: _name, ...rest } = raw;
   const text = typeof rawText === "string" ? rawText.trim() : "";
   if (text.length > ZONE_LIMITS.text) return `Zone ${name} has text longer than ${ZONE_LIMITS.text} characters`;
   const music = typeof rawMusic === "string" ? rawMusic.trim().toLowerCase() : "";
@@ -160,6 +163,8 @@ function cleanZone(raw: any, widthTiles: number, heightTiles: number): MapZone |
   if (text) zone.text = text;
   if (music) zone.music = music;
   if (typeof rawKind === "string" && rawKind) zone.kind = rawKind;
+  // Only paint: one that is not a color is left off, and the zone kept.
+  if (typeof rawColor === "string" && COLOR.test(rawColor.trim())) zone.color = rawColor.trim().toLowerCase();
   if (Array.isArray(rawRules)) {
     const rules = [...new Set(rawRules.filter((id) => Number.isInteger(id) && id > 0))].slice(0, ZONE_LIMITS.rules);
     if (rules.length) zone.rules = rules;

@@ -88,16 +88,21 @@ export function portalSave(list: DungeonPortalObject[], data: any, ctx: PortalSa
     else if (v < 0 || (limit !== undefined && whole(span) && v + span > limit)) add(`position.${key}`, "The portal must be inside the map.");
   }
 
+  const kind = destination === "teleport" ? "teleport" : "dungeon";
+  const dungeonId = kind === "dungeon" ? before?.dungeonId ?? null : null;
+  const whenCleared = kind === "dungeon" && data?.whenCleared === true;
+  if (whenCleared && dungeonId !== null) add("whenCleared", "This portal leads into a dungeon, so it cannot be a way out that opens when one is cleared.");
+
   if (Object.keys(fields).length) return { errors: [...new Set(Object.values(fields))], fields };
 
   const notes: string[] = [];
-  const kind = destination === "teleport" ? "teleport" : "dungeon";
-  const dungeonId = kind === "dungeon" ? before?.dungeonId ?? null : null;
   if (kind === "teleport" && before?.dungeonId != null) notes.push("This portal no longer leads into its dungeon.");
-  if (kind === "dungeon" && dungeonId === null) notes.push("Link it to a dungeon in the dungeon editor to lead into one.");
+  if (whenCleared) notes.push("It opens in each copy of the dungeon when the last boss there dies. Copies that are already open keep the portals they were opened with.");
+  else if (kind === "dungeon" && dungeonId === null) notes.push("Link it to a dungeon in the dungeon editor to lead into one.");
   const portal: DungeonPortalObject = {
     name, kind, dungeonId, mirror: data.mirror, target,
     position: { x: position.x, y: position.y }, size: { width: size.width, height: size.height }, layer: before?.layer ?? null,
+    ...(whenCleared ? { whenCleared } : {}),
   };
   const portals = [...list];
   if (index === -1) portals.push(portal);
@@ -119,23 +124,23 @@ export function portalDelete(list: DungeonPortalObject[], name: unknown): { port
 export type { MapPortals };
 export interface PortalRef { map: string; name: string; dungeonId: number | null }
 
-/** The dungeon portals a dungeon can lead from: its own and those linked to none. Teleports and dungeons' exits never. */
+/** The dungeon portals a dungeon can lead from: its own and those linked to none. Teleports and ways out of a dungeon never. */
 export function linkablePortals(all: MapPortals[], dungeonId: number | null): PortalRef[] {
   const out: PortalRef[] = [];
   for (const { map, portals } of all) {
     if (isCopyKey(map)) continue;
     for (const p of portals) {
-      if (p.kind !== "dungeon" || p.returnOf) continue;
+      if (p.kind !== "dungeon" || p.returnOf || p.whenCleared) continue;
       if (p.dungeonId === null || (dungeonId !== null && p.dungeonId === dungeonId)) out.push({ map, name: p.name, dungeonId: p.dungeonId });
     }
   }
   return out;
 }
 
-/** Every dungeon portal outside copies, with what it is linked to: what the dungeon editor's picker shows. A dungeon's exit is left out. */
+/** Every dungeon portal outside copies, with what it is linked to: what the dungeon editor's picker shows. Ways out of a dungeon are left out. */
 export function dungeonPortalRefs(all: MapPortals[]): PortalRef[] {
   return all.filter(({ map }) => !isCopyKey(map))
-    .flatMap(({ map, portals }) => portals.filter((p) => p.kind === "dungeon" && !p.returnOf).map((p) => ({ map, name: p.name, dungeonId: p.dungeonId })));
+    .flatMap(({ map, portals }) => portals.filter((p) => p.kind === "dungeon" && !p.returnOf && !p.whenCleared).map((p) => ({ map, name: p.name, dungeonId: p.dungeonId })));
 }
 
 /** The maps whose portals change when the dungeon leads from the picked portal (or from none): the pick linked, its others unlinked. */
@@ -144,7 +149,7 @@ export function relinkPlan(all: MapPortals[], dungeonId: number, pick: { map: st
   for (const { map, portals } of all) {
     let changed = false;
     const next = portals.map((p) => {
-      const picked = pick !== null && pick.map === map && pick.name === p.name && p.kind === "dungeon";
+      const picked = pick !== null && pick.map === map && pick.name === p.name && p.kind === "dungeon" && !p.whenCleared;
       if (picked && p.dungeonId !== dungeonId) { changed = true; return { ...p, dungeonId }; }
       if (!picked && p.dungeonId === dungeonId) { changed = true; return { ...p, dungeonId: null }; }
       return p;

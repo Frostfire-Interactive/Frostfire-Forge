@@ -311,3 +311,30 @@ test("a PONG carries the server's time with the data it was asked with", () => {
     expect(said.time).toBeGreaterThanOrEqual(before);
   }
 });
+
+describe("an NPC whose path goes to another map", () => {
+  const HOUSE = { name: "house_1", data: { tilewidth: 32, width: 32, height: 32 } };
+  const visitor = npc(1, 100, 100, {
+    walk: { speed: 50, points: [{ x: 100, y: 100, wait: 0 }, { x: 200, y: 100, wait: 0 }, { x: 300, y: 500, wait: 0, map: "house_1" }, { x: 300, y: 300, wait: 0, map: "house_1" }] },
+  });
+  const at = (map: string, x: number, y: number) => ({ id: `on-${map}`, location: { map, position: { x, y } } });
+
+  for (const redis of [false, true]) test(`is sent once to players of either map, as of the map they are on (${redis ? "Redis" : "memory"})`, async () => {
+    const source = redisLike({ npcs: [visitor, npc(2, 100, 100)], maps: [...MAPS, HOUSE] });
+    useStreamSource(source.cache, () => redis);
+    if (redis) await stream.warmStreamData();
+    await syncNpcChunks(at("town", 100, 100), true);
+    await syncNpcChunks(at("house_1", 300, 500), true);
+    const [town, house] = loaded.mock.calls.map((call: any[]) => call[0] as any[]);
+    expect(town!.map((n: any) => [n.id, n.map])).toEqual([[1, "town"], [2, "town"]]);
+    expect(house!.map((n: any) => [n.id, n.map])).toEqual([[1, "house_1"]]);
+    expect(house![0].walk.points.map((p: any) => p.map)).toEqual(["town", "town", "house_1", "house_1"]);
+    expect(stream.playersHoldingNpc(1).filter((id) => id.startsWith("on-")).sort()).toEqual(["on-house_1", "on-town"]);
+    for (const map of ["town", "house_1"]) forgetNpcStream(`on-${map}`);
+  });
+
+  test("is among the NPCs of every map it goes to", () => {
+    const byMap = stream.npcsByMap([visitor, npc(2, 100, 100)] as any);
+    expect([...byMap].map(([map, list]) => [map, list.map((n) => n.id)])).toEqual([["town", [1, 2]], ["house_1", [1]]]);
+  });
+});

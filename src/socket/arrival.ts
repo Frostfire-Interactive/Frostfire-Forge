@@ -11,6 +11,7 @@ import type { CarriedChain, CarriedScene } from "../systems/cutsceneplayer";
 import { rememberSicknessGiven, sicknessDurationMs, saveOnDisconnect as saveSickness, type SicknessGiven } from "../systems/resurrection";
 import { defOf } from "../systems/gamesettings/registry";
 import { STAT_INT_MAX } from "../systems/creatures/remotereward";
+import { bodySizeOf } from "../systems/bodysize";
 import { WARP_COOLDOWN_MS, setWarpReadyIn } from "../systems/warpcooldown";
 
 export interface HandoffState {
@@ -29,6 +30,8 @@ export interface HandoffState {
   lastAttackAgoMs: number | null;
   mounted: boolean;
   mount_type: string | null;
+  /** The size /zoom draws them at; absent for the usual one. */
+  bodySize?: number;
   /** The shared consumable cooldown left (ms, 0 when ready), at most a full cooldown. */
   consumableReadyIn: number;
   /** The warp cooldown left (ms, 0 when ready), at most a full cooldown. */
@@ -507,6 +510,7 @@ export function handoffStateOf(raw: unknown, limits: ArrivalLimits, who = "an ar
     lastAttackAgoMs: r.lastAttackAgoMs == null ? null : positive(r.lastAttackAgoMs),
     mounted: r.mounted === true,
     mount_type: typeof r.mount_type === "string" ? r.mount_type : null,
+    bodySize: bodySizeOf(r.bodySize),
     consumableReadyIn,
     warpReadyIn,
     // A dead player does not walk; anything but one of the eight directions is no walk.

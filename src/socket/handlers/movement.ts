@@ -3,7 +3,6 @@ import AOI_CONFIG from "../../config/aoi.json";
 import { slideStep } from "../../systems/stepslide";
 import gameLoop from "../../services/gameloop";
 import layerManager from "../../services/layermanager";
-import log from "../../modules/logger";
 import { ghosts } from "../../cluster/ghosts";
 import { playerHandoff } from "../../cluster/handoff";
 import player from "../../systems/player.ts";
@@ -13,14 +12,14 @@ import { Events } from "../../systems/events";
 import { TICK_MS, cadenceDue, scaledStep, scaledStepExact } from "../../services/tickrate";
 import { listener } from "../../modules/event_bus";
 import { packetManager } from "../packet_manager";
-import { syncNpcChunks, preloadNpcsAt } from "../../systems/npcStreaming";
+import { syncNpcChunks } from "../../systems/npcStreaming";
 import { updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, handleMapChangeAOI } from "../aoi";
 import packetReceiver from "../receiver";
-import { PROFILE, VALID_DIRECTIONS, WARP_SCAN_MS, applyLateGap, bumpStateRevision, checkGhostReviveProximity, despawnBatchQueue, fadeOutForWarp, forceStopPlayerMovement, getDirectionOffsets, getInventorySlots, interruptPlayerCast, isInteriorMap, mapPropertiesCache, maps, movementBatchQueue, prof, queueFinalMovement, resyncNpcChunks, sendPacket, sendPositionAnimation, spawnBatchQueue, stateRevision, subscriptionLocked, transitionPlayerToMap, warpInterceptors } from "../receiver";
+import { PROFILE, VALID_DIRECTIONS, WARP_SCAN_MS, applyLateGap, bumpStateRevision, checkGhostReviveProximity, despawnBatchQueue, fadeOutForWarp, forceStopPlayerMovement, getDirectionOffsets, getInventorySlots, interruptPlayerCast, isDragged, isInteriorMap, movementBatchQueue, prof, queueFinalMovement, resyncNpcChunks, sendPacket, sendPositionAnimation, spawnBatchQueue, stateRevision, subscriptionLocked, transitionPlayerToMap, warpInterceptors } from "../receiver";
 import { gapUpdateOf, newerGap, recoverResumedWalk, resumeCatchUpSteps } from "../arrival";
 import { dungeonPortalStep, dungeonPortalWalk, portalsOn, stonesOn } from "../dungeons";
 import { archBlocksStep, archesOf } from "../../systems/portalarch";
-import { arrivalChunks, chunkSizeFor, teleportsNear } from "../../systems/portalpreload";
+import { preloadNearWays } from "../warppreload";
 import { stoneBlocksStep, stonesAt } from "../../systems/stoneblock";
 import lootChest from "../../systems/lootChest";
 import { chestBlocksStep } from "../../systems/chestblock";
@@ -102,7 +101,8 @@ function takeStep(currentPlayer: any, direction: string, stepX: number, stepY: n
       (prof.collisionReasons[collision?.reason || "unknown"] || 0) + 1;
   }
 
-  if (!isColliding || currentPlayer.isNoclip) {
+  // A step that ends at a wall goes up to it first (stepslide.ts), where the client's walk stands.
+  if (!isColliding || currentPlayer.isNoclip || stepped.moved) {
     currentPlayer.location.position.x = Math.round(tempPosition.x);
     currentPlayer.location.position.y = Math.round(tempPosition.y);
     // A handoff reads how long the walk has stood since (arrival.ts walkIdleMsOf).
@@ -266,6 +266,13 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           return;
         }
 
+        // Dragged by an admin: held until put down (the client sends the keys held then).
+        if (isDragged(currentPlayer.id)) {
+          sendStopEcho(wt, currentPlayer, sendPacket, stateRevision);
+          await forceStopPlayerMovement(currentPlayer);
+          return;
+        }
+
         const facing = currentPlayer.casting && !currentPlayer.castOnSelf
           ? currentPlayer.location.position.direction || direction
           : direction;
@@ -281,8 +288,10 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             directionChangeTime: 0,
           };
         } else if (currentPlayer._movementState.targetDirection !== direction) {
-          // A new direction starts its own sub-px carry (scaledStep): the old one's would push the first step off.
-          currentPlayer._stepCarry = undefined;
+          // A new direction starts its own sub-px carry (scaledStep): the old one's would push the first step off. A
+          // client that plays its walk keeps every part of a px, so its walk here does too: left out at each turn they
+          // added up to a correction.
+          if (!predicts(wt)) currentPlayer._stepCarry = undefined;
           // A turn blends from the direction walked until now (a turn in the middle of a turn blends from the one it
           // was turning to), counted from when the input came: as the client's walk turns (selfpredict.ts).
           currentPlayer._movementState.currentDirection = currentPlayer._movementState.targetDirection;
@@ -322,7 +331,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             return;
           }
 
-          if (spellEffects.isStunned(currentPlayer)) {
+          if (spellEffects.isStunned(currentPlayer) || isDragged(currentPlayer.id)) {
             await forceStopPlayerMovement(currentPlayer);
             return;
           }
@@ -421,13 +430,6 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             );
 
             const reason = collision?.reason;
-
-            if (reason === "tile_collision" && collision?.tile) {
-              sendPacket(wt, packetManager.collisionDebug({
-                tileX: collision.tile.x,
-                tileY: collision.tile.y
-              }));
-            }
 
             if (reason === "warp_collision" && collision?.warp) {
               // Corpses cannot use warps. A ghost can only while its body is on another map (released out of a cave
@@ -541,160 +543,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const shouldScanWarps = cadenceDue(warpScanNow - currentPlayer._warpScanAt, WARP_SCAN_MS, TICK_MS);
           if (shouldScanWarps) currentPlayer._warpScanAt = warpScanNow;
 
-          const mapNameWithJson = shouldScanWarps
-            ? (currentPlayer.location.map.endsWith('.json')
-              ? currentPlayer.location.map
-              : `${currentPlayer.location.map}.json`)
-            : null;
-          const playerMapProperties = shouldScanWarps
-            ? mapPropertiesCache.find((m: any) => m.name === mapNameWithJson)
-            : null;
-          if (playerMapProperties?.warps && Array.isArray(playerMapProperties.warps)) {
-            const WARP_PRELOAD_DISTANCE = 100; // pixels
-            const now = performance.now();
-            const preloadedDestinations = new Set<string>();
-
-            const warpPreloadDistanceSq = WARP_PRELOAD_DISTANCE * WARP_PRELOAD_DISTANCE;
-
-            for (const warp of playerMapProperties.warps) {
-              const warpX = warp.position?.x || warp.x;
-              const warpY = warp.position?.y || warp.y;
-              const warpDx = currentPlayer.location.position.x - warpX;
-              const warpDy = currentPlayer.location.position.y - warpY;
-              const distanceSq = warpDx * warpDx + warpDy * warpDy;
-
-              if (distanceSq < warpPreloadDistanceSq) {
-                const destMapName = warp.map.replace(".json", "");
-
-                if (!currentPlayer._warpPreloadTimes) {
-                  currentPlayer._warpPreloadTimes = {};
-                }
-
-                // Skip if already preloaded
-                if (currentPlayer._warpPreloadTimes[destMapName]) {
-                  continue;
-                }
-
-                // Skip if already preloaded in this movement frame
-                if (preloadedDestinations.has(destMapName)) {
-                  continue;
-                }
-
-                // Mark as preloaded immediately to prevent re-preloading
-                currentPlayer._warpPreloadTimes[destMapName] = now;
-                preloadedDestinations.add(destMapName);
-
-                try {
-                  // Find the destination map
-                  const destMap = maps.find((m: MapData) =>
-                    m.name === (warp.map.endsWith('.json') ? warp.map : `${warp.map}.json`)
-                  );
-
-                  if (destMap) {
-                    // Calculate chunks around the warp destination
-                    const tilewidth = destMap.data?.tilewidth || 32;
-                    const tileheight = destMap.data?.tileheight || 32;
-                    const CHUNK_SIZE_CONFIG: { [key: number]: number } = {
-                      16: 64,
-                      32: 32,
-                      64: 16,
-                    };
-                    const CHUNK_SIZE = CHUNK_SIZE_CONFIG[tilewidth] || 32;
-                    const chunkPixelSize = CHUNK_SIZE * tilewidth;
-
-                    const chunksX = Math.ceil((destMap.data?.width || 0) / CHUNK_SIZE);
-                    const chunksY = Math.ceil((destMap.data?.height || 0) / CHUNK_SIZE);
-
-                    // Clamp warp position to valid chunk range
-                    let spawnChunkX = Math.floor(warpX / chunkPixelSize);
-                    let spawnChunkY = Math.floor(warpY / chunkPixelSize);
-                    spawnChunkX = Math.max(0, Math.min(spawnChunkX, Math.max(0, chunksX - 1)));
-                    spawnChunkY = Math.max(0, Math.min(spawnChunkY, Math.max(0, chunksY - 1)));
-
-                    const viewportWidth = 1920; // Standard viewport
-                    const viewportHeight = 1080;
-                    const padding = chunkPixelSize;
-
-                    const chunksNeededX = Math.ceil(
-                      (viewportWidth + padding * 2) / chunkPixelSize / 2
-                    );
-                    const chunksNeededY = Math.ceil(
-                      (viewportHeight + padding * 2) / chunkPixelSize / 2
-                    );
-
-                    const chunksToPreload: Array<{ x: number; y: number; data?: any }> = [];
-                    for (let dy = -chunksNeededY; dy <= chunksNeededY; dy++) {
-                      for (let dx = -chunksNeededX; dx <= chunksNeededX; dx++) {
-                        const chunkX = spawnChunkX + dx;
-                        const chunkY = spawnChunkY + dy;
-                        if (chunkX >= 0 && chunkY >= 0 && chunkX < chunksX && chunkY < chunksY) {
-                          chunksToPreload.push({ x: chunkX, y: chunkY });
-                        }
-                      }
-                    }
-
-                    // and the NPCs round the arrival point (warp.x / warp.y), held by the client for that map
-                    if (Number.isFinite(Number(warp.x)) && Number.isFinite(Number(warp.y))) {
-                      const npcPreload = await preloadNpcsAt(currentPlayer, destMapName, Number(warp.x), Number(warp.y));
-                      if (npcPreload.length) sendPacket(wt, npcPreload);
-                    }
-
-                    if (chunksToPreload.length > 0) {
-                      sendPacket(
-                        wt,
-                        packetManager.preloadMapChunks({
-                          mapName: destMapName,
-                          chunks: chunksToPreload,
-                          tilewidth: tilewidth,
-                          tileheight: tileheight,
-                          chunkSize: CHUNK_SIZE,
-                          width: destMap.data?.width || 0,
-                          height: destMap.data?.height || 0,
-                          tilesets: destMap.data?.tilesets || [],
-                        })
-                      );
-                    }
-                  }
-                } catch (err) {
-                  log.warn(`Failed to preload warp chunks: ${err}`);
-                }
-              }
-            }
-          }
-
-          // Nearing a teleport portal, the map round where it leads is sent ahead, as a warp's is (dungeon portals are not):
-          // once each time the player comes near it.
-          if (shouldScanWarps) {
-            const hereMap = String(currentPlayer.location.map).replace(".json", "");
-            const near = teleportsNear(portalsOn(hereMap), hereMap, currentPlayer.location.position);
-            const wasNear: Set<string> = currentPlayer._portalPreloads ?? new Set();
-            const nowNear = new Set<string>();
-            for (const spot of near) {
-              const key = `${hereMap}>${spot.map}:${spot.x}:${spot.y}`;
-              nowNear.add(key);
-              if (wasNear.has(key)) continue;
-              try {
-                const destMap = maps.find((m: MapData) => m.name === `${spot.map}.json` || m.name === spot.map);
-                if (!destMap?.data) continue;
-                if (spot.map !== hereMap) {
-                  const npcPreload = await preloadNpcsAt(currentPlayer, spot.map, spot.x, spot.y);
-                  if (npcPreload.length) sendPacket(wt, npcPreload);
-                }
-                const chunks = arrivalChunks(destMap.data, spot.x, spot.y);
-                if (chunks.length) {
-                  const tilewidth = destMap.data.tilewidth || 32;
-                  sendPacket(wt, packetManager.preloadMapChunks({
-                    mapName: spot.map, chunks, tilewidth, tileheight: destMap.data.tileheight || 32,
-                    chunkSize: chunkSizeFor(tilewidth), width: destMap.data.width || 0, height: destMap.data.height || 0,
-                    tilesets: destMap.data.tilesets || [],
-                  }));
-                }
-              } catch (err) {
-                log.warn(`Failed to preload teleport portal chunks: ${err}`);
-              }
-            }
-            currentPlayer._portalPreloads = nowNear;
-          }
+          // Nearing a way to another place, its far side is sent ahead. Not waited for: the walk goes on meanwhile.
+          if (shouldScanWarps) void preloadNearWays(currentPlayer);
 
           // NPCs follow the map chunks round the player (npcStreaming); only does work when the player's chunk changed
           if (shouldScanWarps) {
@@ -861,6 +711,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         // Getting off stays allowed: only mounting is locked.
         if (!dismounting && subscriptionLocked(wt, currentPlayer, "mount")) return;
 
+
+        // Not while an admin carries them (handlers/commands.ts dragStep takes them off the mount).
+        if (!dismounting && isDragged(currentPlayer.id)) {
+          sendPacket(wt, packetManager.notify({ message: "Cannot mount while being carried." }));
+          return;
+        }
 
         // Prevent mounting while casting
         if (currentPlayer.casting && !dismounting) {

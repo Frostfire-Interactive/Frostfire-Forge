@@ -303,6 +303,7 @@ export async function buildSnapshot(username: string): Promise<PlayerEditorSnaps
       stamina: Number(vitals.stamina) || 0,
       max_stamina: Number(vitals.max_stamina) || 0,
       stat_damage: Number(stats.stat_damage) || 0,
+      stat_healing: Number(stats.stat_healing) || 0,
       stat_armor: Number(stats.stat_armor) || 0,
       stat_critical_chance: Number(stats.stat_critical_chance) || 0,
       stat_critical_damage: Number(stats.stat_critical_damage) || 0,
@@ -313,6 +314,7 @@ export async function buildSnapshot(username: string): Promise<PlayerEditorSnaps
           max_health: Number(live.stats.total_max_health) || 0,
           max_stamina: Number(live.stats.total_max_stamina) || 0,
           stat_damage: Number(live.stats.stat_damage) || 0,
+          stat_healing: Number(live.stats.stat_healing) || 0,
           stat_armor: Number(live.stats.stat_armor) || 0,
           stat_critical_chance: Number(live.stats.stat_critical_chance) || 0,
           stat_critical_damage: Number(live.stats.stat_critical_damage) || 0,
@@ -433,13 +435,14 @@ const STAT_FIELDS: Record<string, [string, number, number]> = {
   stamina: ["Mana", 0, VALUE_MAX],
   max_stamina: ["Max mana", 1, VALUE_MAX],
   stat_damage: ["Damage", 0, VALUE_MAX],
+  stat_healing: ["Healing", 0, VALUE_MAX],
   stat_armor: ["Armor", 0, VALUE_MAX],
   stat_critical_chance: ["Critical chance", 0, VALUE_MAX],
   stat_critical_damage: ["Critical damage", 0, VALUE_MAX],
   stat_avoidance: ["Avoidance", 0, VALUE_MAX],
 };
 const VITALS = ["level", "xp", "max_xp", "health", "max_health", "stamina", "max_stamina"] as const;
-const BASE_STATS = ["stat_damage", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance"] as const;
+const BASE_STATS = ["stat_damage", "stat_healing", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance"] as const;
 
 /** Dead players sit at 0 health until revived; their stats and position belong to the death flow. */
 async function isDead(username: string): Promise<boolean> {

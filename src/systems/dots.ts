@@ -74,7 +74,8 @@ function stopSchedulerIfIdle() {
 }
 
 export async function applyDot(caster: any, target: any, spell: SpellData, baseEffect: SpellEffect) {
-  const effect = withPeriodicBonus(baseEffect, caster?.stats?.stat_damage || 0);
+  // a heal over time grows with Healing, a damage over time with Damage
+  const effect = withPeriodicBonus(baseEffect, (baseEffect.type === "heal_over_time" ? caster?.stats?.stat_healing : caster?.stats?.stat_damage) || 0);
   const valuePerTick = Math.floor(Number(effect.value) || 0);
   const durationSec = Number(effect.duration) || 0;
   const intervalSec = Number(effect.interval) || 1;

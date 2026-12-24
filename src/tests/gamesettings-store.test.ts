@@ -81,6 +81,6 @@ describe("game settings store", () => {
 
   test("clientSettings carries speeds and chat length", async () => {
     await loadGameSettings({ read: async () => [row("chatMaxLength", "300")] });
-    expect(clientSettings()).toEqual({ walkSpeed: 180, mountSpeedMultiplier: 1.35, ghostSpeedMultiplier: 1.35, chatMaxLength: 300 });
+    expect(clientSettings()).toEqual({ walkSpeed: 180, mountSpeedMultiplier: 1.35, ghostSpeedMultiplier: 1.35, chatMaxLength: 300, npcHours: { day: 6, night: 20, spread: 60, utcOffset: expect.any(Number) }, looks: expect.any(Object), lootListSeconds: 5, lootListRows: 6, effectParticlesMax: 8, shadows: { day: 35, night: 12, lights: 85, length: 60, softness: 2.5 }, zoom: { farthest: 2, farthestTouch: 1, closest: 3 }, nameSize: { screen: 21, touch: 12 }, npcReach: 60, drag: { lift: 14, wiggle: 9, sway: 1.5 } });
   });
 });

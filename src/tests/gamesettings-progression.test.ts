@@ -194,7 +194,7 @@ describe("game settings progression", () => {
     const { packetManager } = await import("../socket/packet_manager");
     const { clientSettings } = await import("../systems/gamesettings/store");
     const decode = (frames: any[]) => JSON.parse(new TextDecoder().decode(frames[0]));
-    const shape = { walkSpeed: 200, mountSpeedMultiplier: 1.35, ghostSpeedMultiplier: 1.35, chatMaxLength: 300 };
+    const shape = { walkSpeed: 200, mountSpeedMultiplier: 1.35, ghostSpeedMultiplier: 1.35, chatMaxLength: 300, npcHours: { day: 6, night: 20, spread: 60, utcOffset: expect.any(Number) }, looks: expect.any(Object), lootListSeconds: 5, lootListRows: 6, effectParticlesMax: 8, shadows: { day: 35, night: 12, lights: 85, length: 60, softness: 2.5 }, zoom: { farthest: 2, farthestTouch: 1, closest: 3 }, nameSize: { screen: 21, touch: 12 }, npcReach: 60, drag: { lift: 14, wiggle: 9, sway: 1.5 } };
     const login = decode(packetManager.login({ data: { id: "p1", secret: "s", chatDecryptionKey: "k" } }));
     expect(login.type).toBe("LOGIN_SUCCESS");
     expect(login.settings).toEqual(shape);

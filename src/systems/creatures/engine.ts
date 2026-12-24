@@ -1,10 +1,12 @@
 import { markUsed, readyAbilities, resetAbilityStates, type AbilityTrigger } from "./abilities";
+import { areaOf, inArea, isAimed } from "./areas";
 import { canProximityAggro, MAX_AGGRO_RADIUS_YD } from "./aggro";
 import {
   applyCastLockout,
   applyDot,
   applySlow,
   applyStun,
+  applyVisual,
   clearAuras,
   collectDotTicks,
   DEFAULT_LOCKOUT_MS,
@@ -17,22 +19,28 @@ import { tickCreature } from "./ai";
 import {
   CreatureFlags,
   corpseEmptyMs,
+  chaseSpeedOf,
   speedPxPerSec,
   TICK_MS,
   YARD_PX,
   yards,
   type Rng,
 } from "./constants";
-import { spellMissChance, type MeleeOutcome } from "./combat";
+import { playerArmorReduction, spellMissChance, type MeleeOutcome } from "./combat";
+import { scaleSpellDamage } from "./copyspawn";
 import { advance, directionFor, setDestination, stop } from "./movement";
-import type { NavGrid } from "./navgrid";
+import type { NavGrid, Point } from "./navgrid";
 import { CreatureRegistry } from "./registry";
 import { PROXIMITY_THREAT } from "./threat";
 import { projectileTravelMs } from "./projectile";
 import { withPeriodicBonus } from "../spellmath";
 import { setting } from "../gamesettings/store";
+import { isCopyKey } from "../dungeons/copykey";
 import {
   AIState,
+  type AbilityArea,
+  type AreaMark,
+  type BurningGround,
   type CreatureAbility,
   type CreatureCast,
   type CreatureInstance,
@@ -50,6 +58,25 @@ export const UNREACHABLE_DROP_MS = 5000;
 export const EVADE_TIMEOUT_MS = 10000;
 const REPATH_MS = 300;
 const COMBAT_PATH_MAX_NODES = 4000;
+/** Within this many px of its victim, with nothing in the way, a creature runs straight at it: a planned path ends where the victim was, out of melee reach of one who keeps running. */
+const STRAIGHT_CHASE_PX = 320;
+/** In a dungeon the whole map is searched for a way to the victim; one that finds none is not tried again for this long. */
+const HELD_REPATH_FAILED_MS = 2000;
+/** How long a creature tries again for a held player it could not reach, before it turns back to one it can. */
+const HELD_RETRY_MS = 500;
+/** A held chase plans anew once the victim has moved this share of the distance to it: far away, an old path still leads there. */
+const HELD_REPATH_SHARE = 1 / 8;
+/** A victim that moved within this long counts as running, and a chaser that stepped within it as still running: neither stops for a tick between two steps. */
+const RUNNING_MS = 250;
+/** Where a creature stands to fight, as a share of its melee reach: inside it, so a victim who steps away is still hit. */
+const STAND_SHARE = 0.75;
+/** A creature that shoots runs on to this share of its range once it chases, so it does not stop at the very edge of it. */
+const RANGED_CLOSE_SHARE = 0.7;
+/** Two creatures closer than this share of the spacing setting stand on one another. */
+const CROWDED_SHARE = 0.6;
+/** One running closer to another than this share of the spacing setting steps aside from it, by at most this many px a tick. */
+const PART_SHARE = 0.8;
+const PART_PX = 8;
 const AGGRO_SCAN_MS = 200;
 const COMBAT_PULSE_MS = 500;
 /** Out-of-combat regeneration, fraction of max health per second. */
@@ -66,6 +93,8 @@ export type CastTarget = CreatureCast["target"];
 /** Spell crit chance and multiplier for creature casts. */
 const CREATURE_SPELL_CRIT_PCT = 5;
 const SPELL_CRIT_MULTIPLIER = 1.5;
+/** An ability's strength as a factor of its spell's own; one without a strength uses the spell as it is. */
+const powerOf = (ability: CreatureAbility | undefined): number => Math.max(0, Number(ability?.damage_pct ?? 100) || 0) / 100;
 /** A finishing cast still lands if the target drifted up to this much past range. */
 const CAST_RANGE_TOLERANCE = 1.25;
 
@@ -87,6 +116,7 @@ export interface PlayerUnit {
   critDamagePct: number;
   statDamage: number;
   armorPct: number;
+  maxHealth: number;
 }
 
 export interface CombatText {
@@ -138,6 +168,8 @@ export interface CombatWorld {
   /** A spell left the creature: clients draw the projectile/particles. */
   onSpellLaunch?(creature: CreatureInstance, spell: SpellData, target: CastTarget): void;
   onCastEnd(creature: CreatureInstance, spellName: string, result: CastResult): void;
+  /** Ground that burns, told again at each of its ticks; `over` when it is gone. */
+  onBurningGround?(creature: CreatureInstance, ground: BurningGround, over: boolean): void;
   onAurasChanged(creature: CreatureInstance): void;
   /** Other live creatures in this creature's link group (same layer). */
   linkedCreatures(creature: CreatureInstance): CreatureInstance[];
@@ -156,6 +188,9 @@ export function meleeRangePx(template: CreatureTemplate): number {
 export function leashRangePx(template: CreatureTemplate): number {
   return yards(template.leash_override ?? DEFAULT_LEASH_YD);
 }
+
+/** Whether the creature keeps every player it fights, however far or out of reach: in a dungeon, unless staff turned it off. */
+export const holdsAggro = (creature: { map: string }): boolean => isCopyKey(creature.map) && Number(setting("dungeonAggroHolds")) > 0;
 
 /** Whether the creature may run from a fight now: it can move and flee, and its health is at or below its flee threshold (0 never flees). */
 export function lowEnoughToFlee(creature: CreatureInstance, template: CreatureTemplate): boolean {
@@ -212,6 +247,7 @@ export class CreatureCombatSystem {
       this.tickAuras(creature, now);
       if ((creature.state as AIState) === AIState.DEAD) return;
     }
+    if (creature.burning) this.tickBurning(creature, now);
 
     switch (creature.state) {
       case AIState.DEAD:
@@ -295,12 +331,16 @@ export class CreatureCombatSystem {
   private tickCombat(creature: CreatureInstance, template: CreatureTemplate, now: number, dtMs: number): void {
     const combat = creature.combat;
     const threat = combat.threat;
+    const holds = holdsAggro(creature);
 
     // Drop units that are gone, dead, hidden, or left the creature's map/layer.
     for (const unitId of [...threat.units()]) {
       const p = this.world.getPlayer(unitId);
       const entry = threat.get(unitId);
-      const unreachable = entry?.unreachableSince != null && now - entry.unreachableSince >= UNREACHABLE_DROP_MS;
+      const outOfReachMs = entry?.unreachableSince != null ? now - entry.unreachableSince : 0;
+      const unreachable = !holds && outOfReachMs >= UNREACHABLE_DROP_MS;
+      // One who is held is passed over for a while (below), then tried again.
+      if (holds && entry && outOfReachMs >= UNREACHABLE_DROP_MS * 2) entry.unreachableSince = now - UNREACHABLE_DROP_MS + HELD_RETRY_MS;
       const hidden = !!p && (p.gmHidden || p.stealthed);
       if (!p || !p.alive || hidden || p.map !== creature.map || !sameLayer(creature, p) || unreachable) {
         this.removeThreat(creature, unitId);
@@ -308,7 +348,7 @@ export class CreatureCombatSystem {
     }
     if (threat.isEmpty()) return this.evade(creature, now);
 
-    if ((template.flags & CreatureFlags.NO_LEASH) === 0 && dist(creature.x, creature.y, combat.startX, combat.startY) > leashRangePx(template)) {
+    if (!holds && (template.flags & CreatureFlags.NO_LEASH) === 0 && dist(creature.x, creature.y, combat.startX, combat.startY) > leashRangePx(template)) {
       return this.evade(creature, now);
     }
 
@@ -335,24 +375,41 @@ export class CreatureCombatSystem {
 
     const melee = meleeRangePx(template);
     const previousVictim = threat.victimId;
-    const victimId = threat.selectVictim(
-      now,
-      (id) => {
-        const p = this.world.getPlayer(id);
-        return !!p && dist(creature.x, creature.y, p.x, p.y) <= melee;
-      },
-    );
+    const inMelee = (id: string) => {
+      const p = this.world.getPlayer(id);
+      return !!p && dist(creature.x, creature.y, p.x, p.y) <= melee;
+    };
+    const inReach = (id: string) => {
+      const since = threat.get(id)?.unreachableSince;
+      return since == null || now - since < UNREACHABLE_DROP_MS;
+    };
+    // Holding aggro, it fights those it can reach first, and faces the others when there is no one else.
+    const victimId = holds && [...threat.units()].some(inReach) ? threat.selectVictim(now, inMelee, inReach) : threat.selectVictim(now, inMelee);
     if (victimId !== previousVictim) this.world.onStateChanged(creature);
     const victim = victimId ? this.world.getPlayer(victimId) : null;
     if (!victim) return;
 
-    if (this.tryCombatAbilities(creature, template, victim, now)) return;
+    const running = this.watchVictim(creature, victim, now);
+    const struck = this.tryCombatAbilities(creature, template, victim, now);
+    // A cast roots it; an instant does not cost it a step.
+    if (struck && (creature.casting || (creature.state as AIState) !== AIState.COMBAT || !this.world.getPlayer(victim.id)?.alive)) return;
 
     const grid = this.world.grid(creature.map);
     const d = dist(creature.x, creature.y, victim.x, victim.y);
-    const rangedOk = template.ranged && d <= yards(RANGED_ATTACK_YD) && (!grid || grid.lineOfSight(creature, victim));
+    const shootFrom = yards(RANGED_ATTACK_YD) * (creature.move ? RANGED_CLOSE_SHARE : 1);
+    const rangedOk = template.ranged && d <= shootFrom && (!grid || grid.lineOfSight(creature, victim));
+    const spot = template.ranged || !grid ? victim : this.spotAround(creature, victim, grid, melee * STAND_SHARE, running);
+    const inPlace = !running && dist(creature.x, creature.y, spot.x, spot.y) <= 2;
 
-    if (d <= melee || rangedOk) {
+    // One that shoots from where another already stands steps aside, once its victim is at rest.
+    const aside = rangedOk && !running && grid && template.can_move ? this.roomBeside(creature, victim, grid) : null;
+    if (aside) {
+      threat.get(victim.id)!.unreachableSince = null;
+      this.chase(creature, template, victim, aside, now, dtMs);
+      return;
+    }
+
+    if (rangedOk || (d <= melee && (inPlace || template.ranged || !template.can_move || !grid))) {
       stop(creature);
       threat.get(victim.id)!.unreachableSince = null;
       creature.dir = directionFor(victim.x - creature.x, victim.y - creature.y, creature.dir);
@@ -360,7 +417,9 @@ export class CreatureCombatSystem {
     }
 
     if (!template.can_move) return this.holdPosition(creature, template, victim, now);
-    this.chase(creature, template, victim, now, dtMs, melee);
+    this.chase(creature, template, victim, spot, now, dtMs);
+    // It strikes as it arrives: by the next tick one who keeps running is out of reach again.
+    if (!struck && creature.state === AIState.COMBAT && dist(creature.x, creature.y, victim.x, victim.y) <= melee) this.tryCombatAbilities(creature, template, victim, now);
   }
 
   /** Out of reach and unable to chase: it keeps facing the victim, and drops one who stays past its leash range. */
@@ -373,7 +432,101 @@ export class CreatureCombatSystem {
     this.dropIfUnreachable(creature, victim.id, now);
   }
 
-  private chase(creature: CreatureInstance, template: CreatureTemplate, victim: PlayerUnit, now: number, dtMs: number, melee: number): void {
+  /** Notes where the victim is; whether it is running, that is, moved a moment ago. */
+  private watchVictim(creature: CreatureInstance, victim: PlayerUnit, now: number): boolean {
+    const combat = creature.combat;
+    if (combat.seenVictimId === victim.id && (combat.seenVictimX !== victim.x || combat.seenVictimY !== victim.y)) combat.victimMovedAt = now;
+    else if (combat.seenVictimId !== victim.id) combat.victimMovedAt = 0;
+    combat.seenVictimId = victim.id;
+    combat.seenVictimX = victim.x;
+    combat.seenVictimY = victim.y;
+    return combat.victimMovedAt > 0 && now - combat.victimMovedAt < RUNNING_MS;
+  }
+
+  /** The other creatures fighting this one's victim that go before it: the lower ids, so each gives way to the same ones every tick. */
+  private *aheadOf(creature: CreatureInstance, victimId: string): IterableIterator<CreatureInstance> {
+    for (const id of this.unitIndex.get(victimId) ?? []) {
+      if (id >= creature.id) continue;
+      const other = this.registry.get(id);
+      if (other && other.state === AIState.COMBAT && other.combat.threat.victimId === victimId && other.map === creature.map && other.layerId === creature.layerId) yield other;
+    }
+  }
+
+  /** The place round its victim this creature fights from: on the side it comes from, or the nearest free one next to it. */
+  private spotAround(creature: CreatureInstance, victim: PlayerUnit, grid: NavGrid, stand: number, running: boolean): Point {
+    const away = dist(creature.x, creature.y, victim.x, victim.y);
+    // It never backs off before one running at it, and is not on its heels sooner than it gets there.
+    const radius = running ? Math.min(stand, Math.max(1, away)) : stand;
+    const own = away < 1 ? creature.id : Math.atan2(creature.y - victim.y, creature.x - victim.x);
+    const taken: number[] = [];
+    const spacing = setting("creatureSpacing");
+    if (spacing > 0) {
+      for (const other of this.aheadOf(creature, victim.id)) {
+        const d = dist(other.x, other.y, victim.x, victim.y);
+        if (d >= 1 && d <= stand + spacing * 2) taken.push(Math.atan2(other.y - victim.y, other.x - victim.x));
+      }
+    }
+    const gap = taken.length ? Math.min((Math.PI * 2) / (taken.length + 1), 2 * Math.asin(Math.min(1, spacing / (2 * stand)))) : 0;
+    const apart = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+    const at = (angle: number): Point => ({ x: victim.x + Math.cos(angle) * radius, y: victim.y + Math.sin(angle) * radius });
+    let open: Point | null = null;
+    const turn = Math.PI / 12;
+    for (let i = 0; i <= 24; i++) {
+      const angle = own + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * turn;
+      const spot = at(angle);
+      if (!grid.canTraverse(victim, spot)) continue;
+      open ??= spot;
+      if (taken.every((t) => apart(angle, t) >= gap * 0.85)) return spot;
+    }
+    return open ?? victim;
+  }
+
+  /** How many that go before it are within `room` px of a point. */
+  private crowd(creature: CreatureInstance, victimId: string, room: number, at: Point = creature): number {
+    if (room <= 0) return 0;
+    let count = 0;
+    for (const other of this.aheadOf(creature, victimId)) if (dist(other.x, other.y, at.x, at.y) < room) count++;
+    return count;
+  }
+
+  /** Steps a running creature aside from those that go before it, so a pack runs side by side and not as one. `dx`, `dy`: the step it just took. */
+  private partFrom(creature: CreatureInstance, victimId: string, grid: NavGrid, dx: number, dy: number): void {
+    const room = setting("creatureSpacing") * PART_SHARE;
+    if (room <= 0) return;
+    let x = 0, y = 0;
+    for (const other of this.aheadOf(creature, victimId)) {
+      const d = dist(other.x, other.y, creature.x, creature.y);
+      if (d >= room) continue;
+      // On the very same spot, the even ones go to one side of their way and the odd ones to the other.
+      const side = creature.id % 2 ? 1 : -1, step = Math.hypot(dx, dy) || 1;
+      const away = d < 1 ? { x: (-dy / step) * side, y: (dx / step) * side } : { x: (creature.x - other.x) / d, y: (creature.y - other.y) / d };
+      x += away.x * (room - d);
+      y += away.y * (room - d);
+    }
+    const push = Math.hypot(x, y);
+    if (push < 0.5) return;
+    const by = Math.min(PART_PX, push) / push;
+    const next = grid.step(creature, x * by, y * by);
+    if (next.x !== creature.x || next.y !== creature.y) this.registry.move(creature, next.x, next.y);
+  }
+
+  /** A clear place next to a creature that stands on another, still in sight of its victim; null when it has room, or there is none. */
+  private roomBeside(creature: CreatureInstance, victim: PlayerUnit, grid: NavGrid): Point | null {
+    const spacing = setting("creatureSpacing");
+    if (!this.crowd(creature, victim.id, creature.move ? spacing * 0.95 : spacing * CROWDED_SHARE)) return null;
+    // Across its line of fire first, then closer to the victim.
+    const across = Math.atan2(victim.y - creature.y, victim.x - creature.x) + Math.PI / 2;
+    for (const far of [spacing, spacing * 2]) {
+      for (const turn of [0, Math.PI, -Math.PI / 4, Math.PI * 1.25, -Math.PI / 2]) {
+        const spot = { x: creature.x + Math.cos(across + turn) * far, y: creature.y + Math.sin(across + turn) * far };
+        if (!this.crowd(creature, victim.id, spacing * 0.95, spot) && grid.canTraverse(creature, spot) && grid.lineOfSight(spot, victim)) return spot;
+      }
+    }
+    return null;
+  }
+
+  /** Runs to `goal`, its place by the victim. */
+  private chase(creature: CreatureInstance, template: CreatureTemplate, victim: PlayerUnit, goal: Point, now: number, dtMs: number): void {
     const combat = creature.combat;
     const entry = combat.threat.get(victim.id)!;
     const grid = this.world.grid(creature.map);
@@ -383,13 +536,22 @@ export class CreatureCombatSystem {
       return;
     }
 
-    const targetMoved = dist(combat.pathTargetX, combat.pathTargetY, victim.x, victim.y) > grid.tileW;
-    if ((!creature.move || targetMoved) && now - combat.lastRepathAt >= REPATH_MS) {
+    const holds = holdsAggro(creature);
+    const slack = holds ? Math.max(grid.tileW, dist(creature.x, creature.y, victim.x, victim.y) * HELD_REPATH_SHARE) : grid.tileW;
+    const targetMoved = dist(combat.pathTargetX, combat.pathTargetY, victim.x, victim.y) > slack;
+    const speed = chaseSpeedOf(template.move_speed_run);
+    if (dist(creature.x, creature.y, victim.x, victim.y) <= STRAIGHT_CHASE_PX && grid.canTraverse(creature, goal)) {
+      creature.move = { path: [{ x: goal.x, y: goal.y }], index: 0, speed, stuckTicks: creature.move?.stuckTicks ?? 0 };
+      combat.pathTargetX = victim.x;
+      combat.pathTargetY = victim.y;
+      entry.unreachableSince = null;
+    } else if ((!creature.move || targetMoved) && now - combat.lastRepathAt >= (creature.move || entry.unreachableSince != null ? REPATH_MS : TICK_MS)) {
       combat.lastRepathAt = now;
       combat.pathTargetX = victim.x;
       combat.pathTargetY = victim.y;
-      const ok = setDestination(creature, grid, victim, speedPxPerSec(template.move_speed_run), COMBAT_PATH_MAX_NODES);
+      const ok = setDestination(creature, grid, goal, speed, holds ? grid.width * grid.height : COMBAT_PATH_MAX_NODES);
       if (!ok) {
+        if (holds) combat.lastRepathAt = now + HELD_REPATH_FAILED_MS - REPATH_MS;
         entry.unreachableSince ??= now;
         this.dropIfUnreachable(creature, victim.id, now);
         return;
@@ -398,15 +560,22 @@ export class CreatureCombatSystem {
     }
 
     if (creature.move) {
-      creature.move.speed = speedPxPerSec(template.move_speed_run) * slowMultiplier(creature.auras, now);
-      const result = advance(creature, grid, dtMs, (x, y) => this.registry.move(creature, x, y));
+      creature.move.speed = speed * slowMultiplier(creature.auras, now);
+      const { x, y } = creature;
+      const result = advance(creature, grid, dtMs, (toX, toY) => this.registry.move(creature, toX, toY));
       if (result === "stuck") entry.unreachableSince ??= now;
-      if (dist(creature.x, creature.y, victim.x, victim.y) <= melee * 0.9) stop(creature);
+      if (creature.x !== x || creature.y !== y) {
+        combat.steppedAt = now;
+        this.partFrom(creature, victim.id, grid, creature.x - x, creature.y - y);
+      }
+      // Beside a victim that runs on, it is between two steps, not at a standstill.
+      if (result === "arrived" && now - combat.steppedAt < RUNNING_MS) creature.move = { path: [{ x: creature.x, y: creature.y }], index: 0, speed, stuckTicks: 0 };
     }
     this.dropIfUnreachable(creature, victim.id, now);
   }
 
   private dropIfUnreachable(creature: CreatureInstance, unitId: string, now: number): void {
+    if (holdsAggro(creature)) return;
     const entry = creature.combat.threat.get(unitId);
     if (entry?.unreachableSince != null && now - entry.unreachableSince >= UNREACHABLE_DROP_MS) {
       this.removeThreat(creature, unitId);
@@ -478,6 +647,7 @@ export class CreatureCombatSystem {
 
   evade(creature: CreatureInstance, now: number): void {
     this.cancelCast(creature, "interrupted");
+    this.putOut(creature);
     this.clearThreat(creature);
     if (hasAuras(creature.auras, now)) {
       clearAuras(creature.auras);
@@ -496,7 +666,7 @@ export class CreatureCombatSystem {
     const template = this.world.template(creature.templateId);
     const grid = this.world.grid(creature.map);
     const home = this.resetPoint(creature);
-    if (!template || !grid || !template.can_move || !setDestination(creature, grid, home, speedPxPerSec(template.move_speed_run), COMBAT_PATH_MAX_NODES)) {
+    if (!template || !grid || !template.can_move || !setDestination(creature, grid, home, chaseSpeedOf(template.move_speed_run), COMBAT_PATH_MAX_NODES)) {
       this.finishEvade(creature, now, true);
       return;
     }
@@ -697,7 +867,7 @@ export class CreatureCombatSystem {
   applyForwardedHit(creature: CreatureInstance, hit: ForwardedHit, now: number): { landed: boolean; killed: boolean } {
     if (creature.remote || creature.state === AIState.DEAD) return { landed: false, killed: false };
     if (hit.amount > 0 || !hit.spell) this.damageCreature(creature, hit.attackerId, Number(hit.amount) || 0, now, Number(hit.threatMultiplier) || 1, hit.textKind);
-    if (hit.spell && (creature.state as AIState) !== AIState.DEAD) this.applySpellToCreature(creature, hit.attackerId, hit.spell, now, hit.casterStat);
+    if (hit.spell) this.applySpellToCreature(creature, hit.attackerId, hit.spell, now, hit.casterStat);
     return { landed: true, killed: (creature.state as AIState) === AIState.DEAD };
   }
 
@@ -744,6 +914,7 @@ export class CreatureCombatSystem {
     if (creature.remote) return;
     // A cast cut short by death just stops; it is not reported as interrupted.
     this.cancelCast(creature, "failed");
+    this.putOut(creature);
     // Death abilities (e.g. a final explosion) fire before the threat table is gone.
     const lastVictim = creature.combat.threat.victimId ?? creature.combat.threat.top();
     creature.state = AIState.DEAD;
@@ -850,8 +1021,14 @@ export class CreatureCombatSystem {
       }
       return;
     }
-    if (creature.state === AIState.DEAD || creature.state === AIState.EVADING) return;
-    if (!Array.isArray(spell?.effects)) return;
+    if (creature.state === AIState.EVADING || !Array.isArray(spell?.effects)) return;
+    // The blow that killed it still shows: nothing else is put on a corpse.
+    if (creature.state === AIState.DEAD) {
+      let shown = false;
+      for (const effect of spell.effects) if (effect?.type === "visual") shown = applyVisual(creature.auras, spell.name, (Number(effect.duration) || 0) * 1000, now) || shown;
+      if (shown) this.world.onAurasChanged(creature);
+      return;
+    }
     const template = this.world.template(creature.templateId);
     if (!template) return;
     const immune = () => this.world.onCombatText({ creatureId: creature.id, targetId: creatureUnitId(creature.id), sourceId, kind: "immune", amount: 0 });
@@ -887,6 +1064,9 @@ export class CreatureCombatSystem {
           applySlow(creature.auras, `slow:${spell.name}`, Number(effect.value) || 1, durationMs, now);
           changed = true;
           break;
+        case "visual":
+          changed = applyVisual(creature.auras, spell.name, durationMs, now) || changed;
+          break;
         case "interrupt":
           if (this.interruptCreature(creature, durationMs > 0 ? durationMs : DEFAULT_LOCKOUT_MS, now, spell.name)) {
             this.world.onCombatText({ creatureId: creature.id, targetId: creatureUnitId(creature.id), sourceId, kind: "interrupted", amount: 0 });
@@ -898,7 +1078,7 @@ export class CreatureCombatSystem {
             break;
           }
           this.addThreat(creature, sourceId, 0, now);
-          creature.combat.threat.taunt(sourceId, now, durationMs > 0 ? durationMs : undefined);
+          creature.combat.threat.taunt(sourceId, now, durationMs > 0 ? durationMs : undefined, Number(effect.value) || 0);
           this.tag(creature, sourceId);
           this.enterCombat(creature, now);
           this.world.onStateChanged(creature);
@@ -974,8 +1154,18 @@ export class CreatureCombatSystem {
         markUsed(ability, creature.abilityStates, now, r);
         continue;
       }
+      const area = areaOf(ability);
+      if (area) {
+        const marks = this.markArea(creature, template, ability, spell, area, victim);
+        if (!marks.length) continue;
+        markUsed(ability, creature.abilityStates, now, r);
+        this.beginAreaCast(creature, ability, spell, area, marks, now, allowCastTime);
+        return true;
+      }
       const target = this.pickAbilityTarget(creature, template, ability, spell, victim);
       if (!target) continue;
+      // A slow swing at one who runs never lands: it waits until they stand.
+      if (allowCastTime && Number(spell.cast_time) > 0 && target.kind === "player" && target.id === victim?.id && now - creature.combat.victimMovedAt < RUNNING_MS && this.abilityRangePx(ability, spell, template) <= meleeRangePx(template)) continue;
       markUsed(ability, creature.abilityStates, now, r);
       this.beginCast(creature, ability, spell, target, now, allowCastTime);
       return true;
@@ -992,8 +1182,14 @@ export class CreatureCombatSystem {
       if (ability.trigger !== trigger || this.world.rng() * 100 >= ability.chance_pct) continue;
       const spell = this.world.spell(ability.spell_id);
       if (!spell) continue;
+      const area = areaOf(ability);
+      if (area) {
+        const marks = this.markArea(creature, template, ability, spell, area, victim);
+        if (marks.length) this.landArea(creature, ability, spell, area, marks, now);
+        continue;
+      }
       const target = this.pickAbilityTarget(creature, template, ability, spell, victim);
-      if (target) this.resolveSpell(creature, spell, target, now);
+      if (target) this.resolveSpell(creature, spell, target, now, powerOf(ability));
     }
   }
 
@@ -1052,7 +1248,7 @@ export class CreatureCombatSystem {
     const targetPos = this.targetPosition(target);
     if (targetPos) creature.dir = directionFor(targetPos.x - creature.x, targetPos.y - creature.y, creature.dir);
     if (castMs <= 0) {
-      this.resolveSpell(creature, spell, target, now);
+      this.resolveSpell(creature, spell, target, now, powerOf(ability));
       return;
     }
     stop(creature);
@@ -1097,11 +1293,148 @@ export class CreatureCombatSystem {
     }
     creature.casting = null;
     this.world.onCastEnd(creature, cast.spellName, "success");
-    this.resolveSpell(creature, spell, cast.target, now);
+    if (cast.area && ability) this.landArea(creature, ability, spell, cast.area.area, cast.area.marks, now);
+    else this.resolveSpell(creature, spell, cast.target, now, powerOf(ability));
   }
 
-  /** Apply a creature spell: direct damage/heal (single target or AoE) plus effects. */
-  resolveSpell(creature: CreatureInstance, spell: SpellData, target: CastTarget, now: number): void {
+  // ----------------------------------------------------------- marked ground
+
+  /** Where an ability's area will lie: at the creature, or at (for a cone or a line, towards) the players its target mode picks. None when there is no one to pick. */
+  private markArea(creature: CreatureInstance, template: CreatureTemplate, ability: CreatureAbility, spell: SpellData, area: AbilityArea, victim: PlayerUnit | null): AreaMark[] {
+    if (ability.target_mode === "self") return [{ x: creature.x, y: creature.y, angle: 0, follows: null }];
+    const range = this.abilityRangePx(ability, spell, template);
+    const away = (p: PlayerUnit) => dist(creature.x, creature.y, p.x, p.y);
+    const near = [...creature.combat.threat.units()]
+      .map((id) => this.world.getPlayer(id))
+      .filter((p): p is PlayerUnit => !!p && p.alive && p.map === creature.map && sameLayer(creature, p) && away(p) <= range);
+    const some = (list: PlayerUnit[]) => {
+      const left = [...list], picked: PlayerUnit[] = [];
+      while (left.length && picked.length < ability.area_count) picked.push(...left.splice(Math.floor(this.world.rng() * left.length), 1));
+      return picked;
+    };
+    let chosen: PlayerUnit[];
+    switch (ability.target_mode) {
+      case "all": chosen = near; break;
+      case "random": chosen = some(near); break;
+      case "random_not_top": chosen = some(near.filter((p) => p.id !== creature.combat.threat.victimId)); break;
+      case "farthest": chosen = near.sort((a, b) => away(b) - away(a)).slice(0, ability.area_count); break;
+      default: chosen = near.filter((p) => p.id === victim?.id);
+    }
+    const aimed = isAimed(area.shape);
+    return chosen.map((p) => ({
+      x: aimed ? creature.x : p.x,
+      y: aimed ? creature.y : p.y,
+      angle: aimed ? Math.atan2(p.y - creature.y, p.x - creature.x) : 0,
+      follows: ability.area_follows ? p.id : null,
+    }));
+  }
+
+  private beginAreaCast(creature: CreatureInstance, ability: CreatureAbility, spell: SpellData, area: AbilityArea, marks: AreaMark[], now: number, allowCastTime: boolean): void {
+    const castMs = allowCastTime ? Math.max(0, (Number(spell.cast_time) || 0) * 1000) : 0;
+    if (isAimed(area.shape)) creature.dir = directionFor(Math.cos(marks[0].angle), Math.sin(marks[0].angle), creature.dir);
+    if (castMs <= 0) return this.landArea(creature, ability, spell, area, marks, now);
+    stop(creature);
+    creature.casting = {
+      abilityId: ability.id,
+      spellId: ability.spell_id,
+      spellName: spell.name,
+      target: { kind: "creature", id: String(creature.id) },
+      startedAt: now,
+      endsAt: now + castMs,
+      interruptible: ability.interruptible,
+      area: { area, marks, warning: ability.warning },
+    };
+    this.world.onCastStart(creature);
+  }
+
+  /** The mark where it is now: with its player, when it follows one who is still there. */
+  private markNow(creature: CreatureInstance, area: AbilityArea, mark: AreaMark): AreaMark {
+    const p = mark.follows ? this.world.getPlayer(mark.follows) : null;
+    if (!p || p.map !== creature.map) return mark;
+    return isAimed(area.shape) ? { ...mark, angle: Math.atan2(p.y - creature.y, p.x - creature.x) } : { ...mark, x: p.x, y: p.y };
+  }
+
+  private standingIn(creature: CreatureInstance, area: AbilityArea, mark: AreaMark): PlayerUnit[] {
+    const grid = this.world.grid(creature.map);
+    return this.world
+      .playersNear(creature.map, mark.x, mark.y, area.size + area.width)
+      .filter((p) => p.alive && !p.gmHidden && !p.stealthed && sameLayer(creature, p) && inArea(area, mark, p, grid));
+  }
+
+  /** Hits everyone on the marked ground, and leaves it burning when the ability says so. Marks that lie still hit no one twice; those that follow their players add up, so the players spread out. */
+  private landArea(creature: CreatureInstance, ability: CreatureAbility, spell: SpellData, area: AbilityArea, marks: AreaMark[], now: number): void {
+    const at = marks.map((mark) => this.markNow(creature, area, mark));
+    const hit = new Set<string>();
+    const effects = Array.isArray(spell.effects) ? spell.effects : [];
+    for (const mark of at) {
+      const inside = this.standingIn(creature, area, mark);
+      const share = area.shape === "share" ? Math.max(1, inside.length) : 1;
+      for (const p of inside) {
+        if (!ability.area_follows && hit.has(p.id)) continue;
+        hit.add(p.id);
+        this.hurt(creature, p, (ability.area_health_pct > 0 ? (p.maxHealth * ability.area_health_pct) / 100 : this.spellDamage(creature, spell) * powerOf(ability)) / share, now);
+        if (effects.length) this.world.applySpellEffectsToPlayer(creature, p.id, scaleSpellDamage(spell, powerOf(ability)));
+      }
+    }
+    if (ability.area_lasts_ms <= 0 || creature.state === AIState.DEAD) return;
+    for (const mark of at) {
+      const ground: BurningGround = {
+        ...mark, follows: null, id: ++this.lastGround, area, abilityId: ability.id, spellName: spell.name, tickPct: ability.area_tick_pct,
+        tickMs: ability.area_tick_ms, nextTickAt: now + ability.area_tick_ms, endsAt: now + ability.area_lasts_ms,
+      };
+      (creature.burning ??= []).push(ground);
+      this.world.onBurningGround?.(creature, ground, false);
+    }
+  }
+
+  private lastGround = 0;
+
+  private tickBurning(creature: CreatureInstance, now: number): void {
+    const hit = new Set<string>();
+    for (const ground of creature.burning ?? []) {
+      if (now < ground.nextTickAt || now > ground.endsAt + ground.tickMs) continue;
+      ground.nextTickAt += ground.tickMs;
+      for (const p of this.standingIn(creature, ground.area, ground)) {
+        // (pools that overlap do not add up)
+        if (hit.has(p.id)) continue;
+        hit.add(p.id);
+        this.hurt(creature, p, (p.maxHealth * ground.tickPct) / 100, now);
+      }
+      if (now < ground.endsAt) this.world.onBurningGround?.(creature, ground, false);
+    }
+    const over = creature.burning?.filter((ground) => now >= ground.endsAt) ?? [];
+    if (!over.length) return;
+    for (const ground of over) this.world.onBurningGround?.(creature, ground, true);
+    creature.burning = creature.burning!.filter((ground) => now < ground.endsAt);
+    if (!creature.burning.length) delete creature.burning;
+  }
+
+  /** The ground a creature left burning goes out with its fight. */
+  private putOut(creature: CreatureInstance): void {
+    for (const ground of creature.burning ?? []) this.world.onBurningGround?.(creature, ground, true);
+    delete creature.burning;
+  }
+
+  private hurt(creature: CreatureInstance, p: PlayerUnit, amount: number, now: number): void {
+    this.addThreat(creature, p.id, 0, now);
+    this.world.markPlayerInCombat(p.id);
+    if (amount > 0) this.world.damagePlayer(creature, p.id, Math.max(1, Math.round(amount)), "hit");
+  }
+
+  /** What a creature's spell deals or heals: its own amount, and between the two game settings more for each level above 1. */
+  private levelBonus(creature: CreatureInstance): number {
+    const low = Math.max(0, Number(setting("creatureSpellLevelMin")) || 0);
+    const high = Math.max(low, Number(setting("creatureSpellLevelMax")) || 0);
+    return Math.round((low + this.world.rng() * (high - low)) * (creature.level - 1));
+  }
+
+  private spellDamage(creature: CreatureInstance, spell: SpellData): number {
+    const base = Number(spell.damage) || 0;
+    return base > 0 ? (base + this.levelBonus(creature)) * (creature.damageMult ?? 1) : 0;
+  }
+
+  /** Apply a creature spell: direct damage/heal (single target or AoE) plus effects, at `power` times its own strength. */
+  resolveSpell(creature: CreatureInstance, spell: SpellData, target: CastTarget, now: number, power = 1): void {
     this.world.onSpellLaunch?.(creature, spell, target);
 
     const targetPos = this.targetPosition(target);
@@ -1111,22 +1444,19 @@ export class CreatureCombatSystem {
     if (travelMs > 0) {
       this.world.later!(travelMs, () => {
         if (creature.state === AIState.EVADING) return;
-        this.applySpell(creature, spell, target, Date.now());
+        this.applySpell(creature, spell, target, Date.now(), power);
       });
       return;
     }
-    this.applySpell(creature, spell, target, now);
+    this.applySpell(creature, spell, target, now, power);
   }
 
   /** Lands a creature spell on its target(s). */
-  private applySpell(creature: CreatureInstance, spell: SpellData, target: CastTarget, now: number): void {
+  private applySpell(creature: CreatureInstance, spell: SpellData, target: CastTarget, now: number, power: number): void {
     const r = this.world.rng;
     const base = Number(spell.damage) || 0;
     const radius = Number(spell.aoe_radius) || 0;
-    // Per level above 1, a creature spell adds between the two game settings to its own damage or heal.
-    const low = Math.max(0, Number(setting("creatureSpellLevelMin")) || 0);
-    const high = Math.max(low, Number(setting("creatureSpellLevelMax")) || 0);
-    const levelBonus = () => Math.round((low + r() * (high - low)) * (creature.level - 1));
+    const levelBonus = () => this.levelBonus(creature);
     const source = creatureUnitId(creature.id);
     const effects = Array.isArray(spell.effects) ? spell.effects : [];
 
@@ -1147,12 +1477,17 @@ export class CreatureCombatSystem {
           this.world.onCombatText({ creatureId: creature.id, targetId: v.id, sourceId: source, kind: "resist", amount: 0 });
           continue;
         }
+        // Avoidance and armor do against a creature's hit what they do against a player's.
+        if (base > 0 && r() * 100 < v.dodgePct) {
+          this.world.onCombatText({ creatureId: creature.id, targetId: v.id, sourceId: source, kind: "dodge", amount: 0 });
+          continue;
+        }
         if (base > 0) {
           const crit = r() * 100 < CREATURE_SPELL_CRIT_PCT;
-          const amount = Math.max(1, Math.round((base + levelBonus()) * (crit ? SPELL_CRIT_MULTIPLIER : 1) * (creature.damageMult ?? 1)));
+          const amount = Math.max(1, Math.round((base + levelBonus()) * (crit ? SPELL_CRIT_MULTIPLIER : 1) * (creature.damageMult ?? 1) * power * (1 - playerArmorReduction(v.armorPct))));
           this.world.damagePlayer(creature, v.id, amount, crit ? "crit" : "hit");
         }
-        if (effects.length) this.world.applySpellEffectsToPlayer(creature, v.id, spell);
+        if (effects.length) this.world.applySpellEffectsToPlayer(creature, v.id, scaleSpellDamage(spell, power));
       }
       return;
     }
@@ -1162,10 +1497,10 @@ export class CreatureCombatSystem {
     const allies = radius > 0
       ? this.registry.queryRadius(primary.map, primary.x, primary.y, radius).filter((c) => c.state !== AIState.DEAD && c.layerId === creature.layerId)
       : [primary];
-    // Friendly effects only (HoTs); hostile effects are meant for players.
-    const friendly = effects.filter((e) => e?.type === "heal_over_time");
+    // Friendly effects only (heals over time, and particles); hostile effects are meant for players.
+    const friendly = effects.filter((e) => e?.type === "heal_over_time" || e?.type === "visual");
     for (const ally of allies) {
-      if (base < 0) this.healCreature(ally, Math.abs(base) + levelBonus(), source);
+      if (base < 0) this.healCreature(ally, Math.round((Math.abs(base) + levelBonus()) * power), source);
       if (friendly.length) this.applySpellToCreature(ally, source, { ...spell, effects: friendly }, now);
     }
   }

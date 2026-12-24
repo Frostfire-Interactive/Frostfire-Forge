@@ -564,7 +564,7 @@ test("a claimed hand-over is written with its grant id, and one written before i
 
 test("a picked-up hand-over is written with its grant id, and one written before is not written again", async () => {
   const t = asker({ ok: true, item: { item: "Bone", quantity: 1, map: "main.json", x: 1, y: 2 }, grantId: "b:61" });
-  expect(await t.helpers.pickupLootHere(t.me, "loot_1")).toEqual({ added: true });
+  expect(await t.helpers.pickupLootHere(t.me, "loot_1")).toEqual({ added: true, item: { itemName: "Bone", quantity: 1 } });
   expect(t.committed).toEqual(["Zed+Bonex1"]);
   // Guard: recordGrantWrite in pickupLootHere.
   expect(await t.helpers.pickupLootHere(t.me, "loot_1")).toEqual({ added: false });

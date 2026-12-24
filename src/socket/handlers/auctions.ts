@@ -3,9 +3,10 @@ import auctions, { type AuctionRow } from "../../systems/auctions";
 import { currentRules, timeBand, unitWorth } from "../../systems/auctionrules";
 import { coinsOf } from "../../systems/currency";
 import { readNpcList } from "../../systems/npcStreaming";
+import { npcSpot } from "../../systems/npcwalk";
 import { Events, listener } from "../../systems/events";
 import { packetManager, type AuctionView } from "../packet_manager";
-import { NPC_INTERACT_RADIUS, isQuestRateLimited, isTrading, sendBelongingsOf, sendMailNoticeTo, sendPacket, subscriptionLocked } from "../receiver";
+import { isQuestRateLimited, isTrading, npcReach, sendBelongingsOf, sendMailNoticeTo, sendPacket, subscriptionLocked } from "../receiver";
 import type { PacketContext } from "./context";
 
 // The auction house, used through an auctioneer NPC (systems/auctions.ts keeps the listings).
@@ -29,8 +30,9 @@ function cannotAuction(who: any, npc: Npc | undefined): string | null {
   if (who.isDead || who.isGhost) return "You cannot use the auction house while dead.";
   const pos = who.location?.position;
   // Not within reach, which is also what a position that cannot be read comes to.
-  const near = !!pos && Math.hypot(Number(pos.x) - Number(npc!.position?.x), Number(pos.y) - Number(npc!.position?.y)) <= NPC_INTERACT_RADIUS;
-  if (mapName(who.location?.map) !== mapName(npc!.map) || !near) return "You are too far from the auctioneer.";
+  const there = npcSpot(npc!);
+  const near = !!pos && Math.hypot(Number(pos.x) - there.x, Number(pos.y) - there.y) <= npcReach();
+  if (mapName(who.location?.map) !== there.map || !near) return "You are too far from the auctioneer.";
   return null;
 }
 

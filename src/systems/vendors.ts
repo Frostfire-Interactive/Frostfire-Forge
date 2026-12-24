@@ -5,6 +5,7 @@ import bags from "./bags";
 import { isKept, isSellable } from "./consumables";
 import currency, { CURRENCY_LIMITS, coinsOf, coinsWorth } from "./currency";
 import inventory, { wearable } from "./inventory";
+import { npcSpot } from "./npcwalk";
 import { inUse } from "./spare";
 
 /** How far (px) a player may stand from a vendor and still deal with it. The reach of talking to an NPC. */
@@ -125,8 +126,9 @@ export function cannotShop(player: Shopper, npc: Npc | null | undefined): string
   if (player.isDead || player.isGhost) return "You cannot trade with a vendor while dead.";
   const here = placeOf(player);
   // Not within reach, which is also what a position that cannot be read comes to.
-  const near = Math.hypot(here.x - Number(npc.position?.x), here.y - Number(npc.position?.y)) <= VENDOR_RANGE;
-  if (here.map !== mapName(npc.map) || !near) return "You are too far from that vendor.";
+  const there = npcSpot(npc);
+  const near = Math.hypot(here.x - there.x, here.y - there.y) <= VENDOR_RANGE;
+  if (here.map !== there.map || !near) return "You are too far from that vendor.";
   return null;
 }
 

@@ -197,18 +197,23 @@ describe("NPCs by map and kept map markers (a crowd of logins does not go over e
     expect(await markers.markersFor("hero", "Overworld.json")).toEqual(plain);
   });
 
-  test("a map's markers are worked out once, and again for a new list, new warps or a new layout", () => {
+  test("a map's markers are worked out once, and again for a new list or new warps", () => {
     const warps = [{ map: "house_1", position: { x: 100, y: 100 }, size: { width: 32, height: 32 } }] as any;
     const outdoors = (map: string) => map === "overworld";
     const first = keptMapMarkers("overworld", LIST, warps, outdoors);
     expect(first).toEqual(mapMarkers("overworld", LIST, warps, outdoors));
     expect(first.length).toBeGreaterThan(0);
-    expect(keptMapMarkers("overworld.json", LIST, warps, outdoors, null)).toBe(first);
+    expect(keptMapMarkers("overworld.json", LIST, warps, outdoors)).toBe(first);
     expect(keptMapMarkers("overworld", [...LIST], warps, outdoors)).not.toBe(first);
     expect(keptMapMarkers("overworld", LIST, [...warps], outdoors)).not.toBe(first);
-    const sections = [{ x: 0, y: 0, width: 10, height: 10 }];
-    const sectioned = keptMapMarkers("overworld", LIST, warps, outdoors, { sections, tileWidth: 32, tileHeight: 32 });
-    // A layout built again around the same sections is the same layout.
-    expect(keptMapMarkers("overworld", LIST, warps, outdoors, { sections, tileWidth: 32, tileHeight: 32 })).toBe(sectioned);
+    expect(keptMapMarkers("overworld", LIST, warps, outdoors, [])).not.toBe(first);
+  });
+
+  test("a world marks the portals that lead to a dungeon, by name; other portals and a dungeon's own map mark none", () => {
+    const portal = (over: any) => ({ name: "The Sunken Kiln", kind: "dungeon", dungeonId: 1, mirror: false, target: null, layer: null, position: { x: 100, y: 200 }, size: { width: 32, height: 32 }, ...over });
+    const portals = [portal({}), portal({ name: "Unlinked", dungeonId: null }), portal({ name: "Teleport", kind: "teleport", dungeonId: null, target: { map: "overworld", x: 1, y: 2 } })];
+    const outdoors = (map: string) => map === "overworld";
+    expect(mapMarkers("overworld.json", [], [], outdoors, portals as any)).toEqual([{ kind: "dungeon", x: 116, y: 216, name: "The Sunken Kiln" }]);
+    expect(mapMarkers("dungeon_kiln", [], [], outdoors, portals as any)).toEqual([]);
   });
 });

@@ -103,12 +103,17 @@ export class ThreatTable {
     return best;
   }
 
-  taunt(unitId: string, now: number, durationMs = TAUNT_DURATION_MS): void {
-    const topId = this.top();
-    const topThreat = topId ? this.threatOf(topId) : 0;
+  /**
+   * Holds the creature on a unit for a while. The unit's threat goes up to the highest any other unit has, plus `leadPct`
+   * percent, so it keeps the creature for a time after. The lead is over the others, never over its own: it does not
+   * grow with every taunt.
+   */
+  taunt(unitId: string, now: number, durationMs = TAUNT_DURATION_MS, leadPct = 0): void {
+    let others = 0;
+    for (const [id, e] of this.entries) if (id !== unitId && e.threat > others) others = e.threat;
     this.add(unitId, 0, now);
     const entry = this.entries.get(unitId)!;
-    entry.threat = Math.max(entry.threat, topThreat);
+    entry.threat = Math.max(entry.threat, others * (1 + Math.max(0, leadPct) / 100));
     this.tauntedBy = unitId;
     this.tauntUntil = now + durationMs;
     this.victimId = unitId;
@@ -208,6 +213,11 @@ export function createCombatState(): CreatureCombatState {
     lastRepathAt: 0,
     pathTargetX: 0,
     pathTargetY: 0,
+    seenVictimId: null,
+    seenVictimX: 0,
+    seenVictimY: 0,
+    victimMovedAt: 0,
+    steppedAt: 0,
     corpseUntil: 0,
     tapper: null,
   };

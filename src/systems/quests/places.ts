@@ -1,5 +1,6 @@
 import { find, npcLinksForQuest } from "./definitions";
 import { getCachedLog } from "./log";
+import { walkPartAt } from "../../modules/worldmaps";
 
 /**
  * Where a tracked quest sends the player, for the quest markers on the minimap, the world map and the game screen:
@@ -15,6 +16,8 @@ export interface QuestPlace {
   radius: number | null;
   /** Set when the place is where an NPC stands: it shows its own mark over its head, so the game screen does not mark it while it is in view. */
   npcId?: number;
+  /** The part of its world's open ground it is in (modules/walkparts.ts), when that is known: a warp that comes out in another one does not lead to it. */
+  part?: number;
 }
 
 export interface QuestPlaces {
@@ -100,6 +103,15 @@ export function questPlaces(quest: Quest, enderIds: readonly number[], npcs: rea
   };
 }
 
+/** The same places, each with the part of its world it is in. */
+export function withParts(quest: QuestPlaces, partAt: typeof walkPartAt = walkPartAt): QuestPlaces {
+  const mark = (place: QuestPlace): QuestPlace => {
+    const part = place.x === null || place.y === null ? null : partAt(place.map, place.x, place.y);
+    return part === null ? place : { ...place, part };
+  };
+  return { ...quest, objectives: quest.objectives.map((o) => ({ ...o, places: o.places.map(mark) })), turnIn: quest.turnIn.map(mark) };
+}
+
 /** The places of the quests asked for that are in the player's log; others are left out. Read from the live NPC list and spawns, so editor changes show at the next ask. */
 export async function placesForPlayer(username: string, questIds: readonly number[]): Promise<QuestPlaces[]> {
   const logged = getCachedLog(username);
@@ -111,5 +123,5 @@ export async function placesForPlayer(username: string, questIds: readonly numbe
   const [{ readNpcList }, { spawner }] = await Promise.all([import("../npcStreaming"), import("../creatures")]);
   const npcs = await readNpcList();
   const spawns: PlaceSpawn[] = [...spawner.spawnPoints()];
-  return quests.map((quest) => questPlaces(quest, npcLinksForQuest(quest.id).enders, npcs, spawns));
+  return quests.map((quest) => withParts(questPlaces(quest, npcLinksForQuest(quest.id).enders, npcs, spawns)));
 }

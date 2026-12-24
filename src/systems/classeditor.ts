@@ -22,6 +22,7 @@ export const NUMBER_FIELDS: Record<(typeof STAT_COLUMNS)[number], NumberRule> = 
   max_health: { label: "Health", min: 1, max: 100000, hint: "The health a new character starts with, and its most at level 1." },
   max_stamina: { label: "Stamina", min: 0, max: 100000, hint: "The stamina a new character starts with, and its most at level 1." },
   stat_damage: { label: "Damage", min: 0, max: 10000, hint: "Added to the damage of every hit and every damaging spell." },
+  stat_healing: { label: "Healing", min: 0, max: 10000, hint: "Added to every healing spell. Damage adds nothing to heals." },
   stat_armor: { label: "Armor", min: 0, max: 10000, hint: "Takes away from the damage the character is dealt." },
   stat_critical_chance: { label: "Critical chance", min: 0, max: 100, hint: "Percent chance that a hit is critical." },
   stat_critical_damage: { label: "Critical damage", min: 0, max: 1000, hint: "Percent added to the damage of a critical hit." },

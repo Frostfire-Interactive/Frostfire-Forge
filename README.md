@@ -344,6 +344,16 @@ bun setup-production
 </details>
 
 <details>
+<summary><strong>Change Time of Day</strong></summary>
+
+```bash
+/time [21:30 | 9pm | day | night | reset]
+```
+- **Permission**: `admin.time` | `admin.*`
+- Changes the time of day for every player on every map, until it is reset or the server restarts. With nothing after it, tells the time.
+</details>
+
+<details>
 <summary><strong>Reload Map</strong></summary>
 
 ```bash

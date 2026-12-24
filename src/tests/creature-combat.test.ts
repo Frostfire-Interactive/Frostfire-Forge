@@ -15,7 +15,7 @@ const { CreatureCombatSystem, UNREACHABLE_DROP_MS, meleeRangePx } = await import
 const { CreatureRegistry } = await import("../systems/creatures/registry");
 const { NavGrid, FOOT_H } = await import("../systems/creatures/navgrid");
 const { normalizeTemplate, normalizeSpawn } = await import("../systems/creatures/repository");
-const { CreatureFlags, yards } = await import("../systems/creatures/constants");
+const { CreatureFlags, chaseSpeedOf, yards } = await import("../systems/creatures/constants");
 const { createAuras } = await import("../systems/creatures/auras");
 const { loadGameSettings } = await import("../systems/gamesettings/store");
 
@@ -62,6 +62,24 @@ describe("threat table", () => {
     expect(t.selectVictim(2000, () => true)).toBe("tank");
     t.add("dps", 1000, 4100);
     expect(t.selectVictim(4100, () => true)).toBe("dps");
+  });
+
+  test("a taunt's lead keeps the creature after it ends, and does not grow with every taunt", () => {
+    const t = new ThreatTable();
+    t.add("dps", 500, 0);
+    t.add("tank", 50, 0);
+    t.taunt("tank", 1000, 3000, 50);
+    expect(t.threatOf("tank")).toBe(750);
+    t.add("dps", 300, 5000);
+    expect(t.selectVictim(5000, () => true)).toBe("tank");
+    t.taunt("tank", 9000, 3000, 50);
+    expect(t.threatOf("tank")).toBe(1200);
+    t.taunt("tank", 17000, 3000, 50);
+    expect(t.threatOf("tank")).toBe(1200);
+    // Another tank takes the creature over with a taunt of its own.
+    t.taunt("second", 25000, 3000, 50);
+    expect(t.threatOf("second")).toBe(1800);
+    expect(t.selectVictim(29000, () => true)).toBe("second");
   });
 
   test("removing the victim or ineligible units picks the next highest", () => {
@@ -326,6 +344,112 @@ describe("creature combat engine", () => {
     expect(events.dazed).toEqual([]);
   });
 
+  /** A player on foot runs straight away from a creature for 12 s; how often it hit them, and how close it got. */
+  const runAway = () => {
+    const ctx = setup({ flags: CreatureFlags.NO_LEASH }, new NavGrid(200, 30, T, T, new Uint8Array(200 * 30)));
+    ctx.spells.set(5, { id: 5, name: "slash", type: "spell", damage: 5, range: 0, cast_time: 0, effects: [] });
+    ctx.abilities.set(1, [{ id: 1, template_id: 1, spell_id: 5, trigger: "combat_timer", trigger_value: 0, initial_cd_min_ms: 0, initial_cd_max_ms: 0, cooldown_min_ms: 1500, cooldown_max_ms: 1500, chance_pct: 100, target_mode: "current", max_range: 0, interruptible: false, priority: 1 }]);
+    const c = makeCreature(1, tile(5, 10).x, tile(5, 10).y);
+    ctx.registry.add(c);
+    const p = ctx.addPlayer("p", tile(9, 10), { health: 1e6 });
+    ctx.system.damageCreature(c, "p", 1, 0);
+    let nearest = Infinity;
+    for (let now = 100; now <= 12_000; now += 100) {
+      p.x += 18;
+      ctx.system.tick(c, now, 100);
+      nearest = Math.min(nearest, Math.hypot(p.x - c.x, p.y - c.y));
+    }
+    return { hits: ctx.events.damage.length, nearest };
+  };
+
+  test("a player running straight away is caught and hit, unless the chase speed setting is off", async () => {
+    const melee = meleeRangePx(normalizeTemplate({ id: 1, name: "x" }));
+    const caught = runAway();
+    expect(caught.nearest).toBeLessThanOrEqual(melee);
+    expect(caught.hits).toBeGreaterThanOrEqual(4);
+    try {
+      await loadGameSettings({ read: async () => [{ setting_key: "creatureChaseSpeed", value: "0", updated_by: null, updated_at: 0 }] });
+      expect(runAway().hits).toBe(0);
+    } finally {
+      await loadGameSettings({ read: async () => [] });
+    }
+  });
+
+  /** Creatures from one spot fight a player who runs 6 s to the right and then stands still for 4 s. */
+  const pack = (count: number, templateOver: any = {}, spellOver: any = {}) => {
+    const ctx = setup({ flags: CreatureFlags.NO_LEASH, ...templateOver }, new NavGrid(200, 30, T, T, new Uint8Array(200 * 30)));
+    ctx.spells.set(5, { id: 5, name: "slash", type: "spell", damage: 5, range: 0, cast_time: 0, effects: [], ...spellOver });
+    ctx.abilities.set(1, [{ id: 1, template_id: 1, spell_id: 5, trigger: "combat_timer", trigger_value: 0, initial_cd_min_ms: 0, initial_cd_max_ms: 0, cooldown_min_ms: 1500, cooldown_max_ms: 1500, chance_pct: 100, target_mode: "current", max_range: 0, interruptible: false, priority: 1 }]);
+    const creatures = Array.from({ length: count }, (_, i) => makeCreature(i + 1, tile(5, 10).x, tile(5, 10).y));
+    const p = ctx.addPlayer("p", tile(9, 10), { health: 1e6 });
+    for (const c of creatures) {
+      ctx.registry.add(c);
+      ctx.system.damageCreature(c, "p", 1, 0);
+    }
+    const apart = () => Math.min(...creatures.flatMap((a, i) => creatures.slice(i + 1).map((b) => Math.hypot(a.x - b.x, a.y - b.y))));
+    const pauses = creatures.map(() => 0);
+    let caughtAt = 0;
+    const tickAll = (now: number) => creatures.forEach((c) => ctx.system.tick(c, now, 100));
+    for (let now = 100; now <= 6000; now += 100) {
+      p.x += 18;
+      tickAll(now);
+      if (!caughtAt && creatures.every((c) => Math.hypot(p.x - c.x, p.y - c.y) <= 40)) caughtAt = now;
+      else if (caughtAt) creatures.forEach((c, i) => { if (!c.move) pauses[i]!++; });
+    }
+    const running = apart();
+    const castsRunning = ctx.events.casts.length;
+    for (let now = 6100; now <= 10_000; now += 100) tickAll(now);
+    const at = creatures.map((c) => ({ x: c.x, y: c.y }));
+    for (let now = 10_100; now <= 11_000; now += 100) tickAll(now);
+    return { ...ctx, creatures, p, caughtAt, pauses, running, standing: apart(), castsRunning, settled: creatures.every((c, i) => c.x === at[i]!.x && c.y === at[i]!.y && !c.move) };
+  };
+
+  test("beside a running player a creature runs on without a stop", () => {
+    const { caughtAt, pauses } = pack(1);
+    expect(caughtAt).toBeGreaterThan(0);
+    expect(pauses).toEqual([0]);
+  });
+
+  test("a pack on one player spreads out round them, running and standing, and then holds still", async () => {
+    const melee = meleeRangePx(normalizeTemplate({ id: 1, name: "x" }));
+    const four = pack(4);
+    expect(four.caughtAt).toBeGreaterThan(0);
+    expect(four.running).toBeGreaterThan(14);
+    expect(four.standing).toBeGreaterThan(20);
+    expect(four.settled).toBe(true);
+    for (const c of four.creatures) expect(Math.hypot(c.x - four.p.x, c.y - four.p.y)).toBeLessThanOrEqual(melee);
+    try {
+      await loadGameSettings({ read: async () => [{ setting_key: "creatureSpacing", value: "0", updated_by: null, updated_at: 0 }] });
+      expect(pack(4).standing).toBeLessThan(1);
+    } finally {
+      await loadGameSettings({ read: async () => [] });
+    }
+  });
+
+  test("creatures that shoot step out of one another's place", () => {
+    const shooters = pack(3, { ranged: 1 }, { range: 320 });
+    expect(shooters.standing).toBeGreaterThan(20);
+    expect(shooters.settled).toBe(true);
+  });
+
+  test("a slow swing waits until the player stands still", () => {
+    const { castsRunning, events } = pack(1, {}, { cast_time: 1.5 });
+    expect(castsRunning).toBe(0);
+    expect(events.damage.length).toBeGreaterThanOrEqual(1);
+  });
+
+  test("a creature keeps a faster run speed of its own, follows the players' walk speed, and without one stays put", async () => {
+    expect(chaseSpeedOf(7)).toBeCloseTo(225);
+    expect(chaseSpeedOf(14)).toBeCloseTo(360);
+    expect(chaseSpeedOf(0)).toBe(0);
+    try {
+      await loadGameSettings({ read: async () => [{ setting_key: "walkSpeed", value: "300", updated_by: null, updated_at: 0 }] });
+      expect(chaseSpeedOf(7)).toBeCloseTo(375);
+    } finally {
+      await loadGameSettings({ read: async () => [] });
+    }
+  });
+
   test("leashing past the range evades: immune, returns home, full health", () => {
     const { registry, system, addPlayer, events } = setup({ leash_override: 10 });
     const home = tile(10, 10);
@@ -381,6 +505,80 @@ describe("creature combat engine", () => {
     run(system, c, UNREACHABLE_DROP_MS, UNREACHABLE_DROP_MS + 1000);
     expect(c.state).not.toBe("combat");
     expect(system.isInCombatWith("p")).toBe(false);
+  });
+
+  describe("in a dungeon copy", () => {
+    const wall = () => {
+      const walls = new Uint8Array(60 * 30);
+      for (let y = 0; y < 30; y++) walls[y * 60 + 20] = 1;
+      return new NavGrid(60, 30, T, T, walls);
+    };
+    const inCopy = (c: any) => Object.assign(c, { map: "crypt~a" });
+
+    test("no leash: it chases far past its range and stays hurt", () => {
+      const { registry, system, addPlayer } = setup({ leash_override: 5 });
+      const c = inCopy(makeCreature(1, tile(3, 10).x, tile(3, 10).y, { health: 40 }));
+      registry.add(c);
+      const p = addPlayer("p", tile(4, 10), { map: "crypt~a" });
+      system.damageCreature(c, "p", 1, 0);
+      p.x = tile(55, 10).x;
+      run(system, c, 100, 20000);
+      expect(c.state).toBe("combat");
+      expect(Math.hypot(c.x - p.x, c.y - p.y)).toBeLessThan(yards(6));
+      expect(c.health).toBeLessThan(c.maxHealth);
+    });
+
+    test("a player it cannot reach is kept, and fought once there is a way", () => {
+      const { registry, system, addPlayer } = setup({ ranged: false }, wall());
+      const c = inCopy(makeCreature(1, tile(10, 10).x, tile(10, 10).y));
+      registry.add(c);
+      const p = addPlayer("p", tile(25, 10), { map: "crypt~a" });
+      system.damageCreature(c, "p", 1, 0);
+      run(system, c, 100, UNREACHABLE_DROP_MS * 4);
+      expect(c.state).toBe("combat");
+      expect(system.isInCombatWith("p")).toBe(true);
+      p.x = tile(18, 10).x;
+      run(system, c, UNREACHABLE_DROP_MS * 4 + 100, UNREACHABLE_DROP_MS * 6);
+      expect(Math.hypot(c.x - p.x, c.y - p.y)).toBeLessThan(yards(6));
+    });
+
+    test("one it cannot reach is passed over for one it can, and still kept", () => {
+      const { registry, system, addPlayer } = setup({ ranged: false }, wall());
+      const c = inCopy(makeCreature(1, tile(10, 10).x, tile(10, 10).y));
+      registry.add(c);
+      addPlayer("away", tile(25, 10), { map: "crypt~a" });
+      addPlayer("near", tile(14, 10), { map: "crypt~a" });
+      system.damageCreature(c, "away", 20, 0);
+      system.damageCreature(c, "near", 1, 0);
+      run(system, c, 100, UNREACHABLE_DROP_MS + 1000);
+      expect(c.combat.threat.victimId).toBe("near");
+      expect(c.combat.threat.has("away")).toBe(true);
+      // It looks for a way to the other now and then, and spends nearly all its time on the one in reach.
+      let onNear = 0, ticks = 0;
+      for (let now = UNREACHABLE_DROP_MS + 1100; now <= UNREACHABLE_DROP_MS * 6; now += 100) {
+        system.tick(c, now, 100);
+        ticks++;
+        if (c.combat.threat.victimId === "near") onNear++;
+      }
+      expect(onNear / ticks).toBeGreaterThan(0.85);
+      expect(onNear).toBeLessThan(ticks);
+    });
+
+    test("it resets once everyone it fights is dead or gone", () => {
+      const { registry, system, addPlayer } = setup();
+      const c = inCopy(makeCreature(1, tile(10, 10).x, tile(10, 10).y));
+      registry.add(c);
+      const a = addPlayer("a", tile(11, 10), { map: "crypt~a" });
+      const b = addPlayer("b", tile(11, 11), { map: "crypt~a" });
+      system.damageCreature(c, "a", 1, 0);
+      system.damageCreature(c, "b", 1, 0);
+      a.alive = false;
+      run(system, c, 100, 300);
+      expect(c.state).toBe("combat");
+      b.map = "main";
+      run(system, c, 400, 500);
+      expect(c.state).not.toBe("combat");
+    });
   });
 
   test("dead or departed players leave the table; empty table evades", () => {
@@ -893,6 +1091,42 @@ describe("creature casting", () => {
     expect(hit(2)).toBe(plain * 2);
   });
 
+  describe("a creature's hit and the one it lands on", () => {
+    const hit = (player: any = {}, abilityOver: any = {}, roll = 0.5) => {
+      const ctx = setup({ stance: "neutral" });
+      ctx.spells.set(100, { ...spell(), effects: [{ type: "damage_over_time", value: 10, duration: 6, interval: 2 }] });
+      ctx.abilities.set(1, [ability(abilityOver)]);
+      const c = makeCreature(1, tile(10, 10).x, tile(10, 10).y, { health: 1000, maxHealth: 1000 });
+      ctx.registry.add(c);
+      ctx.addPlayer("p", tile(14, 10), player);
+      ctx.setRoll(roll);
+      ctx.system.damageCreature(c, "p", 1, 0);
+      run(ctx.system, c, 100, 2100);
+      return { amount: ctx.events.damage.find((d: any) => d.playerId === "p")?.amount as number | undefined, texts: ctx.events.texts.map((t: any) => t.kind), effects: ctx.events.playerEffects.length };
+    };
+
+    test("armor takes its percent off, up to 75", () => {
+      const plain = hit().amount!;
+      expect(hit({ armorPct: 50 }).amount).toBe(Math.round(plain * 0.5));
+      expect(hit({ armorPct: 200 }).amount).toBe(Math.round(plain * 0.25));
+    });
+
+    test("avoidance is the chance that it misses, effects and all", () => {
+      const missed = hit({ dodgePct: 60 });
+      expect(missed.amount).toBeUndefined();
+      expect(missed.effects).toBe(0);
+      expect(missed.texts).toContain("dodge");
+      expect(hit({ dodgePct: 40 }).amount).toBe(hit().amount);
+    });
+
+    test("an ability's damage percent makes the same spell hit harder or softer", () => {
+      const plain = hit().amount!;
+      expect(hit({}, { damage_pct: 100 }).amount).toBe(plain);
+      expect(hit({}, { damage_pct: 300 }).amount).toBe(plain * 3);
+      expect(hit({}, { damage_pct: 50 }).amount).toBe(Math.round(plain / 2));
+    });
+  });
+
   test("a creature spell adds the per level damage from the game settings", async () => {
     const hit = async (low: string, high: string, roll: number) => {
       await loadGameSettings({ read: async () => [
@@ -1065,6 +1299,8 @@ describe("player effects on creatures", () => {
     system.tick(c, 300);
     expect(c.combat.threat.victimId).toBe("tank");
     expect(c.combat.threat.threatOf("tank")).toBe(500);
+    system.applySpellToCreature(c, "tank", { name: "taunt", effects: [{ type: "taunt", value: 50, duration: 3 }] } as any, 400);
+    expect(c.combat.threat.threatOf("tank")).toBe(750);
 
     const immune = setup({ stance: "neutral", flags: CreatureFlags.NO_TAUNT });
     const c2 = makeCreature(1, tile(10, 10).x, tile(10, 10).y);

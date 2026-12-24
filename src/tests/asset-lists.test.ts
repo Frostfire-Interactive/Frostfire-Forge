@@ -15,7 +15,7 @@ let reportsInsertId = true;
 
 const NUMBERED = ["npcs", "mounts", "items"];
 const WHOLE = ["size", "lifetime", "visible", "amount", "interval", "affected_by_weather", "zIndex", "static_light", "affected_by_time", "hidden", "quest_giver"];
-const FRACTION = ["opacity", "staggertime", "glow_intensity", "glow_radius", "brightness"];
+const FRACTION = ["opacity", "staggertime", "glow_intensity", "glow_radius", "brightness", "flicker", "ground_light", "fade_in"];
 
 /** A value as a column keeps it. */
 function kept(column: string, value: any): any {
@@ -163,7 +163,7 @@ const SMOKE = {
   name: "smoke", size: 5, color: "grey", lifetime: 2000, opacity: 0.4, visible: true, gravity: { x: 0, y: 0 }, localposition: { x: 0, y: 0 },
   velocity: { x: 0, y: -0.5 }, interval: 300, amount: 2, staggertime: 0.5, spread: { x: 6, y: 1 }, currentLife: null, initialVelocity: null,
   weather: "none", affected_by_weather: false, zIndex: 0, glow_intensity: 0, glow_radius: 0, static_light: false, brightness: 1,
-  affected_by_time: true, time_on: "18:00", time_off: "06:00", image: "puff.png", blend: "normal",
+  affected_by_time: true, time_on: "18:00", time_off: "06:00", image: "puff.png", blend: "normal", color_end: null, size_end: 0, flicker: 0, ground_light: 0, fade_in: 0.4,
 };
 /** A particle as the particle editor sends it: pairs as "x,y" text. */
 const sent = (over: Row = {}) => ({

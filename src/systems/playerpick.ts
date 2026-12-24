@@ -1,6 +1,11 @@
+import { bodySizeOf } from "./bodysize";
+
 const BODY = { halfWidth: 12, up: 18, down: 21 };
 
-type Placed = { id: string; location: { position: { x: number; y: number } } };
+/** Where the soles are, in px under a player's spot (playersize.ts on the client): /zoom draws a body about them. */
+const SOLES = 19;
+
+type Placed = { id: string; bodySize?: unknown; location: { position: { x: number; y: number } } };
 
 export function pickPlayerAt<T extends Placed>(players: T[], x: number, y: number, range: number, viewerId: string): T | null {
   let top: T | null = null;
@@ -11,8 +16,10 @@ export function pickPlayerAt<T extends Placed>(players: T[], x: number, y: numbe
   for (const p of players) {
     const px = Number(p.location.position.x);
     const py = Number(p.location.position.y);
-    const dx = px - x;
-    const dy = py - y;
+    // The pointer on the body as drawn: one drawn large takes a click anywhere on it, a small one as any other.
+    const size = Math.max(1, bodySizeOf(p.bodySize) ?? 1);
+    const dx = (px - x) / size;
+    const dy = (py + SOLES - y) / size - SOLES;
     if (!(Math.abs(dx) < range && Math.abs(dy) < range)) continue;
     const distSq = dx * dx + dy * dy;
     if (distSq < nearestDistSq) {

@@ -636,7 +636,7 @@ const castEnd = receiverSource.indexOf("/** Breaks a player's cast home", castSt
 if (castStart < 0 || castEnd < 0) throw new Error("castGather was not found in socket/receiver.ts");
 const castGatherOf = new Function(
   `"use strict";\n${new Bun.Transpiler({ loader: "ts" }).transformSync(
-    `function make({ gathering, tell, playerCache, playSteps, stepHooks, listener, Events, playerEditor, sendBelongingsOf, showXp, skillMessage, sendProfessionsOf }: any) {\n${receiverSource.slice(castStart, castEnd)}\nreturn castGather; }`,
+    `function make({ sendPacket, itemsReceived, gathering, tell, playerCache, playSteps, stepHooks, listener, Events, playerEditor, sendBelongingsOf, showXp, skillMessage, sendProfessionsOf }: any) {\n${receiverSource.slice(castStart, castEnd)}\nreturn castGather; }`,
   )}\nreturn make;`,
 )();
 
@@ -651,6 +651,8 @@ function casting(start: any, finish: any, broken = false, missed = false) {
       finishGather: async (...args: any[]) => (asked.push(["finish", ...args]), finish),
     },
     tell: (_who: any, message: string) => { if (message) sent.push(message); },
+    itemsReceived: async (items: any[]) => items.map((item) => `got ${item.quantity} ${item.itemName}`),
+    sendPacket: (_wt: any, packets: string[]) => { sent.push(...packets); },
     playerCache: { get: () => caster },
     stepHooks: {},
     playSteps: async (_hooks: any, player: any, steps: any[], target: any) => (asked.push(["steps", steps.length, target]), broken ? null : { player, failed: missed }),
@@ -677,7 +679,7 @@ test("castGather checks the start and the end of the cast through the gathering 
     ["gather", { player: won.caster, item: "Gem", quantity: 1 }],
     ["activity", { player: won.caster, activity: "Gathering", profession: null, items: began.attempt.gives }],
   ]);
-  expect(won.sent).toEqual(["bags"]);
+  expect(won.sent).toEqual(["got 3 Copper Ore", "got 1 Gem", "bags"]);
   const refused = casting({ ok: false, reason: REASONS.far, message: "Too far." }, null);
   await refused.cast();
   expect(refused.asked).toEqual([["start", "21", 9201]]);
@@ -706,7 +708,7 @@ test("castGather finishes a try whose timing bar was missed as one that failed, 
 test("castGather shows all that came of it, and a try that failed counts for nothing", async () => {
   const all = casting(began, done({ messages: ["Well done.", "Your Pick broke."], written: { skill: { profession: "Mining", skill: 11 }, xp: { amount: 5 }, broke: { item: "Pick", slot: "weapon" } } }));
   await all.cast();
-  expect(all.sent).toEqual(["Well done.", "Your Pick broke.", "worn weapon null", "bags", "xp 5 null", "skill 11", "professions"]);
+  expect(all.sent).toEqual(["Well done.", "Your Pick broke.", "got 3 Copper Ore", "got 1 Gem", "worn weapon null", "bags", "xp 5 null", "skill 11", "professions"]);
   expect(all.emitted.at(-1)).toEqual(["unequip", { player: all.caster, slot: "weapon" }]);
   const failed = casting({ ...began, attempt: { ...attempt, gives: [], failed: true } }, done({ messages: ["It slipped."] }));
   await failed.cast();

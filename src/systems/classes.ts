@@ -19,6 +19,7 @@ export interface CharacterClass {
   max_health: number;
   max_stamina: number;
   stat_damage: number;
+  stat_healing: number;
   stat_armor: number;
   stat_critical_chance: number;
   stat_critical_damage: number;
@@ -28,7 +29,7 @@ export interface CharacterClass {
 }
 
 /** The base stats a class sets, as the stats table names them. */
-export const STAT_COLUMNS = ["max_health", "max_stamina", "stat_damage", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance"] as const;
+export const STAT_COLUMNS = ["max_health", "max_stamina", "stat_damage", "stat_healing", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance"] as const;
 
 const sqlite = (): boolean => (process.env.DATABASE_ENGINE || "mysql") === "sqlite";
 
@@ -65,6 +66,7 @@ function toClass(row: any): CharacterClass {
     max_health: Number(row.max_health) || 0,
     max_stamina: Number(row.max_stamina) || 0,
     stat_damage: Number(row.stat_damage) || 0,
+    stat_healing: Number(row.stat_healing) || 0,
     stat_armor: Number(row.stat_armor) || 0,
     stat_critical_chance: Number(row.stat_critical_chance) || 0,
     stat_critical_damage: Number(row.stat_critical_damage) || 0,

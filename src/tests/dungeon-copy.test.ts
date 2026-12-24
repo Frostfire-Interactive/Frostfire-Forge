@@ -4,9 +4,10 @@ import { databaseModule } from "./setup";
 mock.module("../controllers/sqldatabase", () => databaseModule({ default: async () => [] }));
 mock.module("../config/settings.json", () => ({ default: { creatures: {} }, creatures: {} }));
 
-const { cloneMapEntries } = await import("../systems/dungeons/mapclone");
+const { clearedPortals, cloneMapEntries } = await import("../systems/dungeons/mapclone");
 const { TEARDOWN_ORDER, closeCopy } = await import("../systems/dungeons/teardown");
-const { copyInstances, scaleSpellDamage, bossCount } = await import("../systems/creatures/copyspawn");
+const { copyInstances, scaleSpellDamage, bossCount, bossSpots } = await import("../systems/creatures/copyspawn");
+const DEAD = (await import("../systems/creatures/types")).AIState.DEAD;
 const { computeMaxHealth } = await import("../systems/creatures/spawner");
 const { normalizeSpawn, normalizeTemplate, normalizeSpawnPool } = await import("../systems/creatures/repository");
 const { scaledMaxHealth } = await import("../systems/dungeons/rules");
@@ -43,6 +44,20 @@ describe("cloneMapEntries", () => {
       const { props } = cloneMapEntries("crypt", key, [tplMap], [tpl]);
       expect(portalsFrom(props.dungeonPortals).find((p) => p.name === "Gate (return)")).toEqual(exit as any);
     }
+  });
+
+  test("a way out that opens when the dungeon is cleared is not in a new copy, and is there once it is cleared", () => {
+    const [p] = tplProps.dungeonPortals, out: any = { ...p, name: "Last door", kind: "dungeon", dungeonId: null, mirror: true, target: null, whenCleared: true };
+    const named = (portals: unknown) => (Array.isArray(portals) ? portals : Object.values(portals as object)).map((q: any) => q.name);
+    for (const list of [[p, out], { p, "Last door": out }]) {
+      const { props } = cloneMapEntries("crypt", "crypt~a1", [tplMap], [{ ...tplProps, dungeonPortals: list as any }]);
+      expect(named(props.dungeonPortals)).toEqual(["p"]);
+      const cleared = clearedPortals(props.dungeonPortals, list);
+      expect(named(cleared)).toEqual(["p", "Last door"]);
+      expect(named(clearedPortals(cleared, list))).toEqual(["p", "Last door"]);
+    }
+    expect(clearedPortals([p], [p])).toBeNull();
+    expect(clearedPortals(undefined, null)).toBeNull();
   });
 
   test("a missing template throws", () => {
@@ -90,6 +105,20 @@ describe("copyInstances", () => {
       { health: 1, damage: 1 }, ids, { pools: new Map([[9, pool]]), r: () => 0 },
     );
     expect(inst.map((i) => i.templateId)).toEqual([2, 1]);
+  });
+
+  test("a dungeon's bosses are told with where they stand and their heads, and one killed in the copy as dead", () => {
+    const templates = new Map([[1, template()], [2, template({ id: 2, name: "Old King", rank: "boss", sprite_type: "animated" })]]);
+    const spawns = [spawn(1, "crypt"), spawn(2, "crypt", { template_id: 2 }), spawn(3, "crypt.json", { template_id: 2 }), spawn(4, "other", { template_id: 2 })];
+    const inst = copyInstances(spawns, templates, "crypt", "crypt~a1", { health: 1, damage: 1 }, ids);
+    const spots = (inside: any) => bossSpots(spawns, templates, "crypt", inside, () => ({ head: "h", helmet: null, body: "b", chest: "c" }));
+    expect(spots(inst)[0]).toEqual({ name: "Old King", x: 102, y: 200, dead: false, sprite: { type: "animated", head: "h", helmet: null, body: null } });
+    expect(spots(inst).map((b) => [b.x, b.dead])).toEqual([[102, false], [103, false]]);
+    // one lies dead, then its corpse is gone
+    expect(spots(inst.map((c) => (c.copySpawnId === 3 ? { ...c, state: DEAD } : c))).map((b) => b.dead)).toEqual([false, true]);
+    expect(spots(inst.filter((c) => c.copySpawnId !== 2 && c.copySpawnId !== 3)).map((b) => b.dead)).toEqual([true, true]);
+    // the dungeon's own map, not a copy
+    expect(spots(null).map((b) => b.dead)).toEqual([false, false]);
   });
 
   test("bossCount counts boss rank", () => {

@@ -22,6 +22,13 @@ export interface CreatureSlow {
   expiresAt: number;
 }
 
+/** Particles only, from a "visual" effect: shown on the creature, with no icon and no effect on it. */
+export interface CreatureVisual {
+  id: string;
+  spell: string;
+  expiresAt: number;
+}
+
 export interface CreatureAuras {
   dots: CreatureDot[];
   stunUntil: number;
@@ -30,10 +37,11 @@ export interface CreatureAuras {
   slows: CreatureSlow[];
   castLockoutUntil: number;
   lockoutSpell: string;
+  visuals: CreatureVisual[];
 }
 
 export function createAuras(): CreatureAuras {
-  return { dots: [], stunUntil: 0, stunSpell: "", slows: [], castLockoutUntil: 0, lockoutSpell: "" };
+  return { dots: [], stunUntil: 0, stunSpell: "", slows: [], castLockoutUntil: 0, lockoutSpell: "", visuals: [] };
 }
 
 export function clearAuras(auras: CreatureAuras): void {
@@ -43,10 +51,20 @@ export function clearAuras(auras: CreatureAuras): void {
   auras.stunSpell = "";
   auras.castLockoutUntil = 0;
   auras.lockoutSpell = "";
+  auras.visuals.length = 0;
 }
 
 export function hasAuras(auras: CreatureAuras, now: number): boolean {
-  return auras.dots.length > 0 || auras.slows.some((s) => s.expiresAt > now) || auras.stunUntil > now || auras.castLockoutUntil > now;
+  return auras.dots.length > 0 || auras.slows.some((s) => s.expiresAt > now) || auras.stunUntil > now || auras.castLockoutUntil > now
+    || auras.visuals.some((v) => v.expiresAt > now);
+}
+
+/** Shows a spell's particles on the creature for a while; the same spell again starts the time over. */
+export function applyVisual(auras: CreatureAuras, spellName: string, durationMs: number, now: number): boolean {
+  if (!(durationMs > 0)) return false;
+  auras.visuals = auras.visuals.filter((v) => v.expiresAt > now && v.spell !== spellName);
+  auras.visuals.push({ id: `visual:${spellName}`, spell: spellName, expiresAt: now + durationMs });
+  return true;
 }
 
 /** Apply or refresh a DoT/HoT. Refreshing keeps the tick schedule; stackable DoTs gain a stack. */
@@ -131,18 +149,20 @@ export function isCastLockedOut(auras: CreatureAuras, now: number): boolean {
 
 export interface AuraPayload {
   id: string;
-  kind: "dot" | "hot" | "stun" | "slow" | "lockout";
+  kind: "dot" | "hot" | "stun" | "slow" | "lockout" | "visual";
   /** Spell name the client uses to look up the icon ("" when unknown). */
   spell: string;
   /** Debuffs get a red border on the client, buffs (HoTs) a blue one. */
   debuff: boolean;
   /** Icon URL, filled in by the caller that knows the spell data. */
   icon: string | null;
+  /** Names of the particles shown on the creature while it lasts (the client has them from SPELL_PARTICLES). */
+  particles?: string[];
   remainingMs: number;
   stacks: number;
 }
 
-export type AuraState = Omit<AuraPayload, "icon" | "remainingMs"> & { expiresAt: number };
+export type AuraState = Omit<AuraPayload, "icon" | "particles" | "remainingMs"> & { expiresAt: number };
 
 export function aurasState(auras: CreatureAuras, now: number): AuraState[] {
   const out: AuraState[] = [];
@@ -155,14 +175,30 @@ export function aurasState(auras: CreatureAuras, now: number): AuraState[] {
     if (s.expiresAt > now) out.push({ id: s.id, kind: "slow", spell: s.id.replace(/^slow:/, ""), debuff: true, expiresAt: s.expiresAt, stacks: 1 });
   }
   if (auras.castLockoutUntil > now) out.push({ id: "lockout", kind: "lockout", spell: auras.lockoutSpell, debuff: true, expiresAt: auras.castLockoutUntil, stacks: 1 });
+  for (const v of auras.visuals) if (v.expiresAt > now) out.push({ id: v.id, kind: "visual", spell: v.spell, debuff: false, expiresAt: v.expiresAt, stacks: 1 });
   return out;
 }
 
+/** What a spell looks like on a creature: its icon, and the particles its effect of a kind shows. */
+export interface AuraLooks {
+  icon: (spell: string) => string | null;
+  particles: (spell: string, kind: AuraPayload["kind"]) => string[] | undefined;
+}
+const PLAIN: AuraLooks = { icon: () => null, particles: () => undefined };
+
+/** The type of spell effect each kind of aura comes from. */
+export const AURA_EFFECT: Record<AuraPayload["kind"], string> = {
+  dot: "damage_over_time", hot: "heal_over_time", stun: "stun", slow: "slow", lockout: "interrupt", visual: "visual",
+};
+
 /** The client's view of aura states at `now`. */
-export function auraStatePayload(states: readonly AuraState[], now: number, iconFor: (spell: string) => string | null = () => null): AuraPayload[] {
-  return states.map(({ expiresAt, ...a }) => ({ ...a, remainingMs: Math.max(0, expiresAt - now), icon: a.spell ? iconFor(a.spell) : null }));
+export function auraStatePayload(states: readonly AuraState[], now: number, looks: AuraLooks = PLAIN): AuraPayload[] {
+  return states.map(({ expiresAt, ...a }) => {
+    const particles = a.spell ? looks.particles(a.spell, a.kind) : undefined;
+    return { ...a, remainingMs: Math.max(0, expiresAt - now), icon: a.spell ? looks.icon(a.spell) : null, ...(particles ? { particles } : {}) };
+  });
 }
 
-export function aurasPayload(auras: CreatureAuras, now: number, iconFor: (spell: string) => string | null = () => null): AuraPayload[] {
-  return auraStatePayload(aurasState(auras, now), now, iconFor);
+export function aurasPayload(auras: CreatureAuras, now: number, looks: AuraLooks = PLAIN): AuraPayload[] {
+  return auraStatePayload(aurasState(auras, now), now, looks);
 }

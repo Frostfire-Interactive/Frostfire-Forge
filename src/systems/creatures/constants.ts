@@ -1,4 +1,5 @@
 import * as settings from "../../config/settings.json";
+import { MAX_MOVE_SPEED } from "../gamesettings/registry";
 import { setting } from "../gamesettings/store";
 
 const cfg: Record<string, any> = (settings as any)?.creatures || {};
@@ -14,6 +15,12 @@ export const MAX_POOL_SPACING_YD = 50;
 export const PLAYER_RUN_PX_PER_SEC = 180;
 export const WOW_RUN_YD_PER_SEC = 7;
 export const speedPxPerSec = (ydPerSec: number): number => (ydPerSec * PLAYER_RUN_PX_PER_SEC) / WOW_RUN_YD_PER_SEC;
+
+/** How fast (px a second) a creature chases: its own run speed, or the least the game settings hold every creature to. One with no run speed stays put. */
+export function chaseSpeedOf(ydPerSec: number): number {
+  if (!(ydPerSec > 0)) return 0;
+  return Math.max(speedPxPerSec(ydPerSec), Math.min(MAX_MOVE_SPEED, setting("walkSpeed") * setting("creatureChaseSpeed")));
+}
 
 /** Wander pauses between moves (WoW random-movement idle window). */
 export const WANDER_WAIT_MIN_MS = 3000;

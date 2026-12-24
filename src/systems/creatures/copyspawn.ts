@@ -79,3 +79,23 @@ export function bossCount(instances: CreatureInstance[], templates: Map<number, 
   for (const c of instances) if (templates.get(c.templateId)?.rank === "boss") n++;
   return n;
 }
+
+/** A boss of a dungeon, for its world map: where it stands (map px), whether it is dead, and the sprites its head is drawn from. */
+export interface BossSpot { name: string; x: number; y: number; dead: boolean; sprite: { type: string; head: unknown; helmet: unknown; body: unknown } | null }
+
+/**
+ * The bosses of a dungeon's map. `inside` are the creatures of the copy the map is shown for: a boss that is not among
+ * them, or lies dead, is dead. Without it (the map itself, not a copy) all of them live.
+ */
+export function bossSpots(spawns: CreatureSpawn[], templates: Map<number, CreatureTemplate>, map: string, inside: Iterable<CreatureInstance> | null, layersOf: (templateId: number) => any): BossSpot[] {
+  const living = inside && new Set([...inside].filter((c) => c.state !== AIState.DEAD).map((c) => c.copySpawnId));
+  return spawns.flatMap((spawn) => {
+    const t = bare(spawn.map) === bare(map) ? templates.get(spawn.template_id) : undefined;
+    if (t?.rank !== "boss") return [];
+    const layers = layersOf(t.id);
+    return [{
+      name: t.name, x: spawn.x, y: spawn.y, dead: living !== null && !living.has(spawn.id),
+      sprite: layers ? { type: t.sprite_type, head: layers.head ?? null, helmet: layers.helmet ?? null, body: t.sprite_type === "static" ? layers.body ?? null : null } : null,
+    }];
+  });
+}

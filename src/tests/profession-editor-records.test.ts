@@ -58,7 +58,7 @@ const { stationKinds } = await import("../systems/stationkinds");
 const { DEFAULT_GAINS, DEFAULT_RANKS } = await import("../systems/skillrules");
 
 
-const COLUMNS = ["name", "quality", "type", "description", "icon", "stat_armor", "stat_damage", "stat_critical_chance", "stat_critical_damage", "stat_health", "stat_stamina", "stat_avoidance", "level_requirement", "equipable", "equipment_slot", "sell_price", "buy_price", "restore_health", "restore_stamina", "no_combat", "teleports_home", "soulbound", "sprite_sheet", "binding", "sellable", "teaches_recipe"];
+const COLUMNS = ["name", "quality", "type", "description", "icon", "stat_armor", "stat_damage", "stat_healing", "stat_critical_chance", "stat_critical_damage", "stat_health", "stat_stamina", "stat_avoidance", "level_requirement", "equipable", "equipment_slot", "sell_price", "buy_price", "restore_health", "restore_stamina", "no_combat", "teleports_home", "soulbound", "sprite_sheet", "binding", "sellable", "teaches_recipe"];
 const admin = { username: "maker", isAdmin: true };
 const npcs: any[] = [];
 const maps: any[] = [];

@@ -2,7 +2,7 @@ import query from "../../controllers/sqldatabase";
 import log from "../../modules/logger";
 import { tableCache } from "../../services/datacache";
 import { DEFAULT_MULTIPLIERS, PORTAL_COLOR_PATTERN, type DungeonDef, type DungeonSize } from "./types";
-import { templateOf } from "./copykey";
+import { isCopyKey, templateOf } from "./copykey";
 
 const SIZES: DungeonSize[] = [5, 10, 20];
 
@@ -111,3 +111,8 @@ export const dungeonDefs = {
         return true;
     },
 };
+
+/** The name a dungeon goes by, for a player in a copy of its map; null on any other map. */
+export async function dungeonTitle(map: string): Promise<string | null> {
+    return isCopyKey(map) ? (await dungeonDefs.byMap(map))?.name || null : null;
+}

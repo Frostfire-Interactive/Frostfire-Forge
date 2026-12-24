@@ -39,7 +39,6 @@ import type { LinkTransport } from "./linktransport";
 import { MapCatalogue, extentOf, takeInMap, type MapExtent } from "./maps";
 import { pinMapWithSnapshots, unpinMap } from "./pin";
 import { NodeDeath } from "./nodedeath";
-import type { ClusterDebugSource } from "./nodedebug";
 import { LoopLagMeter, NodeRegistry, type LoadReport, type NodeInfo } from "./nodes";
 import { peerNews } from "./peernews";
 import { PlayerLocks, characterLockKeys } from "./playerlock";
@@ -732,20 +731,6 @@ export function clusterBus(): ClusterBus | null {
 /** The player directory, or null outside cluster mode. */
 export function clusterDirectory(): PlayerDirectory | null {
   return running?.directory ?? null;
-}
-
-/** What the admin's CLUSTER_DEBUG answer is built from (cluster/nodedebug.ts): this node's own memory, read-only. Null outside cluster mode. */
-export function clusterDebugSource(): ClusterDebugSource | null {
-  const node = running;
-  if (!node) return null;
-  return {
-    self: () => node.self,
-    ownersOf: (map) => node.blocks.ownersOf(map),
-    epochOf: (map) => node.blocks.epochOf(map),
-    extentOf: (map) => node.blocks.extentOf(map),
-    blockOf: (map, x, y) => node.blocks.blockOf(map, x, y),
-    givenAway: (map, bx, by) => node.mover?.givenAway(map, bx, by) ?? false,
-  };
 }
 
 /** When this run of the node started (its announcement's startedAt), or null outside cluster mode. */

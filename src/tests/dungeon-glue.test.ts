@@ -487,8 +487,8 @@ describe("editorRefusedInCopy", () => {
 describe("copyKilled", () => {
     function clearSetup(living: number) {
         const book = memoryCopyBook();
-        const dropped: string[] = [];
-        return { book, dropped, deps: { book, livingBosses: () => living, dropChests: (key: string) => { dropped.push(key); } } };
+        const dropped: string[] = [], opened: string[] = [];
+        return { book, dropped, opened, deps: { book, livingBosses: () => living, dropChests: (key: string) => { dropped.push(key); }, openWaysOut: async (key: string) => { opened.push(key); } } };
     }
 
     test("the last boss drops the copy's chests, once", async () => {
@@ -501,6 +501,18 @@ describe("copyKilled", () => {
         await living.book.put(record());
         await copyKilled(living.deps, "crypt~a", "boss");
         expect(living.dropped).toEqual([]);
+    });
+
+    test("the last boss opens the ways out that wait for it, once; one that is not the last opens none", async () => {
+        const last = clearSetup(0);
+        await last.book.put(record({ bossTotal: 2 }));
+        await copyKilled(last.deps, "crypt~a.json", "boss");
+        await copyKilled(last.deps, "crypt~a", "boss");
+        expect(last.opened).toEqual(["crypt~a"]);
+        const living = clearSetup(1);
+        await living.book.put(record());
+        await copyKilled(living.deps, "crypt~a", "boss");
+        expect(living.opened).toEqual([]);
     });
 
     test("the last boss clears the copy", async () => {

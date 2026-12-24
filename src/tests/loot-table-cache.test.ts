@@ -98,7 +98,7 @@ const stored = () =>
   [...tablesTable].sort((a, b) => b.id - a.id).map((table) => ({
     id: table.id,
     name: table.name,
-    created_at: table.created_at,
+    created_at: table.created_at, gear_min: table.gear_min ?? 0,
     items: itemsTable
       .filter((item) => item.loot_table_id === table.id)
       .sort((a, b) => a.id - b.id)
@@ -228,8 +228,8 @@ describe("a loot table change is written to the database, then to the tables hel
     expect(answer).toBeTruthy();
     expect(writes()).toEqual([[INSERT_TABLE, ["Ember Spiders"]]]);
 
-    expect((await lootTable.list())[0]).toEqual({ id: 100, name: "Ember Spiders", created_at: "2026-10-05 12:00:00", items: [] });
-    expect(await lootTable.get(100)).toEqual({ id: 100, name: "Ember Spiders", created_at: "2026-10-05 12:00:00", items: [] });
+    expect((await lootTable.list())[0]).toEqual({ id: 100, name: "Ember Spiders", created_at: "2026-10-05 12:00:00", gear_min: 0, items: [] });
+    expect(await lootTable.get(100)).toEqual({ id: 100, name: "Ember Spiders", created_at: "2026-10-05 12:00:00", gear_min: 0, items: [] });
     expect(await lootTable.list()).toEqual(stored());
     // The date is the database's own, so the tables were read again, once.
     expect(reads()).toEqual(LOAD);
@@ -432,7 +432,7 @@ describe("a loot table write the database refused", () => {
     failing = /^DELETE FROM loot_tables/;
     await expect(lootTable.delete(3)).rejects.toThrow("connection lost");
     failing = null;
-    expect(await lootTable.get(3)).toEqual({ id: 3, name: "Bandit Camp", created_at: "2026-01-01 09:00:00", items: [] });
+    expect(await lootTable.get(3)).toEqual({ id: 3, name: "Bandit Camp", created_at: "2026-01-01 09:00:00", gear_min: 0, items: [] });
   });
 
   test("while the database cannot be read either, a read fails rather than answer from before; the first that can, reads it", async () => {

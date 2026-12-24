@@ -4,10 +4,12 @@ import { databaseModule, standInFor } from "./setup";
 // Rows the mocked database returns for loot_table_items, and what was written.
 let tableItems: any[] = [];
 let written: any[][] = [];
+/** How many pieces of gear the table promises, as its row has it. */
+let gearMin: number | undefined;
 
 mock.module("../controllers/sqldatabase", () => databaseModule({
   default: async (sql: string, params: any[] = []) => {
-    if (sql.startsWith("SELECT * FROM loot_tables")) return [{ id: 1, name: "Wolf drops", created_at: null }];
+    if (sql.startsWith("SELECT * FROM loot_tables")) return [{ id: 1, name: "Wolf drops", created_at: null, gear_min: gearMin }];
     if (sql.startsWith("SELECT * FROM loot_table_items")) return tableItems;
     if (sql.startsWith("INSERT INTO loot_table_items") || sql.startsWith("UPDATE loot_table_items")) written.push(params);
     return [];
@@ -15,7 +17,7 @@ mock.module("../controllers/sqldatabase", () => databaseModule({
 }));
 mock.module("../services/assetCache", () => ({
   // The quest definitions call onChange as they load: a file loaded later is handed this stand-in (mock.module outlives its file).
-  default: { get: async () => [{ name: "Wolf Pelt", quality: "common", icon: "pelt" }], onChange: () => () => {} },
+  default: { get: async () => [{ name: "Wolf Pelt", quality: "common", icon: "pelt" }, { name: "Iron Helm", type: "equipment", equipment_slot: "helmet" }, { name: "Iron Boots", type: "equipment", equipment_slot: "boots" }, { name: "Big Bag", type: "equipment", equipment_slot: "bag", bag_slots: 8 }], onChange: () => () => {} },
 }));
 await standInFor("../modules/spriteSheetManager", () => ({ getIconUrl: (name: string | null) => (name ? `icon:${name}` : null) }));
 
@@ -30,6 +32,7 @@ beforeEach(clearCaches);
 afterEach(() => {
   tableItems = [];
   written = [];
+  gearMin = undefined;
   mock.restore();
 });
 
@@ -66,6 +69,42 @@ describe("drop chance", () => {
     const random = spyOn(Math, "random").mockReturnValue(0.999);
     expect((await lootTable.roll(1)).length).toBe(2);
     random.mockRestore();
+  });
+});
+
+describe("the gear a table promises", () => {
+  const item = (item_name: string, drop_chance: number) => ({ ...row(drop_chance), item_name });
+  const names = async () => (await lootTable.roll(1)).map((r) => r.itemName);
+
+  test("a roll whose chances gave none still holds one, drawn by how likely each is", async () => {
+    gearMin = 1;
+    tableItems = [item("Wolf Pelt", 100), item("Big Bag", 50), item("Iron Helm", 10), item("Iron Boots", 30)];
+    const random = spyOn(Math, "random").mockReturnValue(0.999);
+    expect(await names()).toEqual(["Wolf Pelt", "Iron Boots"]);
+    // Every chance missed, then the draw: the helm has the first quarter of it.
+    let calls = 0;
+    random.mockImplementation(() => (++calls <= 5 ? 0.999 : 0.1));
+    expect(await names()).toEqual(["Wolf Pelt", "Iron Helm"]);
+  });
+
+  test("gear that dropped by its own chance counts, and nothing is added to it", async () => {
+    gearMin = 1;
+    tableItems = [item("Iron Helm", 100), item("Iron Boots", 1)];
+    spyOn(Math, "random").mockReturnValue(0.999);
+    expect(await names()).toEqual(["Iron Helm"]);
+  });
+
+  test("no piece comes twice, one that never drops stays out, and a table with too little gives what it has", async () => {
+    gearMin = 3;
+    tableItems = [item("Iron Helm", 5), item("Iron Boots", 0), item("Wolf Pelt", 1)];
+    spyOn(Math, "random").mockReturnValue(0.999);
+    expect(await names()).toEqual(["Iron Helm"]);
+  });
+
+  test("a table that promises none rolls its chances alone", async () => {
+    tableItems = [item("Iron Helm", 5)];
+    spyOn(Math, "random").mockReturnValue(0.999);
+    expect(await names()).toEqual([]);
   });
 });
 

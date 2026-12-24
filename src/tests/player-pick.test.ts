@@ -14,6 +14,13 @@ describe("picking a player with a click", () => {
     expect(pick([south, north], 101, 102)).toBe("south");
   });
 
+  test("one drawn large takes a click on their head; one drawn small is as easy to click as any other", () => {
+    // Soles at y 119, so at size 3 the head is near y 0.
+    expect(pick([{ ...at("giant", 100, 100), bodySize: 3 } as any], 100, 10)).toBe("giant");
+    expect(pick([at("usual", 100, 100)], 100, 10)).toBeNull();
+    expect(pick([{ ...at("tiny", 100, 100), bodySize: 0.1 } as any], 100, 84)).toBe("tiny");
+  });
+
   test("a click on the head that shows above the player in front picks the one behind", () => {
     const north = at("north", 100, 100);
     const south = at("south", 100, 112);

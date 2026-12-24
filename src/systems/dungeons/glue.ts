@@ -267,6 +267,8 @@ export interface ClearDeps {
     livingBosses(key: string): number;
     /** Spawns the copy's placed chests: they appear when the copy is cleared. */
     dropChests(key: string): void;
+    /** Opens the copy's ways out that wait for it to be cleared. */
+    openWaysOut(key: string): Promise<void>;
 }
 
 /** Copies whose clear check is running on this node, so two boss deaths at once clear it once. */
@@ -283,6 +285,7 @@ export async function copyKilled(deps: ClearDeps, map: string, rank: string | un
         if (!copy || copy.cleared || copy.bossTotal <= 0 || deps.livingBosses(key) > 0) return false;
         await patch(deps.book, copy, { cleared: true });
         deps.dropChests(key);
+        await deps.openWaysOut(key);
         return true;
     } finally {
         clearing.delete(key);

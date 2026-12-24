@@ -6,6 +6,7 @@ import * as cutsceneEditor from "./cutscenes";
 import * as dungeonEditor from "./dungeoneditor";
 import * as itemEditor from "./itemeditor";
 import * as mailboxEditor from "./mailboxeditor";
+import * as worldMapEditor from "./worldmapeditor";
 import * as professionEditor from "./professioneditor";
 import * as mountEditor from "./mounteditor";
 import * as gameSettingsEditor from "./gamesettingseditor";
@@ -31,6 +32,7 @@ const TOOLS: Array<[string, (player: any) => boolean | Promise<boolean>]> = [
   ["dungeon_editor", (p) => dungeonEditor.canUseEditor(p)],
   ["weather_editor", (p) => weatherEditor.canUseEditor(p)],
   ["mailbox_editor", (p) => mailboxEditor.canUseEditor(p)],
+  ["worldmap_editor", (p) => worldMapEditor.canUseEditor(p)],
   ["profession_editor", (p) => professionEditor.canUseEditor(p)],
   ["npc_editor", (p) => holds(p, "tools.npc_editor", "tools.*")],
   ["creature_editor", (p) => creatureEditor.canUseEditor(p)],

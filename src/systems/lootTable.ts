@@ -3,6 +3,7 @@ import log from "../modules/logger";
 import { getIconUrl } from "../modules/spriteSheetManager";
 import assetCache from "../services/assetCache";
 import { tableCache } from "../services/datacache";
+import { addColumn } from "./craftingtables";
 
 export function normalizeDropChance(value: unknown): number {
   if (value === null || value === undefined || value === "") return 100;
@@ -14,7 +15,22 @@ export function normalizeDropChance(value: unknown): number {
 /** A row of a loot table, as list() and get() give it. The chance is text where the database hands a DECIMAL back as text. */
 interface LootRow { id: number; item_name: string; min_quantity: number; max_quantity: number; drop_chance: any; quality: string }
 /** A loot table with its rows, as list() and get() give it. */
-interface LootTable { id: number; name: string; created_at: any; items: LootRow[] }
+interface LootTable { id: number; name: string; created_at: any; gear_min: number; items: LootRow[] }
+
+/** The most pieces of gear a table can promise. */
+export const GEAR_MIN_MAX = 20;
+
+/** Adds loot_tables.gear_min, how many pieces of gear a roll always holds, to a table made before it. */
+export async function ensureGearColumn(ask: Parameters<typeof addColumn>[0] = query, engine: "mysql" | "sqlite" = process.env.DATABASE_ENGINE === "sqlite" ? "sqlite" : "mysql"): Promise<void> {
+  try {
+    await addColumn(ask, engine, "loot_tables", "gear_min", engine === "sqlite" ? "INTEGER NOT NULL DEFAULT 0" : "INT NOT NULL DEFAULT 0");
+  } catch (error) {
+    log.error(`[Loot] loot_tables.gear_min is not in place, so no loot table can promise gear until it is: ${error}`);
+  }
+}
+
+/** Whether an item is a piece of gear: something worn, and not a bag. */
+const isGear = (item: any) => String(item?.type ?? "").toLowerCase() === "equipment" && !!item.equipment_slot && !(Number(item.bag_slots) > 0);
 
 const rows = tableCache<LootTable>("loot_tables", async () => {
   let tables: any[];
@@ -34,7 +50,7 @@ const rows = tableCache<LootTable>("loot_tables", async () => {
     if (!rowsOf.has(tableId)) rowsOf.set(tableId, []);
     rowsOf.get(tableId)!.push({ id: item.id, item_name: item.item_name, min_quantity: item.min_quantity, max_quantity: item.max_quantity, drop_chance: item.drop_chance, quality: item.quality || "common" });
   }
-  return (tables || []).map((table) => ({ id: table.id, name: table.name, created_at: table.created_at, items: rowsOf.get(Number(table.id)) ?? [] }));
+  return (tables || []).map((table) => ({ id: table.id, name: table.name, created_at: table.created_at, gear_min: Math.max(0, Math.trunc(Number(table.gear_min) || 0)), items: rowsOf.get(Number(table.id)) ?? [] }));
 });
 
 const byId = (id: number) => (table: LootTable) => Number(table.id) === Number(id);
@@ -91,6 +107,14 @@ const lootTable = {
       return result;
     });
   },
+  /** How many pieces of gear every roll of a table holds at least. */
+  async setGearMin(id: number, gearMin: number) {
+    await oneAtATime(async () => {
+      await write("UPDATE loot_tables SET gear_min = ? WHERE id = ?", [gearMin, id]);
+      const table = await rows.find(byId(id));
+      if (table) await rows.put({ ...table, gear_min: gearMin }, byId(id));
+    });
+  },
   async delete(id: number) {
     await oneAtATime(async () => {
       await write("DELETE FROM loot_table_items WHERE loot_table_id = ?", [id]);
@@ -135,15 +159,27 @@ const lootTable = {
     });
   },
   async roll(lootTableId?: number, inlineEntries?: LootTableEntry[]): Promise<LootRollResult[]> {
-    let entries: any[];
-    if (lootTableId) { const t = await this.get(lootTableId); if (!t) return []; entries = t.items.map((i: any) => ({ item_name: i.item_name, min_quantity: i.min_quantity, max_quantity: i.max_quantity, drop_chance: i.drop_chance, quality: i.quality })); }
+    let entries: any[], gearMin = 0;
+    if (lootTableId) { const t = await this.get(lootTableId); if (!t) return []; gearMin = t.gear_min; entries = t.items.map((i: any) => ({ item_name: i.item_name, min_quantity: i.min_quantity, max_quantity: i.max_quantity, drop_chance: i.drop_chance, quality: i.quality })); }
     else if (inlineEntries?.length) { entries = inlineEntries.map((e: any) => ({ item_name: e.itemName, min_quantity: e.minQuantity, max_quantity: e.maxQuantity, drop_chance: e.dropChance, quality: e.quality })); }
     else { return []; }
     // The item's own icon, the one the bags show; the item's name when it has none.
     const known = ((await assetCache.get("items")) as any[]) || [];
-    const iconOf = (name: string) => known.find((k) => String(k?.name ?? "").toLowerCase() === String(name ?? "").toLowerCase())?.icon || name;
+    const itemOf = (name: string) => known.find((k) => String(k?.name ?? "").toLowerCase() === String(name ?? "").toLowerCase());
     const results: LootRollResult[] = []; let idx = 0;
-    for (const e of entries) { const chance = normalizeDropChance(e.drop_chance); if (chance <= 0 || Math.random() * 100 > chance) continue; const q = Math.floor(Math.random() * (e.max_quantity - e.min_quantity + 1)) + e.min_quantity; if (q <= 0) continue; results.push({ index: idx++, itemName: e.item_name, quantity: q, quality: e.quality || "common", iconUrl: getIconUrl(iconOf(e.item_name)) || "" }); }
+    const drop = (e: any): boolean => { const q = Math.floor(Math.random() * (e.max_quantity - e.min_quantity + 1)) + e.min_quantity; if (q <= 0) return false; results.push({ index: idx++, itemName: e.item_name, quantity: q, quality: e.quality || "common", iconUrl: getIconUrl(itemOf(e.item_name)?.icon || e.item_name) || "" }); return true; };
+    const missed: any[] = [];
+    for (const e of entries) { const chance = normalizeDropChance(e.drop_chance); if (chance <= 0) continue; if (Math.random() * 100 > chance || !drop(e)) missed.push({ ...e, chance }); }
+    if (gearMin > 0) {
+      // The gear a table promises: what the chances left out is drawn from, a likelier piece more often, until there is enough.
+      const left = missed.filter((e) => isGear(itemOf(e.item_name)));
+      let short = gearMin - results.filter((r) => isGear(itemOf(r.itemName))).length;
+      while (short > 0 && left.length) {
+        let at = Math.random() * left.reduce((sum, e) => sum + e.chance, 0), k = 0;
+        while (k < left.length - 1 && (at -= left[k].chance) >= 0) k++;
+        if (drop(left.splice(k, 1)[0])) short--;
+      }
+    }
     return results;
   },
 };

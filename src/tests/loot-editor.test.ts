@@ -28,6 +28,10 @@ async function run(sql: string, params: any[] = []): Promise<any> {
     db.loot_tables.push({ id, name: params[0], created_at: null });
     return inserted(id);
   }
+  if (text === "UPDATE loot_tables SET gear_min = ? WHERE id = ?") {
+    for (const row of db.loot_tables.filter((r) => r.id === params[1])) row.gear_min = params[0];
+    return { affectedRows: 1 };
+  }
   if (text === "DELETE FROM loot_tables WHERE id = ?") {
     db.loot_tables = db.loot_tables.filter((r) => r.id !== params[0]);
     return [];
@@ -172,8 +176,8 @@ describe("the answer", () => {
     expect(result.errors).toEqual([]);
     expect(result.tables).toEqual(await lootTable.list());
     expect(result.tables).toEqual([
-      { id: 7, name: "Frost Wolves", created_at: null, items: [{ id: 71, item_name: "Wolf Pelt", min_quantity: 1, max_quantity: 2, drop_chance: 60, quality: "common" }] },
-      { id: 3, name: "Bandit Camp", created_at: null, items: [{ id: 32, item_name: "Odd Trinket", min_quantity: 1, max_quantity: 3, drop_chance: 45, quality: "mythic" }] },
+      { id: 7, name: "Frost Wolves", created_at: null, gear_min: 0, items: [{ id: 71, item_name: "Wolf Pelt", min_quantity: 1, max_quantity: 2, drop_chance: 60, quality: "common" }] },
+      { id: 3, name: "Bandit Camp", created_at: null, gear_min: 0, items: [{ id: 32, item_name: "Odd Trinket", min_quantity: 1, max_quantity: 3, drop_chance: 45, quality: "mythic" }] },
     ]);
   });
 
@@ -244,7 +248,7 @@ describe("the tables held", () => {
       "DELETE FROM loot_table_items", "UPDATE loot_table_items SET", "INSERT INTO loot_table_items", "DELETE FROM loot_table_items", "DELETE FROM loot_tables",
     ]);
     expect(result.tables).toEqual([{
-      id: 7, name: "Frost Wolves", created_at: null, items: [
+      id: 7, name: "Frost Wolves", created_at: null, gear_min: 0, items: [
         { id: 71, item_name: "Wolf Pelt", min_quantity: 1, max_quantity: 2, drop_chance: 60, quality: "common" },
         { id: 100, item_name: "Frostbite", min_quantity: 1, max_quantity: 2, drop_chance: 50, quality: "epic" },
       ],
@@ -267,7 +271,7 @@ describe("the tables held", () => {
       queries.length = 0;
       const result = await act("LOOT_EDITOR_CREATE_TABLE", { name });
       expect(result.id).toBe(id);
-      expect(result.tables![0]).toEqual({ id, name, created_at: null, items: [] });
+      expect(result.tables![0]).toEqual({ id, name, created_at: null, gear_min: 0, items: [] });
       expect(queries.map((q) => q.sql)).toEqual(["INSERT INTO loot_tables (name) VALUES (?)", ...LOAD]);
     }
   });
@@ -288,7 +292,7 @@ describe("creating a table", () => {
     const result = await act("LOOT_EDITOR_CREATE_TABLE", { name: "Ember Spiders" });
     expect(result.ok).toBe(true);
     expect(result.id).toBe(100);
-    expect(result.tables![0]).toEqual({ id: 100, name: "Ember Spiders", created_at: null, items: [] });
+    expect(result.tables![0]).toEqual({ id: 100, name: "Ember Spiders", created_at: null, gear_min: 0, items: [] });
     expect(db.loot_tables.map((t) => t.name)).toEqual(["Bandit Camp", "Frost Wolves", "Ember Spiders"]);
   });
 
@@ -328,6 +332,22 @@ describe("creating a table", () => {
     expect(second.ok).toBe(false);
     expect(second.errors).toEqual(["A loot table named \"Ember Spiders\" already exists."]);
     expect(db.loot_tables.filter((t) => t.name === "Ember Spiders")).toHaveLength(1);
+  });
+});
+
+describe("the gear a table promises", () => {
+  test("is kept with the table, and answered with it", async () => {
+    const result = await act("LOOT_EDITOR_SET_GEAR", { id: 3, gearMin: 1 });
+    expect(result.ok).toBe(true);
+    expect(db.loot_tables.find((r) => r.id === 3)!.gear_min).toBe(1);
+    expect(result.tables!.find((t) => t.id === 3)!.gear_min).toBe(1);
+    expect(result.tables!.find((t) => t.id === 7)!.gear_min).toBe(0);
+  });
+
+  test("a number out of range and a table that is gone are refused", async () => {
+    for (const gearMin of [-1, 1.5, 21, "1", undefined]) expect((await act("LOOT_EDITOR_SET_GEAR", { id: 3, gearMin })).errors).toEqual(["The guaranteed gear must be a whole number from 0 to 20."]);
+    expect((await act("LOOT_EDITOR_SET_GEAR", { id: 999, gearMin: 1 })).errors).toEqual([GONE_TABLE]);
+    expect(writes()).toEqual([]);
   });
 });
 

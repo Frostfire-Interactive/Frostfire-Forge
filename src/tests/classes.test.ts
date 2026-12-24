@@ -79,7 +79,7 @@ const PLAYER = { id: "c-3", username: "pleb", isGuest: false, permissions: [] };
 
 const classOf = (over: Row = {}): Row => ({
   name: "Mage", description: "Casts spells.",
-  max_health: 80, max_stamina: 120, stat_damage: 2, stat_armor: 0, stat_critical_chance: 10, stat_critical_damage: 50, stat_avoidance: 5,
+  max_health: 80, max_stamina: 120, stat_damage: 2, stat_healing: 3, stat_armor: 0, stat_critical_chance: 10, stat_critical_damage: 50, stat_avoidance: 5,
   spells: [{ spell: "frost_bolt", level: 1 }, { spell: "fireball", level: 5 }],
   ...over,
 });

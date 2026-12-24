@@ -3,11 +3,11 @@ import { onLinksAttached } from "../cluster/linkhooks";
 import log from "../modules/logger";
 import { atomically } from "../services/batch";
 import { packetManager } from "../socket/packet_manager";
-import { formatMoney } from "./creatures/kill";
 import currency from "./currency";
 import { grantWrittenBefore, pruneGrantWrites, recordGrantWrite } from "./grantwrites";
 import inventory from "./inventory";
 import { handedVerdict } from "./itembounds";
+import { itemsReceived } from "./lootview";
 
 /** A grant whose bounds are not read yet: nothing of it was written, and it is parked again. */
 class BoundsNotReady extends Error {
@@ -60,10 +60,10 @@ export async function giveGrant(grant: ParkedGrant, player: any | null): Promise
   }
   log.info(`Hand-over ${grant.id} (${grant.call} on ${grant.owner}) written for ${username}${player ? "" : " to their rows"}: ${describeGrant(grant)}`);
   if (!player?.wt) return;
-  for (const item of added) send(player.wt, packetManager.lootReceived({ itemName: item.itemName, quantity: item.quantity, quality: "common" }));
+  send(player.wt, await itemsReceived(added));
   if (balance) {
     send(player.wt, packetManager.currency(balance));
-    send(player.wt, packetManager.notify({ message: `You receive loot: ${formatMoney(grant.copper)}` }));
+    send(player.wt, packetManager.lootReceived({ copper: grant.copper }));
   }
 }
 

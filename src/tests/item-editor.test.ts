@@ -388,30 +388,17 @@ describe("login workers", () => {
 describe("searching", () => {
   const named = (...list: string[]) => list.map((name) => editor.normalizeItem({ ...weapon(), name }));
 
-  test("an empty query returns nothing, so the editor never lists every item", async () => {
-    cache.set("items", named("wooden staff", "silver helmet"));
+  test("an empty query returns every item by name, however many there are", async () => {
+    cache.set("items", named(...Array.from({ length: 205 }, (_, i) => `potion ${String(204 - i).padStart(3, "0")}`)));
     const result = await editor.searchItems("");
-    expect(result.items).toEqual([]);
-    expect(result.truncated).toBe(0);
+    expect(result.items).toHaveLength(205);
+    expect(result.items[0]!.name).toBe("potion 000");
   });
 
-  test("an empty query still returns the item being edited", async () => {
-    cache.set("items", named("wooden staff", "silver helmet"));
-    const result = await editor.searchItems("", "silver helmet");
-    expect(result.items.map((i) => i.name)).toEqual(["silver helmet"]);
-  });
-
-  test("matches anywhere in the name, with prefix matches first", async () => {
+  test("matches anywhere in the name, whatever its case", async () => {
     cache.set("items", named("iron staff", "staff of fire", "oak stick"));
-    const result = await editor.searchItems("staff");
-    expect(result.items.map((i) => i.name)).toEqual(["staff of fire", "iron staff"]);
-  });
-
-  test("case does not matter and results are capped", async () => {
-    cache.set("items", named(...Array.from({ length: editor.SEARCH_LIMIT + 5 }, (_, i) => `potion ${i}`)));
-    const result = await editor.searchItems("POTION");
-    expect(result.items).toHaveLength(editor.SEARCH_LIMIT);
-    expect(result.truncated).toBe(5);
+    const result = await editor.searchItems("STAFF");
+    expect(result.items.map((i) => i.name)).toEqual(["iron staff", "staff of fire"]);
   });
 });
 

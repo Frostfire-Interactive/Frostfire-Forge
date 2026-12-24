@@ -29,14 +29,15 @@ export interface HealRoll {
   isCrit: boolean;
 }
 
+/** A heal grows with the caster's Healing, never with their Damage: gearing to heal does not make anyone hit harder. */
 export function rollHeal(
   spellValue: number,
-  caster: { level?: number; stat_damage?: number; stat_critical_chance?: number } | undefined,
+  caster: { level?: number; stat_healing?: number; stat_critical_chance?: number } | undefined,
   castTimeSeconds: number,
   rng: Rng = Math.random
 ): HealRoll {
   const base = levelRoll(spellValue, caster?.level || 1, rng);
-  const bonus = Math.max(0, Number(caster?.stat_damage) || 0) * castTimeCoefficient(castTimeSeconds);
+  const bonus = Math.max(0, Number(caster?.stat_healing) || 0) * castTimeCoefficient(castTimeSeconds);
   const isCrit = rng() * 100 < (Number(caster?.stat_critical_chance) || 0);
   const amount = Math.floor((base + bonus) * (isCrit ? healCritMultiplier() : 1));
   return { amount: Math.max(0, amount), isCrit };
@@ -45,20 +46,20 @@ export function rollHeal(
 /** Duration that earns a periodic effect the full bonus coefficient (classic WoW). */
 export const PERIODIC_FULL_COEFFICIENT_S = 15;
 
-export function periodicBonusPerTick(statDamage: number, durationSeconds: number, intervalSeconds: number): number {
+export function periodicBonusPerTick(stat: number, durationSeconds: number, intervalSeconds: number): number {
   const duration = Number(durationSeconds) || 0;
   const interval = Number(intervalSeconds) || 0;
   if (duration <= 0 || interval <= 0) return 0;
   const ticks = Math.max(1, Math.floor(duration / interval));
   const coefficient = Math.min(1, duration / PERIODIC_FULL_COEFFICIENT_S);
-  return Math.floor((Math.max(0, Number(statDamage) || 0) * coefficient) / ticks);
+  return Math.floor((Math.max(0, Number(stat) || 0) * coefficient) / ticks);
 }
 
-export function withPeriodicBonus<T extends { type?: string; value?: unknown; duration?: unknown; interval?: unknown }>(effect: T, statDamage: number): T {
+export function withPeriodicBonus<T extends { type?: string; value?: unknown; duration?: unknown; interval?: unknown }>(effect: T, stat: number): T {
   if (effect?.type !== "damage_over_time" && effect?.type !== "heal_over_time") return effect;
   const value = Number(effect.value) || 0;
   if (value === 0) return effect;
-  const bonus = periodicBonusPerTick(statDamage, Number(effect.duration), Number(effect.interval) || 1);
+  const bonus = periodicBonusPerTick(stat, Number(effect.duration), Number(effect.interval) || 1);
   if (bonus === 0) return effect;
   return { ...effect, value: Math.sign(value) * (Math.abs(value) + bonus) };
 }

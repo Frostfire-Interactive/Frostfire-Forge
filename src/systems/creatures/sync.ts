@@ -1,4 +1,5 @@
 import { encodeCreatureMove } from "../../socket/creature_move_codec";
+import { shownAreas } from "./areas";
 import { aurasPayload } from "./auras";
 import { SYNC_EXIT_HYSTERESIS } from "./constants";
 
@@ -42,6 +43,7 @@ export function toSnapshot(instance: CreatureInstance, template: CreatureTemplat
           durationMs: instance.casting.endsAt - instance.casting.startedAt,
           remainingMs: Math.max(0, instance.casting.endsAt - Date.now()),
           targetId: instance.casting.target.kind === "creature" ? `creature:${instance.casting.target.id}` : instance.casting.target.id,
+          ...shownAreas(instance.casting),
         }
       : null,
     auras: aurasPayload(instance.auras, Date.now()),

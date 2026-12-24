@@ -2,6 +2,8 @@ import query from "../../controllers/sqldatabase";
 import log from "../../modules/logger";
 import assetCache from "../../services/assetCache";
 import { DEFAULT_POOL_SPACING_YD, MAX_POOL_SPACING_YD } from "./constants";
+import { AREA_SHAPES } from "./areas";
+import { addColumn, type Ask, type Engine } from "../craftingtables";
 import type {
   CreatureAbility,
   CreatureLinkGroup,
@@ -26,6 +28,10 @@ export const CACHE_KEYS = {
   linkGroups: "creatureLinkGroups",
   pools: "creatureSpawnPools",
 } as const;
+
+/** Burning ground ticks no faster than this. */
+export const MIN_AREA_TICK_MS = 250;
+export const MAX_WARNING_LENGTH = 160;
 
 const STANCES: CreatureStance[] = ["aggressive", "neutral", "passive"];
 const RANKS: CreatureRank[] = ["normal", "elite", "rare", "rare_elite", "boss"];
@@ -107,6 +113,29 @@ export function normalizeTemplate(row: any): CreatureTemplate {
   };
 }
 
+/** The columns of an ability's strength and area, added to a table made before abilities had them. */
+const AREA_COLUMNS: Array<[name: string, mysql: string, sqlite: string]> = [
+  ["damage_pct", "DECIMAL(7,2) NOT NULL DEFAULT 100", "REAL NOT NULL DEFAULT 100"],
+  ["area_shape", "VARCHAR(20) NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"],
+  ["area_size", "DECIMAL(6,2) NOT NULL DEFAULT 0", "REAL NOT NULL DEFAULT 0"],
+  ["area_width", "DECIMAL(6,2) NOT NULL DEFAULT 0", "REAL NOT NULL DEFAULT 0"],
+  ["area_count", "INT NOT NULL DEFAULT 1", "INTEGER NOT NULL DEFAULT 1"],
+  ["area_follows", "TINYINT(1) NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0"],
+  ["area_health_pct", "DECIMAL(6,2) NOT NULL DEFAULT 0", "REAL NOT NULL DEFAULT 0"],
+  ["area_lasts_ms", "INT NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0"],
+  ["area_tick_ms", "INT NOT NULL DEFAULT 1000", "INTEGER NOT NULL DEFAULT 1000"],
+  ["area_tick_pct", "DECIMAL(6,2) NOT NULL DEFAULT 0", "REAL NOT NULL DEFAULT 0"],
+  ["warning", "VARCHAR(160) NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"],
+];
+
+export async function ensureAreaColumns(ask: Ask = query, engine: Engine = process.env.DATABASE_ENGINE === "sqlite" ? "sqlite" : "mysql"): Promise<void> {
+  try {
+    for (const [name, mysql, sqlite] of AREA_COLUMNS) await addColumn(ask, engine, "creature_abilities", name, engine === "sqlite" ? sqlite : mysql);
+  } catch (error) {
+    log.error(`[Creatures] the area columns of creature_abilities are not in place, so abilities cannot be saved until they are: ${error}`);
+  }
+}
+
 export function normalizeAbility(row: any): CreatureAbility {
   return {
     id: num(row.id, 0),
@@ -123,6 +152,17 @@ export function normalizeAbility(row: any): CreatureAbility {
     max_range: Math.max(0, num(row.max_range, 30)),
     interruptible: row.interruptible === undefined ? true : bool(row.interruptible),
     priority: num(row.priority, 0),
+    damage_pct: Math.max(0, num(row.damage_pct, 100)),
+    area_shape: AREA_SHAPES.includes(row.area_shape) ? row.area_shape : "",
+    area_size: Math.max(0, num(row.area_size, 0)),
+    area_width: Math.max(0, num(row.area_width, 0)),
+    area_count: Math.max(1, Math.trunc(num(row.area_count, 1))),
+    area_follows: bool(row.area_follows),
+    area_health_pct: Math.max(0, num(row.area_health_pct, 0)),
+    area_lasts_ms: Math.max(0, num(row.area_lasts_ms, 0)),
+    area_tick_ms: Math.max(MIN_AREA_TICK_MS, num(row.area_tick_ms, 1000)),
+    area_tick_pct: Math.max(0, num(row.area_tick_pct, 0)),
+    warning: String(row.warning ?? "").slice(0, MAX_WARNING_LENGTH),
   };
 }
 
@@ -191,7 +231,8 @@ const TEMPLATE_COLUMNS = [
 
 const ABILITY_COLUMNS = [
   "template_id", "spell_id", "trigger", "trigger_value", "initial_cd_min_ms", "initial_cd_max_ms",
-  "cooldown_min_ms", "cooldown_max_ms", "chance_pct", "target_mode", "max_range", "interruptible", "priority",
+  "cooldown_min_ms", "cooldown_max_ms", "chance_pct", "target_mode", "max_range", "interruptible", "priority", "damage_pct",
+  "area_shape", "area_size", "area_width", "area_count", "area_follows", "area_health_pct", "area_lasts_ms", "area_tick_ms", "area_tick_pct", "warning",
 ] as const;
 
 const SPAWN_COLUMNS = [
@@ -218,7 +259,8 @@ function templateValues(t: CreatureTemplate): any[] {
 function abilityValues(a: CreatureAbility): any[] {
   return [
     a.template_id, a.spell_id, a.trigger, a.trigger_value, a.initial_cd_min_ms, a.initial_cd_max_ms,
-    a.cooldown_min_ms, a.cooldown_max_ms, a.chance_pct, a.target_mode, a.max_range, a.interruptible ? 1 : 0, a.priority,
+    a.cooldown_min_ms, a.cooldown_max_ms, a.chance_pct, a.target_mode, a.max_range, a.interruptible ? 1 : 0, a.priority, a.damage_pct ?? 100,
+    a.area_shape, a.area_size, a.area_width, a.area_count, a.area_follows ? 1 : 0, a.area_health_pct, a.area_lasts_ms, a.area_tick_ms, a.area_tick_pct, a.warning,
   ];
 }
 

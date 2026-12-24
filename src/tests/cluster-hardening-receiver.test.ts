@@ -280,7 +280,7 @@ test("the owner no longer reads the admin flag from the body", () => {
 // ================================================================== S6: one call at a time, and the limits
 
 const helping = compile(
-  "atomically, nothingWritten, inventory, currencySystem, sendPacket, packetManager, formatMoney, log, itemOwner, askOwner, bagRoom, creatures, listener, Events, bareMap, lootChest, loot, playerCache",
+  "itemsReceived, atomically, nothingWritten, inventory, currencySystem, sendPacket, packetManager, formatMoney, log, itemOwner, askOwner, bagRoom, creatures, listener, Events, bareMap, lootChest, loot, playerCache",
   sliceOf("function stillHere(", "/** getPlayersNearPoint, and the mirrored players"),
   "{ receiveHanded, takeCorpseLootHere, takeChestItems, openCorpseHere, pickupLootHere, openChestOnOwner, stillHere }",
 );
@@ -301,6 +301,7 @@ function node() {
     currencySystem: { add: async (name: string, amount: any) => { written.push(["pay", name, amount.copper]); return { copper: amount.copper, silver: 0, gold: 0 }; } },
     playerCache: { get: (id: string) => sessions.get(String(id)) },
     sendPacket: () => {},
+    itemsReceived: async (items: any[]) => items.map((item) => `lootReceived:${item.itemName}`),
     packetManager: new Proxy({}, { get: (_t, kind) => (data: any) => [`${String(kind)}:${JSON.stringify(data)}`] }),
     formatMoney: (copper: number) => `${copper} copper`,
     log: { error: () => {} },
@@ -398,7 +399,7 @@ test("a pickup under way is not lost to a second one, and the item is added once
   const second = await t.helpers.pickupLootHere(zed, "loot_1");
   expect(second.added).toBe(false);
   t.holds[0]!.resolve({ ok: true, item: { item: "Bone", quantity: 1 } });
-  expect(await first).toEqual({ added: true });
+  expect(await first).toEqual({ added: true, item: { itemName: "Bone", quantity: 1 } });
   expect(t.written).toEqual([["add", "Zed", "Bone", 1]]);
 });
 

@@ -87,6 +87,12 @@ describe("portalFrom", () => {
     expect(portalFrom({ ...portal("p"), target: { map: "town", x: 1, y: 1 } })!.target).toBeNull();
     expect(portalFrom({ ...teleport("t"), target: { map: "", x: 1, y: 1 } })!.target).toBeNull();
   });
+  test("only a dungeon portal that leads nowhere else may wait until the dungeon is cleared", () => {
+    const out = { ...portal("o"), dungeonId: null, whenCleared: true as const };
+    expect(portalFrom(out)).toEqual(out);
+    expect(readPortalObject({ name: "o", ...{ x: out.position.x, y: out.position.y, width: 32, height: 32 }, properties: portalTiledProperties(out) }, null)).toMatchObject({ whenCleared: true, dungeonId: null });
+    for (const no of [{ ...out, dungeonId: 3 }, { ...out, returnOf: { map: "overworld", name: "Gate" } }, { ...teleport("t"), whenCleared: true }, { ...out, whenCleared: false }]) expect("whenCleared" in portalFrom(no as any)!).toBe(false);
+  });
   test("a return portal keeps the link to its source, a teleport's return or a dungeon's exit", () => {
     const ret = { ...teleport("r"), returnOf: { map: "fields", name: "Gate" } };
     expect(portalFrom(ret)).toEqual(ret);

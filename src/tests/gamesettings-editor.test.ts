@@ -82,10 +82,10 @@ describe("game settings editor", () => {
     const answer: any = await editor.handleEditorPacket(staff, "GAME_SETTINGS_EDITOR_PREVIEW", { key: "maxHealth", value: "level * 10" });
     expect(answer.ok).toBe(true);
     const rows: Array<[number, number]> = answer.data.rows;
-    expect(rows.length).toBe(21);
+    expect(rows.length).toBe(30);
     expect(rows[0]).toEqual([1, 10]);
     expect(rows[19]).toEqual([20, 200]);
-    expect(rows[20]).toEqual([30, 300]);
+    expect(rows[29]).toEqual([30, 300]);
     expect(table.has("maxHealth")).toBe(false);
 
     const bad: any = await editor.handleEditorPacket(staff, "GAME_SETTINGS_EDITOR_PREVIEW", { key: "maxHealth", value: "level *" });

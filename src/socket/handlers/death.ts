@@ -8,7 +8,7 @@ import { listener } from "../../modules/event_bus";
 import { packetManager } from "../packet_manager";
 import { relayToMirrorViewers } from "../aoi";
 import { GHOST_TELEPORT_DELAY_MS, REVIVE_OFFER_RADIUS, bumpStateRevision, filterPlayersByMap, findGraveyardSpawn, forceStopPlayerMovement, placePlayer, resyncNpcChunks, sendPacket, sendStatsToPartyMembers, spiritHealerFor, spiritHealerSprite, stateRevision } from "../receiver";
-import { setting } from "../../systems/gamesettings/store";
+import { setting, textSetting } from "../../systems/gamesettings/store";
 import { isCopyKey } from "../../systems/dungeons/copykey";
 import { releasePlan } from "../../systems/dungeons/rules";
 import { copyEntrance, sendToPortal } from "../dungeons";
@@ -28,57 +28,66 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (!currentPlayer.isDead || currentPlayer.isGhost || currentPlayer.ghostTeleportPending) return;
 
         if (isCopyKey(currentPlayer.location.map)) {
-          const entrance = await copyEntrance(currentPlayer.location.map).catch((e: any) => {
-            log.error(`Copy entrance for ${currentPlayer.username} could not be read: ${e?.message || e}`);
-            return null;
-          });
-          const plan = releasePlan(currentPlayer.location.map, entrance);
+          const copyMap = currentPlayer.location.map, deadId = currentPlayer.id;
           currentPlayer.ghostTeleportPending = true;
-          try {
-            // The revive below must happen: a release that failed before it would leave the corpse until the next one.
-            await forceStopPlayerMovement(currentPlayer).catch((e: any) => {
-              log.warn(`Movement of ${currentPlayer.username} could not be stopped on release: ${e?.message || e}`);
-            });
-            const synced = await player.synchronizeStats(currentPlayer.username).catch((e: any) => {
-              log.warn(`Stats of ${currentPlayer.username} could not be read on release: ${e?.message || e}`);
-              return null;
-            });
-            if (synced) currentPlayer.stats = synced;
-            currentPlayer.stats.health = currentPlayer.stats.total_max_health;
-            currentPlayer.stats.stamina = currentPlayer.stats.total_max_stamina;
-            currentPlayer.slowPercent = 0;
-            currentPlayer.slowMultiplier = 1;
-            currentPlayer.stunnedUntil = 0;
-            currentPlayer.isDead = false;
-            currentPlayer.isGhost = false;
-            currentPlayer.corpse = null;
-            currentPlayer.reviveOffered = false;
-            currentPlayer.ghostTeleportPending = false;
-            playerCache.set(currentPlayer.id, currentPlayer);
+          await forceStopPlayerMovement(currentPlayer).catch((e: any) => {
+            log.warn(`Movement of ${currentPlayer.username} could not be stopped on release: ${e?.message || e}`);
+          });
+          // The client plays the release first, the spirit rising from the body: the player is moved once its screen is black, as to a graveyard below.
+          setTimeout(async () => {
+            const p = playerCache.get(deadId);
+            // Revived in the meantime, or gone: one who comes back still dead can release again.
+            if (!p || !p.isDead || !p.ghostTeleportPending) return;
             try {
-              await player.setDeadState(currentPlayer.username, 0, null);
+              const entrance = await copyEntrance(copyMap).catch((e: any) => {
+                log.error(`Copy entrance for ${p.username} could not be read: ${e?.message || e}`);
+                return null;
+              });
+              const plan = releasePlan(copyMap, entrance);
+              // The revive below must happen: a release that failed before it would leave the corpse until the next one.
+              const synced = await player.synchronizeStats(p.username).catch((e: any) => {
+                log.warn(`Stats of ${p.username} could not be read on release: ${e?.message || e}`);
+                return null;
+              });
+              if (synced) p.stats = synced;
+              p.stats.health = p.stats.total_max_health;
+              p.stats.stamina = p.stats.total_max_stamina;
+              p.slowPercent = 0;
+              p.slowMultiplier = 1;
+              p.stunnedUntil = 0;
+              p.isDead = false;
+              p.isGhost = false;
+              p.corpse = null;
+              p.reviveOffered = false;
+              p.ghostTeleportPending = false;
+              playerCache.set(p.id, p);
+              try {
+                await player.setDeadState(p.username, 0, null);
+              } catch (e: any) {
+                log.error(`Failed to clear death state for ${p.username}: ${e?.message || e}`);
+              }
+              bumpStateRevision();
+              const ghostPacket = packetManager.playerGhost({ id: p.id, ghost: false });
+              const revivePacket = packetManager.revive({ id: p.id, target: p.id, stats: p.stats });
+              filterPlayersByMap(p.location.map).forEach((v) => {
+                sendPacket(v.wt, ghostPacket);
+                sendPacket(v.wt, revivePacket);
+              });
+              relayToMirrorViewers(p, [...ghostPacket, ...revivePacket], false);
+              spellEffects.broadcastEffectsUpdate(p);
+              sendStatsToPartyMembers(p.username, p.id, p.stats);
+              listener.emit(Events.PLAYER_REVIVED, { player: p });
+              // Taken out of the copy in the meantime (it closed): alive where they were put.
+              if (p.location.map !== copyMap) return;
+              if (plan.kind === "entrance") await placePlayer(p, copyMap, plan.x, plan.y);
+              else await sendToPortal(p);
             } catch (e: any) {
-              log.error(`Failed to clear death state for ${currentPlayer.username}: ${e?.message || e}`);
+              log.error(`Release in a copy for ${p.username} failed: ${e?.message || e}`);
+              if (!p.isDead) await sendToPortal(p).catch(() => {});
+            } finally {
+              p.ghostTeleportPending = false;
             }
-            bumpStateRevision();
-            const ghostPacket = packetManager.playerGhost({ id: currentPlayer.id, ghost: false });
-            const revivePacket = packetManager.revive({ id: currentPlayer.id, target: currentPlayer.id, stats: currentPlayer.stats });
-            filterPlayersByMap(currentPlayer.location.map).forEach((p) => {
-              sendPacket(p.wt, ghostPacket);
-              sendPacket(p.wt, revivePacket);
-            });
-            relayToMirrorViewers(currentPlayer, [...ghostPacket, ...revivePacket], false);
-            spellEffects.broadcastEffectsUpdate(currentPlayer);
-            sendStatsToPartyMembers(currentPlayer.username, currentPlayer.id, currentPlayer.stats);
-            listener.emit(Events.PLAYER_REVIVED, { player: currentPlayer });
-            if (plan.kind === "entrance") await placePlayer(currentPlayer, currentPlayer.location.map, plan.x, plan.y);
-            else await sendToPortal(currentPlayer);
-          } catch (e: any) {
-            log.error(`Release in a copy for ${currentPlayer.username} failed: ${e?.message || e}`);
-            if (!currentPlayer.isDead) await sendToPortal(currentPlayer).catch(() => {});
-          } finally {
-            currentPlayer.ghostTeleportPending = false;
-          }
+          }, GHOST_TELEPORT_DELAY_MS);
           break;
         }
 
@@ -214,7 +223,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const reach = setting("spiritHealerRange");
         const here = String(currentPlayer.location?.map ?? "").replace(".json", "");
         if (!healer || !at || healer.map !== here || (at.x - healer.x) ** 2 + (at.y - healer.y) ** 2 > reach * reach) {
-          if (currentPlayer.wt) sendPacket(currentPlayer.wt, packetManager.notify({ message: "You are too far from your Spirit Healer." }));
+          if (currentPlayer.wt) sendPacket(currentPlayer.wt, packetManager.notify({ message: `You are too far from your ${textSetting("spiritHealerName")}.` }));
           return;
         }
 

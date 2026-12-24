@@ -1,5 +1,6 @@
+import { itemsReceived } from "../../systems/lootview";
 import assetCache from "../../services/assetCache";
-import { giveWay, npcPose, pauseForTalk } from "../../systems/npcwalk";
+import { giveWay, npcSpot, pauseForTalk } from "../../systems/npcwalk";
 import { forwardAoiEvent } from "../../cluster/aoievent";
 
 import currencySystem from "../../systems/currency";
@@ -23,7 +24,7 @@ import { withRewardItemsOf } from "../../systems/quests/rewards";
 import { listSpriteSheets, listIcons } from "../../systems/creatures/editor";
 import { listener } from "../../modules/event_bus";
 import { packetManager } from "../packet_manager";
-import { NPC_INTERACT_RADIUS, getInventorySlots, isQuestRateLimited, npcChanged, patchInventoryBagSlots, resendMapMarkers, sendPacket, sendQuestMarkersFor, sendVendorAnswer, sendVendorStock, subscriptionLocked, vendorFor, vendorStockFrom } from "../receiver";
+import { getInventorySlots, isQuestRateLimited, npcChanged, npcReach, patchInventoryBagSlots, resendMapMarkers, sendPacket, sendQuestMarkersFor, sendVendorAnswer, sendVendorStock, subscriptionLocked, vendorFor, vendorStockFrom } from "../receiver";
 import type { PacketContext } from "./context";
 import { isAuctioneer, openAuctionFor } from "./auctions";
 import { trainerOf } from "../../modules/mapnpc";
@@ -78,13 +79,13 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const npc = npcsData.find((n) => Number(n.id) === npcId);
         if (!npc || npc.hidden) return;
         const playerMap = String(currentPlayer.location.map ?? "").replaceAll(".json", "");
-        if (String(npc.map ?? "").replaceAll(".json", "") !== playerMap) return;
+        // A walking NPC is where its path has it now, which may be on another map.
+        const here = npcSpot(npc);
+        if (here.map !== playerMap) return;
         const pos = currentPlayer.location.position;
         if (!pos) return;
-        // A walking NPC is where its path has it now.
-        const here = npcPose(npc);
         const dist = Math.hypot(Number(pos.x) - here.x, Number(pos.y) - here.y);
-        if (dist > NPC_INTERACT_RADIUS) {
+        if (dist > npcReach()) {
           sendPacket(wt, packetManager.questError({ code: "too_far", message: "You are too far from that NPC." }));
           break;
         }
@@ -226,10 +227,11 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const npc = npcsData.find((n) => Number(n.id) === npcId);
         if (!npc || npc.hidden) return;
         const playerMap = String(currentPlayer.location.map ?? "").replaceAll(".json", "");
-        if (String(npc.map ?? "").replaceAll(".json", "") !== playerMap) return;
+        const here = npcSpot(npc);
+        if (here.map !== playerMap) return;
         const pos = currentPlayer.location.position;
         if (!pos) return;
-        if (Math.hypot(Number(pos.x) - Number(npc.position.x), Number(pos.y) - Number(npc.position.y)) > NPC_INTERACT_RADIUS) {
+        if (Math.hypot(Number(pos.x) - here.x, Number(pos.y) - here.y) > npcReach()) {
           sendPacket(wt, packetManager.questError({ code: "too_far", message: "You are too far from that NPC." }));
           break;
         }
@@ -275,10 +277,11 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const npc = npcsData.find((n) => Number(n.id) === npcId);
         if (!npc) return;
         const playerMap = String(currentPlayer.location.map ?? "").replaceAll(".json", "");
-        if (String(npc.map ?? "").replaceAll(".json", "") !== playerMap) return;
+        const here = npcSpot(npc);
+        if (here.map !== playerMap) return;
         const pos = currentPlayer.location.position;
         if (!pos) return;
-        if (Math.hypot(Number(pos.x) - Number(npc.position.x), Number(pos.y) - Number(npc.position.y)) > NPC_INTERACT_RADIUS) {
+        if (Math.hypot(Number(pos.x) - here.x, Number(pos.y) - here.y) > npcReach()) {
           sendPacket(wt, packetManager.questError({ code: "too_far", message: "You are too far from that NPC." }));
           break;
         }
@@ -358,10 +361,11 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const npc = npcsData.find((n) => Number(n.id) === npcId);
         if (!npc) return;
         const playerMap = String(currentPlayer.location.map ?? "").replaceAll(".json", "");
-        if (String(npc.map ?? "").replaceAll(".json", "") !== playerMap) return;
+        const here = npcSpot(npc);
+        if (here.map !== playerMap) return;
         const pos = currentPlayer.location.position;
         if (!pos) return;
-        if (Math.hypot(Number(pos.x) - Number(npc.position.x), Number(pos.y) - Number(npc.position.y)) > NPC_INTERACT_RADIUS) {
+        if (Math.hypot(Number(pos.x) - here.x, Number(pos.y) - here.y) > npcReach()) {
           sendPacket(wt, packetManager.questError({ code: "too_far", message: "You are too far from that NPC." }));
           break;
         }
@@ -387,6 +391,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             nextQuestId: result.nextQuestId ?? null,
           })
         );
+        sendPacket(wt, await itemsReceived((result.items || []).map((item) => ({ itemName: item.name, quantity: item.quantity }))));
+        if (result.copper) sendPacket(wt, packetManager.lootReceived({ copper: result.copper }));
         // Sync the client with the granted rewards.
         try {
           currentPlayer.inventory = await patchInventoryBagSlots(await inventory.get(currentPlayer.username), currentPlayer.username);

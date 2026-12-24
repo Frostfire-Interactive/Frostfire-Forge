@@ -96,12 +96,12 @@ describe("an admin who leaves", () => {
 
     expect([...dragged.entries()]).toEqual([[12, "2"]]);
     const stops = (who: any) => sent.filter((entry) => entry.to === who.wt).map((entry) => entry.packets[0].data);
-    expect(stops(held)).toEqual([{ id: 11, adminId: "1" }]);
-    expect(stops(watcher)).toEqual([{ id: 11, adminId: "1" }]);
-    expect(stops(elsewhere)).toEqual([{ id: 13, adminId: "1" }]);
+    expect(stops(held)).toEqual([{ id: 11, adminId: "1", x: 1, y: 2 }]);
+    expect(stops(watcher)).toEqual([{ id: 11, adminId: "1", x: 1, y: 2 }]);
+    expect(stops(elsewhere)).toEqual([{ id: 13, adminId: "1", x: 0, y: 0 }]);
     expect(stops(gone)).toEqual([]);
     // and the viewers of their mirrors on neighbouring nodes
-    expect(relays.map((r) => [r.of, r.packets[0].data, r.bestEffort])).toEqual([["11", { id: 11, adminId: "1" }, false], ["13", { id: 13, adminId: "1" }, false]]);
+    expect(relays.map((r) => [r.of, r.packets[0].data, r.bestEffort])).toEqual([["11", { id: 11, adminId: "1", x: 1, y: 2 }, false], ["13", { id: 13, adminId: "1", x: 0, y: 0 }, false]]);
   });
 
   test("holding nobody, nothing is sent", () => {
@@ -119,9 +119,11 @@ describe("an admin who leaves", () => {
 
 // The three drag packets share one case, and their steps one function (dragStep): a player here is dragged here.
 const dragCases = withNames(
-  ["type", "data", "currentPlayer", "wt", "playerCache", "player", "log", "updatePlayerAOI", "spawnBatchQueue", "despawnBatchQueue", "packetManager", "broadcastToAOI", "draggedPlayersMap", "sendPacket", "filterPlayersByMap", "relayToMirrorViewers"],
+  ["type", "data", "currentPlayer", "wt", "playerCache", "player", "log", "updatePlayerAOI", "spawnBatchQueue", "despawnBatchQueue", "packetManager", "broadcastToAOI", "draggedPlayersMap", "sendPacket", "filterPlayersByMap", "relayToMirrorViewers", "forceStopPlayerMovement", "gameLoop", "listener", "Events"],
   `let globalStateRevision = 0; const bumpStateRevision = () => ++globalStateRevision; const stateRevision = () => globalStateRevision;
-  const heldInScene = () => false; const mirrorOwner = () => null; const delivery = null;
+  const heldInScene = () => false; const mirrorOwner = () => null; const delivery = null; const DRAG_IDLE_MS = 5_000; const dragIdle = new Map();
+  ${cut(receiver, "function tellDrag(", /\r?\n}\r?\n/)}
+}
   ${cut(receiver, "export async function dragStep(", /\r?\n}\r?\n/).replace("export ", "")}\n}
   return (async () => { switch (type) {${cut(receiver, '\n      case "DRAG_PLAYER_START":', /\r?\n {6}case "COMMAND"/)}\n} })();`,
 );
@@ -130,14 +132,20 @@ const dragCases = withNames(
 let savedAt: Record<string, Row>;
 /** What was sent to the players who see the one dragged. */
 let shown: Array<{ of: any; packets: any[] }>;
+/** Who is held by whom. */
+let heldBy: Map<any, any>;
 
 function drag(admin: any, data: Row, type = "DRAG_UPDATE"): Promise<void> {
   return dragCases({
     type,
     data,
     currentPlayer: admin,
-    wt: admin.wt,
-    draggedPlayersMap: new Map(),
+    wt: Object.assign(admin.wt, { data: { id: admin.id } }),
+    draggedPlayersMap: heldBy,
+    forceStopPlayerMovement: async () => {},
+    gameLoop: { isPlayerMoving: () => false },
+    listener: { emit: () => {} },
+    Events: {},
     sendPacket,
     filterPlayersByMap: (map: string) => Object.values(online).filter((live) => live.location.map === map),
     playerCache,
@@ -156,6 +164,7 @@ function drag(admin: any, data: Row, type = "DRAG_UPDATE"): Promise<void> {
     despawnBatchQueue: new Map(),
     packetManager: {
       moveXY: (moved: Row) => [{ type: "MOVEXY", data: moved }],
+      dragPlayerStart: (started: Row) => [{ type: "DRAG_PLAYER_START", data: started }],
       dragPlayerStop: (stopped: Row) => [{ type: "DRAG_PLAYER_STOP", data: stopped }],
     },
     broadcastToAOI: (of: any, packets: any[]) => { shown.push({ of, packets }); },
@@ -167,12 +176,14 @@ describe("an admin dragging a player", () => {
   beforeEach(() => {
     savedAt = {};
     shown = [];
+    heldBy = new Map();
   });
 
   test("moves them and shows it to the players who see them; where they are put down is saved once, when the drag stops", async () => {
     const admin = connect("1", "admin", { permissions: ["admin.drag"] });
     const held = connect("11", "held");
 
+    await drag(admin, { id: "11" }, "DRAG_PLAYER_START");
     await drag(admin, { id: "11", x: 20, y: 30 });
     await drag(admin, { id: "11", x: 40.4, y: 50.6 });
 
@@ -200,6 +211,16 @@ describe("an admin dragging a player", () => {
     expect(held.location.position).toEqual({ x: 1, y: 2, direction: "down" });
     expect(savedAt).toEqual({});
     expect(shown).toEqual([]);
+  });
+
+  test("one who lost the permission may still put down whom they hold", async () => {
+    const admin = connect("1", "admin", { permissions: ["admin.drag"] });
+    connect("11", "held");
+    await drag(admin, { id: "11" }, "DRAG_PLAYER_START");
+    expect(heldBy.size).toBe(1);
+    admin.permissions = [];
+    await drag(admin, { id: "11" }, "DRAG_PLAYER_STOP");
+    expect(heldBy.size).toBe(0);
   });
 
   test("of someone who is not online does nothing", async () => {

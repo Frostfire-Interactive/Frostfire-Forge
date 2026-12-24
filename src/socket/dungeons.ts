@@ -12,7 +12,7 @@ import spatialGrid from "../services/spatialgrid";
 import creatures from "../systems/creatures";
 import { dungeonCharacters } from "../systems/dungeons/characterstate";
 import { copyBook } from "../systems/dungeons/copybook";
-import { bareName as bare, copyKey, isCopyKey, newCopyId, templateOf } from "../systems/dungeons/copykey";
+import { bareName as bare, clientMapName, copyKey, isCopyKey, newCopyId, templateOf } from "../systems/dungeons/copykey";
 import { dungeonDefs } from "../systems/dungeons/definitions";
 import { enterDungeon, type EntryDeps } from "../systems/dungeons/entry";
 import { copyKilled, dungeonTick, leaveCopy, loginSpot, pickSize, portalCrossing, portalStep, type PortalDeps, type TickInside } from "../systems/dungeons/glue";
@@ -20,8 +20,8 @@ import { AIState } from "../systems/creatures/types";
 import { Events, listener } from "../systems/events";
 import parties from "../systems/parties";
 import { WARP_COOLDOWN_MS, setWarpReadyIn, warpReadyIn } from "../systems/warpcooldown";
-import { addCopyEntries, eachOrReport, removeCopyEntries } from "../systems/dungeons/maplists";
-import { cloneMapEntries } from "../systems/dungeons/mapclone";
+import { addCopyEntries, eachOrReport, editCopyProps, removeCopyEntries } from "../systems/dungeons/maplists";
+import { clearedPortals, cloneMapEntries } from "../systems/dungeons/mapclone";
 import { closeCopy, type TeardownSteps } from "../systems/dungeons/teardown";
 import { DEFAULT_PORTAL_COLORS, TELEPORT_PORTAL_COLOR, portalColorOf, type CopyRecord, type DungeonDef, type DungeonPortalObject, type DungeonSize, type PortalPreviewData, type PortalSpot } from "../systems/dungeons/types";
 import { PEEK_RATE_MS, mirrorLine, peekFrame, peekLooksDue, peekSubscribe, peekTarget, teleportDestination, type PeekDeps, type PeekTarget } from "../systems/dungeons/peek";
@@ -38,7 +38,7 @@ import player, { clearMapCache } from "../systems/player";
 import skeletons from "../systems/skeletons";
 import { nextEntityId } from "../cluster/entityids";
 import { packetManager } from "./packet_manager";
-import { bumpStateRevision, defaultMap, despawnBatchQueue, editorEditHistory, fadeOutForWarp, forceStopPlayerMovement, mapPropertiesCache, maps, placePlayer, ownedByAnotherNode, resyncNpcChunks, sendPacket, spawnBatchQueue, stateRevision, transitionPlayerToMap } from "./receiver";
+import { bumpStateRevision, defaultMap, despawnBatchQueue, editorEditHistory, fadeOutForWarp, forceStopPlayerMovement, mapPropertiesCache, maps, placePlayer, ownedByAnotherNode, resyncNpcChunks, sendMapMarkers, sendPacket, sendWorldMap, spawnBatchQueue, stateRevision, transitionPlayerToMap } from "./receiver";
 
 const NESTED = ["collision", "nopvp"] as const;
 
@@ -52,7 +52,7 @@ async function freshKey(template: string): Promise<string> {
     }
 }
 
-/** Opens a copy of the dungeon's map on this node: clones the map, spawns its creatures, pins it and records it. Its chests drop when its last boss dies; a copy without bosses has them from the start. */
+/** Opens a copy of the dungeon's map on this node: clones the map, spawns its creatures, pins it and records it. Its chests drop and its ways out that wait for that open when its last boss dies; a copy without bosses has them from the start. */
 export async function openCopyHere(def: DungeonDef, size: DungeonSize): Promise<CopyRecord> {
     const template = templateOf(def.map);
     const key = await freshKey(template);
@@ -80,7 +80,10 @@ export async function openCopyHere(def: DungeonDef, size: DungeonSize): Promise<
 
         const { instances, bosses } = await creatures.copyCreatures(template, key, mult);
         creatures.spawnCopyCreatures(key, instances);
-        if (bosses <= 0) spawnPlacedChests(key, props.chests ?? [], { resets: false });
+        if (bosses <= 0) {
+            spawnPlacedChests(key, props.chests ?? [], { resets: false });
+            await openWaysOut(key);
+        }
 
         const now = Date.now();
         const record: CopyRecord = { key, dungeonId: def.id, size, entered: [], nodeId: clusterSelf(), openedAt: now, bossTotal: bosses, cleared: false, emptySince: now };
@@ -345,6 +348,11 @@ const PEEK_RESOLVE_MS = 2000;
 interface PeekSub { map: string; target: PeekTarget | null; resolvedAt: number; last: string; looks: Map<string, string> }
 const peeks = new Map<string, Map<string, PeekSub>>();
 
+/** Where the way out of a dungeon leads this player: the portal they went in by, else where new characters start. */
+export async function outsideSpot(username: string): Promise<PortalSpot> {
+    return (await dungeonCharacters.portal(username)) ?? defaultSpawn();
+}
+
 const peekDeps = (): PeekDeps => ({
     copies: (id) => copyBook().list(id),
     partyOf: async (username) => {
@@ -491,6 +499,23 @@ function dropCopyChests(key: string): void {
     }
 }
 
+/** Opens a cleared copy's ways out that waited for its last boss, for everyone inside: they see them at once, and their maps mark them. */
+async function openWaysOut(key: string): Promise<void> {
+    const propsOf = (map: string) => (mapPropertiesCache as MapProperties[]).find((m) => bare(m.name) === map);
+    const portals = clearedPortals(propsOf(key)?.dungeonPortals, propsOf(templateOf(key))?.dungeonPortals);
+    if (!portals) return;
+    await editCopyProps(assetCache, held(), key, (props) => { props.dungeonPortals = structuredClone(portals); });
+    forgetPortalsOn();
+    // the client knows a copy by its template's name
+    const update = packetManager.mapPortals({ mapName: clientMapName(`${key}.json`), portals });
+    for (const { player: p } of insideCopy(key)) {
+        const wt = (p as any).wt;
+        if (!wt) continue;
+        sendPacket(wt, update);
+        void sendMapMarkers(wt, key);
+    }
+}
+
 const DUNGEON_TICK_MS = 5000;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -530,6 +555,11 @@ export function startDungeonTick(): void {
             book: copyBook(),
             livingBosses,
             dropChests: dropCopyChests,
+            openWaysOut,
         }, map, event.template?.rank).catch((error) => log.error(`Dungeon clear check failed: ${error}`));
+        // the world map of everyone inside shows the boss as dead
+        if (event.template?.rank === "boss") for (const { player: p } of insideCopy(map)) {
+            sendWorldMap((p as any).wt, map).catch((error) => log.warn(`The world map of ${map} could not be sent: ${error}`));
+        }
     });
 }

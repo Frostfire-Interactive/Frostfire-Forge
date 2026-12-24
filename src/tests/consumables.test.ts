@@ -122,7 +122,7 @@ const { default: consumables, CONSUMABLE_COOLDOWN_MS, HOME_GIVE_TRIES, isKept, t
 const { default: cooldownManager } = await import("../services/cooldownmanager");
 const { resetCooldowns } = await import("../systems/cooldowns");
 const { setWarpReadyIn, warpReadyIn } = await import("../systems/warpcooldown");
-const { caveMarkers, houseMarkers, innMarkers, mapMarkers, merchantMarkers } = await import("../systems/mapmarkers");
+const { caveMarkers, dungeonMarkers, entranceMarkers, exitMarkers, houseMarkers, innMarkers, mapMarkers, merchantMarkers } = await import("../systems/mapmarkers");
 const { default: homes, cannotSetHome, isInnkeeper, HOME_COOLDOWN_MS, HOME_CAST_MS, INN_RANGE } = await import("../systems/homes");
 
 // ------------------------------------------------------------------ fixtures
@@ -590,18 +590,6 @@ describe("what a map marks on the minimap", () => {
     expect(caveMarkers("overworld", { a: warp("Warp_1", "underworld", 0, 0) }, outdoors)).toEqual([{ x: 32, y: 0 }]);
   });
 
-  // USER REQUEST 2026-10-16: the underworld is cave systems on one map; a warp from one into another is a cave too
-  test("on a map of cave systems, a way from one into another is a cave, a way within one is not", () => {
-    const layout = { sections: [{ x: 0, y: 0, width: 100, height: 100 }, { x: 200, y: 0, width: 100, height: 100 }], tileWidth: 16, tileHeight: 16 };
-    const across = { ...warp("Warp_3", "underworld", 160, 320, 64, 64), x: 3300, y: 400 }; // into the second system
-    const within = { ...warp("Warp_4", "underworld", 480, 640, 64, 64), x: 800, y: 800 }; // elsewhere in the first
-    const back = { ...warp("Warp_5", "underworld", 3300, 400, 64, 64), x: 192, y: 352 }; // from the second, back
-    expect(caveMarkers("underworld", [across, within, back], outdoors, layout)).toEqual([{ x: 192, y: 320 }, { x: 3332, y: 400 }]);
-    // with no cave systems said, the same map is never a cave (the rule above)
-    expect(caveMarkers("underworld", [across], outdoors)).toEqual([]);
-    expect(caveMarkers("underworld", [across], outdoors, { sections: [], tileWidth: 16, tileHeight: 16 })).toEqual([]);
-  });
-
   test("a house is a door from open country into a map that is indoors: marked once, at the middle of the door's top edge", () => {
     const warps = [
       warp("House_1", "house_12_58", 1000, 2000, 32, 32), warp("House_2", "house_30_10.json", 3000, 4000, 32, 32),
@@ -642,6 +630,34 @@ describe("what a map marks on the minimap", () => {
       { kind: "house", x: 3016, y: 4000, name: null },
     ]);
     expect(mapMarkers("house_12_58", [keeper, baker], [warp("Door", "overworld", 336, 544, 48, 16)], outdoors)).toEqual([]);
+  });
+
+  test("a dungeon is marked where its portal is, and on the dungeon's own map the portal back is its entrance, and the one that opens when it is cleared its exit", () => {
+    const portal = (more: any): any => ({ kind: "dungeon", dungeonId: 5, name: "The Buried City", position: { x: 100, y: 200 }, size: { width: 32, height: 64 }, ...more });
+    const back = portal({ name: "Way out", returnOf: { map: "overworld", name: "The Buried City" } });
+    expect(dungeonMarkers("overworld", [portal({})], outdoors)).toEqual([{ x: 116, y: 232, name: "The Buried City" }]);
+    expect(dungeonMarkers("overworld", [back], outdoors)).toEqual([]);
+    expect(mapMarkers("dungeon_buried_city", [], null, outdoors, [back])).toEqual([{ kind: "entrance", x: 116, y: 232, name: null }]);
+    const out = portal({ name: "Last door", dungeonId: null, whenCleared: true, position: { x: 500, y: 600 } });
+    expect(mapMarkers("dungeon_buried_city", [], null, outdoors, [back, out])).toEqual([
+      { kind: "entrance", x: 116, y: 232, name: null },
+      { kind: "exit", x: 516, y: 632, name: null },
+    ]);
+    expect(dungeonMarkers("overworld", [out], outdoors)).toEqual([]);
+    expect(entranceMarkers([portal({}), { ...back, kind: "teleport" }, out])).toEqual([]);
+    expect(exitMarkers([portal({}), back])).toEqual([]);
+    expect(exitMarkers(null)).toEqual([]);
+  });
+
+  test("a raid's marks say so: its portal in the world, and the ways in and out on its own map", () => {
+    const portal = (more: any): any => ({ kind: "dungeon", dungeonId: 5, name: "The Buried City", position: { x: 100, y: 200 }, size: { width: 32, height: 64 }, ...more });
+    const raid = portal({ dungeonId: 28, name: "The Burning Harvest", position: { x: 300, y: 200 } });
+    expect(mapMarkers("overworld", [], null, outdoors, [portal({}), raid], { ids: new Set([28]), here: false })).toEqual([
+      { kind: "dungeon", x: 116, y: 232, name: "The Buried City" },
+      { kind: "dungeon", x: 316, y: 232, name: "The Burning Harvest", raid: true },
+    ]);
+    const back = portal({ returnOf: { map: "overworld", name: "The Burning Harvest" } });
+    expect(mapMarkers("raid_burning_harvest", [], null, outdoors, [back], { ids: new Set([28]), here: true })).toEqual([{ kind: "entrance", x: 116, y: 232, name: null, raid: true }]);
   });
 });
 

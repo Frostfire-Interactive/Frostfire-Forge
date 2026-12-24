@@ -1,5 +1,5 @@
 import assetCache from "../services/assetCache";
-import { anchorOf } from "./npcwalk";
+import { anchorOf, walkMaps, walkOnMaps, walkStops } from "./npcwalk";
 import { packetManager } from "../socket/packet_manager";
 import { getNpcSpriteLayers } from "../modules/spriteSheetManager";
 import log from "../modules/logger";
@@ -227,6 +227,16 @@ function windowAround(g: { chunkPx: number; chunksX: number; chunksY: number }, 
 
 const chunkOf = (g: { chunkPx: number }, x: number, y: number) => `${Math.floor(x / g.chunkPx)},${Math.floor(y / g.chunkPx)}`;
 
+/**
+ * The points an NPC is streamed round on a map: where it was placed, and, on each other map its path goes to, its stops
+ * there. One with a routine may go far from where it was placed: it is streamed round every stop.
+ */
+function spotsOn(n: Npc, name: string): Array<{ x: number; y: number }> {
+  const spots = norm(n.map) === name ? [n.position as { x: number; y: number }] : [];
+  for (const p of walkStops(n.walk)) if (p.map ? norm(p.map) === name : !!n.walk?.night && norm(n.map) === name) spots.push(p);
+  return spots;
+}
+
 const npcChunks = new WeakMap<Npc[], Map<string, Map<string, number[]>>>();
 
 function npcsIn(all: Npc[], map: string, g: { chunkPx: number }, keys: Set<string>): Npc[] {
@@ -241,15 +251,20 @@ function npcsIn(all: Npc[], map: string, g: { chunkPx: number }, keys: Set<strin
     chunks = new Map();
     for (let i = 0; i < all.length; i++) {
       const n = all[i];
-      if (n.id == null || norm(n.map) !== name) continue;
-      const key = chunkOf(g, n.position.x, n.position.y);
-      const list = chunks.get(key);
-      if (list) list.push(i);
-      else chunks.set(key, [i]);
+      if (n.id == null) continue;
+      if (!n.walk && norm(n.map) !== name) continue;
+      for (const at of spotsOn(n, name)) indexAt(chunks, chunkOf(g, at.x, at.y), i);
     }
     byMap.set(id, chunks);
   }
   return inChunks(all, chunks, keys);
+}
+
+/** Puts an NPC (by its place in the list) in a chunk, once. NPCs are indexed one after another, so it is the last there. */
+function indexAt(chunks: Map<string, number[]>, key: string, i: number): void {
+  const list = chunks.get(key);
+  if (!list) chunks.set(key, [i]);
+  else if (list[list.length - 1] !== i) list.push(i);
 }
 
 const INDEX_SLICE = 20000;
@@ -276,11 +291,13 @@ async function indexAllMaps(all: Npc[], geometries: Map<string, Geometry>): Prom
       names.set(n.map, name);
     }
     const chunks = built.get(name);
-    if (!chunks) continue;
-    const key = chunkOf(geometries.get(name)!, n.position.x, n.position.y);
-    const list = chunks.get(key);
-    if (list) list.push(i);
-    else chunks.set(key, [i]);
+    if (chunks) indexAt(chunks, chunkOf(geometries.get(name)!, n.position.x, n.position.y), i);
+    // The other maps its path goes to hold it as well, and its own map round every stop of a routine.
+    for (const p of walkStops(n.walk)) {
+      if (!p.map && !n.walk!.night) continue;
+      const other: string = p.map ? norm(p.map) : name, there = built.get(other);
+      if (there && (other !== name || n.walk!.night)) indexAt(there, chunkOf(geometries.get(other)!, p.x, p.y), i);
+    }
   }
   for (const [name, chunks] of built) {
     const id = `${name}|${geometries.get(name)!.chunkPx}`;
@@ -296,7 +313,8 @@ function inChunks(all: Npc[], chunks: Map<string, number[]>, keys: Set<string>):
     if (list) for (const i of list) places.push(i);
   }
   places.sort((a, b) => a - b);
-  return places.map((i) => all[i]);
+  // One whose path has stops in several chunks is there once.
+  return places.filter((place, i) => i === 0 || place !== places[i - 1]).map((i) => all[i]);
 }
 
 /** The client's NPC data (particle names resolved to their definitions), as the map-entry packets always sent it. */
@@ -306,7 +324,8 @@ export async function npcForClient(npc: Npc): Promise<any> {
   return clientNpc(npc, particleLookup(list === DEFER ? null : list));
 }
 
-function clientNpc(npc: Npc, findParticle: ParticleLookup): any {
+/** `map` is the map it is sent for: one its path goes to, or its own. */
+function clientNpc(npc: Npc, findParticle: ParticleLookup, map: string = npc.map): any {
   const particles = usesParticles(npc)
     ? (npc.particles as unknown as string).split(",").map((name) => findParticle(name.trim())).filter(Boolean)
     : [];
@@ -322,7 +341,7 @@ function clientNpc(npc: Npc, findParticle: ParticleLookup): any {
     dialog: npc.dialog,
     gossip: npc.gossip || null,
     particles,
-    map: npc.map,
+    map: norm(map) === norm(npc.map) ? npc.map : map,
     position: npc.position,
     sprite_type: npc.sprite_type,
     spriteLayers: getNpcSpriteLayers(npc),
@@ -339,7 +358,7 @@ function clientNpc(npc: Npc, findParticle: ParticleLookup): any {
     sound: npc.sound_npc ? npc.sound ?? null : null,
     sound_radius: npc.sound_npc ? npc.sound_radius ?? 0 : 0,
     // A path it walks, and where on it it stands now (systems/npcwalk.ts).
-    walk: npc.walk ?? null,
+    walk: walkOnMaps(npc.walk, npc.map),
     walkAnchor: npc.walk ? anchorOf(Number(npc.id)) : null,
   };
 }
@@ -397,7 +416,7 @@ async function syncNow(player: StreamPlayer, reset: boolean, wait: boolean, run:
   const packets: any[] = [];
   if (add.length) {
     const find = particleLookup(particles);
-    packets.push(...packetManager.loadNpcs(add.map((n) => clientNpc(n, find))));
+    packets.push(...packetManager.loadNpcs(add.map((n) => clientNpc(n, find, map))));
   }
   if (drop.length) packets.push(...packetManager.unloadNpcs(drop));
   const elapsed = performance.now() - started;
@@ -419,7 +438,7 @@ export async function preloadNpcsAt(_player: StreamPlayer, map: string, x: numbe
     particles = list === DEFER ? null : list;
   }
   const find = particleLookup(particles);
-  return packetManager.loadNpcs(npcs.map((n) => clientNpc(n, find)));
+  return packetManager.loadNpcs(npcs.map((n) => clientNpc(n, find, map)));
 }
 
 export async function readNpcList(): Promise<Npc[]> {
@@ -440,17 +459,19 @@ export function npcsByMap(all: readonly Npc[]): Map<string, Npc[]> {
   if (!byMap) {
     byMap = new Map();
     for (const npc of all) {
-      const key = npcMapKey(npc?.map);
-      let list = byMap.get(key);
-      if (!list) byMap.set(key, (list = []));
-      list.push(npc);
+      // The map it was placed on, and those its path goes to.
+      for (const key of npc?.walk ? new Set([npc.map, ...walkMaps(npc.walk)].map(npcMapKey)) : [npcMapKey(npc?.map)]) {
+        let list = byMap.get(key);
+        if (!list) byMap.set(key, (list = []));
+        list.push(npc);
+      }
     }
     npcsByMapOf.set(all, byMap);
   }
   return byMap;
 }
 
-/** The NPCs standing on `map` (with or without ".json", any case). */
+/** The NPCs of `map`, those whose path goes there too (with or without ".json", any case). */
 export async function readNpcsOn(map: string): Promise<readonly Npc[]> {
   return npcsByMap(await readNpcList()).get(npcMapKey(map)) ?? [];
 }

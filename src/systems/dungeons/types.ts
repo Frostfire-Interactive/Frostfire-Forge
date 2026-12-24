@@ -33,6 +33,8 @@ export interface DungeonPortalObject {
     position: { x: number; y: number }; size: { width: number; height: number }; layer: string | null;
     /** Set only on a return portal: a teleport's way back, or a dungeon's exit on its map; names the portal it follows (not edited on its own). */
     returnOf?: PortalLink;
+    /** A way out that is not there until the dungeon is cleared: a copy gets it when its last boss dies (systems/dungeons/mapclone.ts). Only on a dungeon portal linked to no dungeon. */
+    whenCleared?: true;
 }
 /** A portal named by its map (bare name) and its name. */
 export interface PortalLink { map: string; name: string }

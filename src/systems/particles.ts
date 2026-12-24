@@ -46,9 +46,23 @@ export function blendOf(v: unknown): "light" | "normal" {
   return v === "normal" ? "normal" : "light";
 }
 
+/** The color a particle ends its life in; null when it keeps the one it has. */
+export function colorOf(v: unknown): string | null {
+  const color = typeof v === "string" ? v.trim() : "";
+  return color && color.length <= 32 ? color : null;
+}
+
+/** A share, 0 to 1. */
+function shareOf(v: unknown): number {
+  return Math.min(1, Math.max(0, Number(v) || 0));
+}
+
 // The particles a WHERE on a name picks: MySQL compares text without regard to case, the other engines exactly.
 const sameName = (a: unknown, b: unknown) =>
   (process.env.DATABASE_ENGINE || "mysql") === "mysql" ? String(a).toLowerCase() === String(b).toLowerCase() : a === b;
+
+/** The share of its life a particle takes to appear, 0 to 1; 0.4 where none is given, as every particle had before it could be set. */
+const fadeInOf = (value: unknown): number => (value === null || value === undefined || value === "" || !Number.isFinite(Number(value)) ? 0.4 : shareOf(value));
 
 /** A particles row as the server holds it. `row` is what the table gives, or what was just written to it. */
 function fromRow(particle: any): Particle {
@@ -92,7 +106,12 @@ function fromRow(particle: any): Particle {
     time_on: particle?.time_on || null,
     time_off: particle?.time_off || null,
     image: imageOf(particle?.image),
-    blend: blendOf(particle?.blend)
+    blend: blendOf(particle?.blend),
+    color_end: colorOf(particle?.color_end),
+    size_end: Math.max(0, Math.round(Number(particle?.size_end) || 0)),
+    flicker: shareOf(particle?.flicker),
+    ground_light: shareOf(particle?.ground_light),
+    fade_in: fadeInOf(particle?.fade_in)
   };
 }
 
@@ -100,14 +119,15 @@ function fromRow(particle: any): Particle {
 const COLUMNS = [
   "size", "color", "velocity", "lifetime", "opacity", "visible", "gravity", "name", "localposition", "interval", "amount", "staggertime", "spread",
   "affected_by_weather", "zIndex", "glow_intensity", "glow_radius", "static_light", "brightness", "affected_by_time", "time_on", "time_off", "image", "blend",
+  "color_end", "size_end", "flicker", "ground_light", "fade_in",
 ] as const;
 /** The columns that keep a whole number, and those that keep any number: the rest keep text. */
-const WHOLE = new Set<string>(["size", "lifetime", "visible", "interval", "amount", "affected_by_weather", "zIndex", "static_light", "affected_by_time"]);
-const FRACTION = new Set<string>(["opacity", "staggertime", "glow_intensity", "glow_radius", "brightness"]);
+const WHOLE = new Set<string>(["size", "lifetime", "visible", "interval", "amount", "affected_by_weather", "zIndex", "static_light", "affected_by_time", "size_end"]);
+const FRACTION = new Set<string>(["opacity", "staggertime", "glow_intensity", "glow_radius", "brightness", "flicker", "ground_light", "fade_in"]);
 
 /** What add() and update() write for a particle, in the order of COLUMNS. */
 function values(particle: Particle): unknown[] {
-  return [particle.size, particle.color, particle.velocity, particle.lifetime, particle.opacity, particle.visible ? 1 : 0, particle.gravity, particle.name, particle.localposition, particle.interval, particle.amount, particle.staggertime, particle.spread, particle.affected_by_weather ? 1 : 0, particle.zIndex || 0, particle.glow_intensity || 0, particle.glow_radius || 0, particle.static_light ? 1 : 0, brightnessOf(particle.brightness), particle.affected_by_time ? 1 : 0, particle.time_on || null, particle.time_off || null, imageOf(particle.image), blendOf(particle.blend)];
+  return [particle.size, particle.color, particle.velocity, particle.lifetime, particle.opacity, particle.visible ? 1 : 0, particle.gravity, particle.name, particle.localposition, particle.interval, particle.amount, particle.staggertime, particle.spread, particle.affected_by_weather ? 1 : 0, particle.zIndex || 0, particle.glow_intensity || 0, particle.glow_radius || 0, particle.static_light ? 1 : 0, brightnessOf(particle.brightness), particle.affected_by_time ? 1 : 0, particle.time_on || null, particle.time_off || null, imageOf(particle.image), blendOf(particle.blend), colorOf(particle.color_end), Math.max(0, Math.round(Number(particle.size_end) || 0)), shareOf(particle.flicker), shareOf(particle.ground_light), fadeInOf(particle.fade_in)];
 }
 
 function asWritten(written: unknown[]): Particle {
@@ -166,7 +186,7 @@ const particles = {
   async add(particle: Particle) {
     const written = values(particle);
     return await write(
-      "INSERT INTO particles (size, color, velocity, lifetime, opacity, visible, gravity, name, localposition, `interval`, amount, staggertime, spread, affected_by_weather, zIndex, glow_intensity, glow_radius, static_light, brightness, affected_by_time, time_on, time_off, image, blend) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO particles (size, color, velocity, lifetime, opacity, visible, gravity, name, localposition, `interval`, amount, staggertime, spread, affected_by_weather, zIndex, glow_intensity, glow_radius, static_light, brightness, affected_by_time, time_on, time_off, image, blend, color_end, size_end, flicker, ground_light, fade_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       written,
       // The name is the table's key: a row of it that was held would have refused the statement.
       (list) => [...list.filter((p) => !sameName(p.name, particle.name)), asWritten(written)]
@@ -180,7 +200,7 @@ const particles = {
   async update(particle: Particle) {
     const written = values(particle);
     return await write(
-      "UPDATE particles SET size = ?, color = ?, velocity = ?, lifetime = ?, opacity = ?, visible = ?, gravity = ?, name = ?, localposition = ?, `interval` = ?, amount = ?, staggertime = ?, spread = ?, affected_by_weather = ?, zIndex = ?, glow_intensity = ?, glow_radius = ?, static_light = ?, brightness = ?, affected_by_time = ?, time_on = ?, time_off = ?, image = ?, blend = ? WHERE name = ?",
+      "UPDATE particles SET size = ?, color = ?, velocity = ?, lifetime = ?, opacity = ?, visible = ?, gravity = ?, name = ?, localposition = ?, `interval` = ?, amount = ?, staggertime = ?, spread = ?, affected_by_weather = ?, zIndex = ?, glow_intensity = ?, glow_radius = ?, static_light = ?, brightness = ?, affected_by_time = ?, time_on = ?, time_off = ?, image = ?, blend = ?, color_end = ?, size_end = ?, flicker = ?, ground_light = ?, fade_in = ? WHERE name = ?",
       [...written, particle.name],
       // The statement changes the row of that name and adds none.
       (list) => list.map((p) => (sameName(p.name, particle.name) ? asWritten(written) : p))
@@ -264,6 +284,11 @@ for (const col of [
   { name: "brightness", type: "FLOAT NOT NULL DEFAULT 1" },
   { name: "image", type: "VARCHAR(255) DEFAULT NULL" },
   { name: "blend", type: "VARCHAR(16) NOT NULL DEFAULT 'light'" },
+  { name: "color_end", type: "VARCHAR(32) DEFAULT NULL" },
+  { name: "size_end", type: "INT NOT NULL DEFAULT 0" },
+  { name: "flicker", type: "FLOAT NOT NULL DEFAULT 0" },
+  { name: "ground_light", type: "FLOAT NOT NULL DEFAULT 0" },
+  { name: "fade_in", type: "FLOAT NOT NULL DEFAULT 0.4" },
 ]) {
   try {
     await query(`SELECT ${col.name} FROM particles LIMIT 1`);
