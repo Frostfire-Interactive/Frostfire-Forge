@@ -14,6 +14,7 @@ import equipment, { EQUIPMENT_SLOTS } from "./equipment";
 import currency, { CURRENCY_LIMITS } from "./currency";
 import collectables from "./collectables";
 import spells from "./spells";
+import { firstRank, highestRanks, ranksDown } from "./spellranks";
 import friends from "./friends";
 import guilds from "./guild";
 import parties from "./parties";
@@ -179,7 +180,10 @@ export async function buildOptions(admin: any): Promise<PlayerEditorOptions> {
       height: (Number(m.height) || 0) * (Number(m.tileHeight) || 0),
     })),
     mounts: mounts.map((m) => ({ name: m.name, icon: typeof m.icon === "string" ? m.icon : null })),
-    spells: allSpells.map((s) => ({ name: s.name, icon: s.icon ?? null })),
+    spells: allSpells.map((s) => {
+      const down = ranksDown(allSpells, s.name);
+      return { name: s.name, icon: s.icon ?? null, rank: down.length || 1, of: down.at(-1)?.name ?? s.name };
+    }),
     quests: questDefinitions.getCachedQuestsSync().map((q) => ({ id: q.id, name: q.name, level: q.quest_level || q.required_level })),
     guilds: guildList.map((g) => ({ id: g.id, name: g.name, leader: g.leader, members: g.members.length })),
     permissionTypes,
@@ -198,6 +202,12 @@ async function ownedCollectables(username: string): Promise<PlayerEditorSnapshot
       known: row.type !== "mount" || !!mount,
     };
   });
+}
+
+/** The spells a player has: the highest rank they know of each, as in their spell book, and those learned that are no longer in the game. */
+function spellsHad(all: SpellData[], learned: string[]): string[] {
+  const highest = [...highestRanks(all, learned).values()].map((s) => s.name);
+  return [...highest, ...new Set(learned.filter((name) => !all.some((s) => s.name === name)))];
 }
 
 async function guildOf(username: string): Promise<PlayerEditorSnapshot["guild"]> {
@@ -337,7 +347,7 @@ export async function buildSnapshot(username: string): Promise<PlayerEditorSnaps
     equipment: Object.fromEntries(EQUIPMENT_SLOTS.map((slot) => [slot, worn?.[slot] || null])),
     bags: Object.fromEntries(bags.SLOTS.map((slot) => [slot, bagRow?.[slot] || null])),
     collectables: owned,
-    spells: learned,
+    spells: spellsHad(await cached<SpellData>("spells"), learned),
     friends: friendList,
     guild,
     party,
@@ -747,9 +757,13 @@ async function pushSpells(username: string): Promise<void> {
 
 async function learnSpell({ username, data }: ActionContext): Promise<string[]> {
   const wanted = lower(data?.spell).trim();
-  const spell = wanted ? (await cached<SpellData>("spells")).find((s) => lower(s.name) === wanted) : null;
+  const all = await cached<SpellData>("spells");
+  const spell = wanted ? all.find((s) => lower(s.name) === wanted) : null;
   if (!spell) return ["That spell does not exist."];
-  if ((await spells.listLearned(username)).includes(spell.name)) return [`The player already knows ${spell.name}.`];
+  const learned = await spells.listLearned(username);
+  if (learned.includes(spell.name)) return [`The player already knows ${spell.name}.`];
+  const higher = learned.find((name) => ranksDown(all, name).some((s) => s.name === spell.name));
+  if (higher) return [`The player already knows ${higher}, a higher rank of ${spell.name}. Remove it first to give them a lower one.`];
 
   await spells.learnSpell(username, spell.name);
   await pushSpells(username);
@@ -758,10 +772,15 @@ async function learnSpell({ username, data }: ActionContext): Promise<string[]> 
 
 async function unlearnSpell({ username, data }: ActionContext): Promise<string[]> {
   const wanted = lower(data?.spell).trim();
-  const name = wanted ? (await spells.listLearned(username)).find((s) => lower(s) === wanted) : null;
+  const learned = await spells.listLearned(username);
+  const name = wanted ? learned.find((s) => lower(s) === wanted) : null;
   if (!name) return ["The player has not learned that spell."];
 
-  await spells.unlearnSpell(username, name);
+  // Every rank goes: a lower one left behind would take its place in the spell book.
+  const all = await cached<SpellData>("spells");
+  const first = firstRank(all, name)?.name;
+  const ranks = new Set(learned.filter((s) => s === name || (first !== undefined && firstRank(all, s)?.name === first)));
+  for (const rank of ranks) await spells.unlearnSpell(username, rank);
   await pushSpells(username);
   return [];
 }
@@ -1244,7 +1263,8 @@ export async function handleEditorPacket(admin: any, type: string, data: any): P
         log.error(`[PLAYER_EDITOR] ${action} on ${target.username} failed: ${error}`);
         errors = ["The change failed on the server."];
       }
-      if (errors.length === 0) {
+      if (errors.length > 0) log.info(`[PLAYER_EDITOR] ${action} on ${target.username} by ${admin.username} was not made: ${errors.join(" ")}`);
+      else {
         const details = { ...data };
         delete details.target;
         delete details.action;

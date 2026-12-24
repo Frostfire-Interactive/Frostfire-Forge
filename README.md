@@ -814,6 +814,7 @@ Spells are stored in the `spells` database table. Each row defines a spell with 
 | `is_thrown` | number | (Optional) Set to `1` for thrown projectiles that arc through the air |
 | `charge_distance` | number | (Optional) Distance the caster dashes toward the target before casting |
 | `teleport_behind` | number | (Optional) Set to `1` to blink behind the target before casting |
+| `replaces` | string | (Optional) The spell this one is the next rank of. A player who knows both has only this one, under the first rank's name |
 
 ### Effects Format
 

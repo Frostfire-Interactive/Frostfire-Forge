@@ -47,6 +47,7 @@ import { answerBody, type BodyHere } from "../activities/bodyremote";
 import { activities, ruleSets } from "../activities/store";
 import { bodyOf, corpseLoot, handleKill, openCorpse, setKnownTemplates, takeCorpseLoot, tapStateFor } from "./kill";
 import { setSpellLookup } from "../../cluster/playerhits";
+import { asShown } from "../spellranks";
 import type { BagRoom } from "../../cluster/remoteitems";
 import { DEBUG_EVERY_TICKS, LAYER_SYNC_EVERY_TICKS, SYNC_EVERY_TICKS, TICK_MS, rng } from "./constants";
 import { COMBAT_TEXT_KINDS, CreatureCombatSystem, type CombatText, type ForwardedHit, type PlayerUnit } from "./engine";
@@ -74,6 +75,8 @@ let templates = new Map<number, CreatureTemplate>();
 let patrolPaths = new Map<number, CreaturePatrolPath>();
 let abilitiesByTemplate = new Map<number, CreatureAbility[]>();
 let spellsById = new Map<number, SpellData>();
+/** Each spell's own name, for the editor. */
+let storedNames = new Map<number, string>();
 const NO_ABILITIES: CreatureAbility[] = [];
 export const navGrids = new NavGridCache();
 
@@ -525,17 +528,20 @@ export async function refreshSpells(): Promise<void> {
   if (streamSource.redis() && list === lastSpellList && particles === lastParticleList) return;
   lastSpellList = list;
   lastParticleList = particles;
-  spellsById = new Map(list.filter((s) => s?.id != null).map((s) => [Number(s.id), s]));
+  // (named as players see them: a creature's higher rank shows under the first rank's name)
+  spellsById = new Map(list.filter((s) => s?.id != null).map((s) => [Number(s.id), asShown(list, s)]));
+  storedNames = new Map(list.filter((s) => s?.id != null).map((s) => [Number(s.id), s.name]));
   spellIcons = new Map(list.filter((s) => s?.name).map((s) => [s.name, getSpriteUrl((s as any).icon ?? null)]));
   effectParticles = new Map();
   groundParticles = new Map();
   for (const spell of list) {
     if (!spell?.name) continue;
+    const shown = spellsById.get(Number(spell.id))?.name ?? spell.name;
     const thrown = particleNames(spell.particles);
-    if (thrown.length > 0) groundParticles.set(spell.name, thrown);
+    if (thrown.length > 0) groundParticles.set(shown, thrown);
     for (const effect of Array.isArray(spell.effects) ? spell.effects : []) {
       const names = particleNames(effect?.target_particles);
-      if (names.length > 0) effectParticles.set(`${effect.type}:${spell.name}`, names);
+      if (names.length > 0) effectParticles.set(`${effect.type}:${shown}`, names);
     }
   }
   particlesByName = new Map(particles.filter((p) => p?.name).map((p) => [String(p.name).toLowerCase(), p]));
@@ -744,7 +750,8 @@ export async function applyDataChange(change: CreatureDataChange): Promise<void>
   log.info(`Creature data updated: ${refreshed} creature(s) refreshed, ${localCreatureCount()} live`);
 }
 
-async function dataChanged(change: CreatureDataChange): Promise<void> {
+/** Rows of the creature tables changed: they are read again here and on the other nodes. */
+export async function dataChanged(change: CreatureDataChange): Promise<void> {
   await applyDataChange(change);
   void tellPeers("creature-data", change);
 }
@@ -1218,7 +1225,7 @@ export async function handleEditorPacket(player: any, type: string, data: any): 
         data?.abilities,
         await repository.listAbilities(),
         await validationContext(),
-        (spellId) => spellsById.get(spellId)?.name
+        (spellId) => storedNames.get(spellId)
       );
       if (plan.errors.length) return fail(plan.errors);
       for (const ability of plan.upserts) await repository.saveAbility(ability);
@@ -1472,6 +1479,7 @@ export { registry };
 
 export default {
   init,
+  dataChanged,
   refreshBodyActivities,
   bodySeenBy,
   creatureChoices,

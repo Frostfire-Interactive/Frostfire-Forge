@@ -277,7 +277,8 @@ const createSpellsTable = async () => {
       ground_duration INT NULL DEFAULT 0,
       is_thrown TINYINT(1) NULL DEFAULT 0,
       charge_distance INT NULL DEFAULT 0,
-      teleport_behind TINYINT(1) NULL DEFAULT 0
+      teleport_behind TINYINT(1) NULL DEFAULT 0,
+      replaces VARCHAR(255) NULL DEFAULT NULL
     )
   `;
   await query(sql);

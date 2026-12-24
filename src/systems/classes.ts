@@ -1,4 +1,4 @@
-import query from "../controllers/sqldatabase";
+import query, { type TransactionStatement } from "../controllers/sqldatabase";
 import log from "../modules/logger";
 import { getSpriteUrl } from "../modules/spriteSheetManager";
 import { packetManager } from "../socket/packet_manager";
@@ -160,6 +160,19 @@ const classes = {
     await query("DELETE FROM classes WHERE id = ?", [id]);
     await classRows.remove((row) => row.id === id);
   },
+  /** The classes that teach the spell `name`, as they are without it, and the statements that write them so. `keep` them once those ran. */
+  async withoutSpell(name: string): Promise<{ statements: TransactionStatement[]; keep(): Promise<void> }> {
+    const same = (spell: string) => spell.toLowerCase() === name.toLowerCase();
+    const changed = (await classes.list())
+      .filter((c) => c.spells.some((e) => same(e.spell)))
+      .map((c) => ({ ...c, spells: c.spells.filter((e) => !same(e.spell)) }));
+    return {
+      statements: changed.map((c) => ({ sql: "UPDATE classes SET spells = ? WHERE id = ?", values: [JSON.stringify(c.spells), c.id] })),
+      async keep() {
+        for (const c of changed) await classRows.put(c, (row) => row.id === c.id);
+      },
+    };
+  },
   async characterRequired(characterClass: unknown): Promise<boolean> {
     if (!ready || characterClass !== null && characterClass !== undefined) return false;
     return (await classes.list()).length > 0;
@@ -183,6 +196,7 @@ const classes = {
 /** A live player is sent their spell book again and told what they learned. */
 async function teach(player: any, learned: string[]): Promise<void> {
   if (!learned.length || !player?.wt) return;
+  const had = player.learnedSpells ?? {};
   player.learnedSpells = await spells.learnedDetails(player.username);
   const spellBook: Record<string, any> = {};
   for (const [name, spell] of Object.entries(player.learnedSpells || {}) as [string, any][]) {
@@ -193,7 +207,11 @@ async function teach(player: any, learned: string[]): Promise<void> {
     try { for (const p of packets) player.wt.send(p); } catch { /* closing */ }
   };
   send(packetManager.spells(spellBook));
-  for (const name of learned) send(packetManager.notify({ message: `You have learned ${name}.` }));
+  const names = new Set(await Promise.all(learned.map((name) => spells.shownName(name))));
+  for (const name of names) {
+    const words = name.replaceAll("_", " ");
+    send(packetManager.notify({ message: had[name] ? `Your ${words} is stronger now.` : `You have learned ${words}.` }));
+  }
 }
 
 // A character reaching a level learns its class's spells for it (and any it missed on the way).

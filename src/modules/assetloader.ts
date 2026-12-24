@@ -2,7 +2,7 @@ import path from "path";
 import fs from "fs";
 import log from "./logger";
 import item from "../systems/items";
-import spell from "../systems/spells";
+import spell, { ensureReplacesColumn } from "../systems/spells";
 import npc from "../systems/npcs";
 import creatureRepository from "../systems/creatures/repository";
 import particle from "../systems/particles";
@@ -68,6 +68,7 @@ await assetCache.add("cutscenes", cutsceneList);
 log.success(`Loaded ${cutsceneList.length} cutscene(s) from the database in ${(performance.now() - cutsceneNow).toFixed(2)}ms`);
 
 const spellnow = performance.now();
+await ensureReplacesColumn();
 const spellList = await spell.list() as any[];
 for (const s of spellList) {
   if (typeof s.effects === "string") {

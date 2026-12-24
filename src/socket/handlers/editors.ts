@@ -926,11 +926,17 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
         if (result.denied) sendPacket(wt, packetManager.notify({ message: spellEditor.DENIED }));
         sendPacket(wt, packetManager.spellEditorResult({
-          ok: result.ok, errors: result.errors, fields: result.fields, name: result.name, action: type,
+          ok: result.ok, errors: result.errors, fields: result.fields, name: result.name, action: type, deleted: result.deleted,
         }));
         if (result.ok && result.changed) {
           // Tell every other open editor to reload.
           editorsUpdated("spell", currentPlayer);
+          if (result.deleted?.creatures) {
+            // Its abilities went with it: running creatures stop casting it.
+            await creatures.dataChanged({});
+            editorsUpdated("creature", currentPlayer);
+          }
+          if (result.deleted?.classes) editorsUpdated("class", currentPlayer);
         }
         break;
       }

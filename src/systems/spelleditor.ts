@@ -9,6 +9,8 @@ import { onPeerNews, tellPeers } from "../cluster/peernews";
 import { rowCache, tableCache } from "../services/datacache";
 import permissions from "./permissions";
 import spells from "./spells";
+import { firstRank, ranksDown } from "./spellranks";
+import classes from "./classes";
 import { spellParticleList } from "./spellparticles";
 import { listSprites, type SpriteSheetOption } from "./creatures/editor";
 import { CACHE_KEYS as CREATURES } from "./creatures/repository";
@@ -28,7 +30,7 @@ export const DESCRIPTION_MAX = 255;
 export const ICON_MAX = 255;
 export const PARTICLES_MAX = 500;
 
-const PLUGIN_SPELL = "This spell comes from a plugin and lives in memory only: it cannot be saved or deleted here. Duplicate it to make a copy in the database.";
+const PLUGIN_SPELL = "This spell comes from a plugin and lives in memory only: it cannot be saved here. Duplicate it to make a copy in the database.";
 
 /** Letters, digits, spaces, underscores, hyphens and apostrophes. */
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 _'-]*$/;
@@ -273,6 +275,7 @@ export function normalizeSpell(input: any, known: string[] = []): SpellRow {
     is_thrown: groundAoe ? flag(input?.is_thrown) : 0,
     charge_distance: toNumber(input?.charge_distance),
     teleport_behind: flag(input?.teleport_behind),
+    replaces: String(input?.replaces ?? "").trim() || null,
   };
 }
 
@@ -293,6 +296,8 @@ export interface ValidationContext {
   particles: string[];
   /** Sprites the asset server has (a spell's icon is a sprite, as the hotbar draws it); empty when it could not be asked. */
   icons: string[];
+  /** Every spell, for the ranks one can be of another. */
+  spells: Array<Pick<SpellData, "id" | "name" | "replaces">>;
   /** The stored spell being edited, so what it already uses stays allowed. */
   stored?: SpellData | null;
 }
@@ -377,6 +382,14 @@ export function validateSpell(input: any, ctx: ValidationContext): FieldError[] 
     else if (ctx.icons.length > 0 && !ctx.icons.includes(spell.icon) && spell.icon !== ctx.stored?.icon) add("icon", "That icon is not on the asset server.");
   }
 
+  if (spell.replaces) {
+    const before = ctx.spells.find((s) => lower(s.name) === lower(spell.replaces));
+    const other = ctx.spells.find((s) => lower(s.replaces) === lower(spell.replaces) && lower(s.name) !== lower(spell.name));
+    if (!before) add("replaces", `The spell "${spell.replaces}" does not exist.`);
+    else if (ranksDown(ctx.spells, before.name).some((s) => lower(s.name) === lower(spell.name))) add("replaces", "A spell cannot replace itself or a higher rank of itself.");
+    else if (other) add("replaces", `${other.name} already replaces ${before.name}: a spell has one next rank.`);
+  }
+
   errors.push(...particleErrors(input?.particles, "particles", ctx, PARTICLES_MAX));
   errors.push(...validateEffects(input?.effects, ctx));
 
@@ -400,14 +413,14 @@ export function validateSpell(input: any, ctx: ValidationContext): FieldError[] 
 
 const COLUMNS = [
   "name", "damage", "mana", "`range`", "type", "cast_time", "cooldown", "can_move", "description", "icon",
-  "effects", "particles", "aoe_radius", "ground_aoe", "ground_duration", "is_thrown", "charge_distance", "teleport_behind",
+  "effects", "particles", "aoe_radius", "ground_aoe", "ground_duration", "is_thrown", "charge_distance", "teleport_behind", "replaces",
 ];
 
 function values(spell: SpellRow): Array<string | number | null> {
   return [
     spell.name, spell.damage, spell.mana, spell.range, spell.type, spell.cast_time, spell.cooldown, spell.can_move,
     spell.description, spell.icon, JSON.stringify(spell.effects), spell.particles, spell.aoe_radius, spell.ground_aoe,
-    spell.ground_duration, spell.is_thrown, spell.charge_distance, spell.teleport_behind,
+    spell.ground_duration, spell.is_thrown, spell.charge_distance, spell.teleport_behind, spell.replaces ?? null,
   ];
 }
 
@@ -483,6 +496,7 @@ function fromRow(row: any): SpellData {
     is_thrown: number(row.is_thrown),
     charge_distance: number(row.charge_distance),
     teleport_behind: number(row.teleport_behind),
+    replaces: row.replaces || null,
   };
 }
 
@@ -508,6 +522,7 @@ function toEditorSpell(spell: SpellData, names: Set<string>) {
     is_thrown: spell.is_thrown ? 1 : 0,
     charge_distance: Number(spell.charge_distance) || 0,
     teleport_behind: spell.teleport_behind ? 1 : 0,
+    replaces: spell.replaces ?? null,
     plugin: !names.has(lower(spell.name)),
   };
 }
@@ -534,24 +549,25 @@ function sendSpellBook(target: any): void {
   send(target.wt, packetManager.spells(spellBook));
 }
 
-async function spellChanged(name: string): Promise<void> {
+/** `shownAs` is the name a deleted spell showed under: a player who has that in their book gets their book again. */
+async function spellChanged(name: string, shownAs?: string): Promise<void> {
   try {
     await refreshAuthSpells();
   } catch (error) {
     log.error(`Could not hand the changed spells to the login workers: ${error}`);
   }
-  await spellBooksHere(name);
-  void tellPeers("spell-changed", { name });
+  await spellBooksHere(name, shownAs);
+  void tellPeers("spell-changed", { name, shownAs });
 }
 
 onPeerNews("spell-changed", (news) => {
   const name = news?.name;
   if (typeof name !== "string" || !name) return;
-  return spellBooksHere(name);
+  return spellBooksHere(name, typeof news?.shownAs === "string" ? news.shownAs : undefined);
 });
 
-/** Send the spell book again to this node's online players who know the spell `name`. */
-async function spellBooksHere(name: string): Promise<void> {
+/** Send the spell book again to this node's online players who know the spell `name`, or whose book has the name `shownAs`. */
+async function spellBooksHere(name: string, shownAs?: string): Promise<void> {
   // Everyone may see the spell cast, so everyone online gets the particles it shows now.
   const saved = (((await assetCache.get("spells")) as SpellData[] | null) || []).find((spell) => spell.name === name);
   const shown = saved ? await spellParticleList(saved) : [];
@@ -559,8 +575,13 @@ async function spellBooksHere(name: string): Promise<void> {
     const packets = packetManager.spellParticles(shown);
     for (const live of Object.values(playerCache.list() as Record<string, any>)) if (live?.wt) send(live.wt, packets);
   }
+  const list = await cachedSpells();
   for (const live of Object.values(playerCache.list() as Record<string, any>)) {
-    if (!live?.wt || !live.username || !live.learnedSpells?.[name]) continue;
+    if (!live?.wt || !live.username) continue;
+    // (the ranks under one they know decide the name it shows by)
+    const known = await spells.listLearned(live.username);
+    const had = shownAs !== undefined && !!live.learnedSpells?.[shownAs];
+    if (!had && !known.some((learned) => learned === name || ranksDown(list, learned).some((s) => s.name === name))) continue;
     try {
       live.learnedSpells = await spells.learnedDetails(live.username);
       sendSpellBook(live);
@@ -582,6 +603,8 @@ export interface SpellEditorData {
   icons: SpriteSheetOption[];
   /** Names of the particles that exist. */
   particles: string[];
+  /** Every spell, for the spell a new rank replaces. */
+  spellNames: { name: string; icon: string | null }[];
 }
 
 /** Columns added to spells after its first release; a database set up before then gets them when the editor opens. */
@@ -591,6 +614,7 @@ const LATER_COLUMNS = [
   { name: "is_thrown", type: "INT NULL DEFAULT 0" },
   { name: "charge_distance", type: "INT NULL DEFAULT 0" },
   { name: "teleport_behind", type: "INT NULL DEFAULT 0" },
+  { name: "replaces", type: "VARCHAR(255) NULL DEFAULT NULL" },
 ];
 
 async function prepareSchema(): Promise<void> {
@@ -645,6 +669,7 @@ export async function buildEditorData(): Promise<SpellEditorData> {
     limits: { name: NAME_MAX, description: DESCRIPTION_MAX, particles: PARTICLES_MAX },
     icons: await listSprites(),
     particles: await particleNames(),
+    spellNames: (await cachedSpells()).map((s) => ({ name: s.name, icon: s.icon ?? null })).sort((a, b) => a.name.localeCompare(b.name)),
   };
 }
 
@@ -692,6 +717,8 @@ export interface ActionResult {
   denied?: boolean;
   /** The spell list changed: other open editors should reload. */
   changed?: boolean;
+  /** A delete: how many players, creatures and classes had the spell, and whether it was a plugin's. */
+  deleted?: { players: number; creatures: number; classes: number; plugin: boolean };
 }
 
 export type EditorResult =
@@ -738,9 +765,11 @@ async function rereadSpells(name: string): Promise<void> {
 }
 
 /** A statement that changes the row of the spell `name`. One that throws has the spells read again (rereadSpells). */
-async function write(name: string, sql: string, params: any[]): Promise<any> {
+const write = (name: string, sql: string, params: any[]): Promise<any> => written(name, () => query(sql, params));
+
+async function written<T>(name: string, work: () => Promise<T>): Promise<T> {
   try {
-    return await query(sql, params);
+    return await work();
   } catch (error) {
     await rereadSpells(name);
     throw error;
@@ -761,11 +790,14 @@ async function saveSpell(admin: any, data: any): Promise<ActionResult> {
     originalName,
     particles: known,
     icons: (await listSprites()).map((i) => i.name),
+    spells: list,
     stored,
   });
   if (errors.length) return invalid(errors);
   const spell = normalizeSpell(data, known);
   if (originalName !== null) spell.name = originalName;
+  // (spelled as the spell is: ranks are found by name)
+  if (spell.replaces) spell.replaces = list.find((s) => lower(s.name) === lower(spell.replaces))?.name ?? null;
 
   const rows = await storedRows(spell.name);
   let id: number;
@@ -820,76 +852,44 @@ async function saveSpell(admin: any, data: any): Promise<ActionResult> {
   return { kind: "result", ok: true, errors: [], name: saved.name, changed: true };
 }
 
-/** Where a spell is still used, as lines for the editor. Empty when it is free to delete. */
-async function usage(name: string, ids: number[]): Promise<string[]> {
-  const lines: string[] = [];
-  const few = (list: string[]) => (list.length > 10 ? `${list.slice(0, 10).join(", ")} and ${list.length - 10} more` : list.join(", "));
-
-  const players = [...new Set((await knownBy.get(lower(name))) ?? [])];
-  if (players.length > 0) {
-    lines.push(`Known by ${players.length} player${players.length === 1 ? "" : "s"}: ${few(players)}. Remove it from them in the player editor first.`);
-  }
-
-  if (ids.length > 0) {
-    // Which creature casts it is read from the creature tables the server holds.
-    const held = async (key: string) => {
-      const list = await assetCache.get(key);
-      return Array.isArray(list) ? (list as any[]) : [];
-    };
-    const abilities = (await held(CREATURES.abilities)).filter((ability) => ids.includes(Number(ability?.spell_id)));
-    const templateIds = [...new Set(abilities.map((ability) => Number(ability.template_id)))];
-    if (templateIds.length > 0) {
-      const templates = await held(CREATURES.templates);
-      const creatures = templateIds.map((id) => String(templates.find((t) => Number(t?.id) === id)?.name ?? `creature #${id}`));
-      lines.push(`Cast by ${creatures.length} creature${creatures.length === 1 ? "" : "s"}: ${few(creatures)}. Remove the ability in the creature editor first.`);
-    }
-  }
-  return lines;
-}
-
-/** Delete a spell nobody knows and no creature casts. */
+/**
+ * Delete a spell, whatever uses it: players forget it, creatures lose the abilities that cast it, classes no longer teach it,
+ * and the rank above it follows the rank below it. A plugin's spell goes from memory: the plugin brings it back when it next loads.
+ */
 async function deleteSpell(admin: any, data: any): Promise<ActionResult> {
+  await (schema ??= prepareSchema());
   const name = String(data?.name ?? "").trim();
   if (!name) return refuse("Nothing selected.");
-  const spell = (await cachedSpells()).find((s) => s.name === name);
+  const list = await cachedSpells();
+  const spell = list.find((s) => s.name === name);
   if (!spell) return refuse("That spell no longer exists. It may have been deleted by someone else.");
 
   const rows = await storedRows(name);
-  if (rows.length === 0) return refuse(PLUGIN_SPELL);
   const ids = rows.map((row) => row.id);
+  const held = await assetCache.get(CREATURES.abilities);
+  const casters = new Set(
+    (Array.isArray(held) ? (held as any[]) : []).filter((a) => ids.includes(Number(a?.spell_id))).map((a) => Number(a.template_id))
+  ).size;
+  const players = new Set((await knownBy.get(lower(name))) ?? []).size;
+  const below = spell.replaces || null;
+  const shownAs = firstRank(list, name)?.name ?? name;
+  const teaching = await classes.withoutSpell(name);
 
-  const inUse = await usage(name, ids);
-  if (inUse.length > 0) return refuse(`${name} is still in use and was not deleted.`, ...inUse);
+  await written(name, () => spells.deleteForEveryone(name, ids, below, teaching.statements));
+  await teaching.keep();
+  await storedSpells.remove((row) => sameName(row.name, name));
 
-  // The statement checks again as it deletes, so a spell learned in between stays.
-  const result = await write(
-    name,
-    "DELETE FROM spells WHERE name = ? AND NOT EXISTS (SELECT 1 FROM learned_spells WHERE spell = ?) " +
-      "AND NOT EXISTS (SELECT 1 FROM creature_abilities WHERE spell_id IN (?))",
-    [name, name, ids]
-  );
-  if (Number(result?.affectedRows ?? result?.count) > 0) {
-    await storedSpells.remove((row) => sameName(row.name, name));
-  } else {
-    await storedSpells.reload();
-    if ((await storedRows(name)).length > 0) {
-      // Still there: somebody knows it who was not held as knowing it. Who does is read again.
-      await knownBy.drop(lower(name));
-      return refuse(`${name} is still in use and was not deleted.`, ...(await usage(name, ids)));
-    }
-  }
-  await knownBy.drop(lower(name));
+  const fresh = (await cachedSpells())
+    .filter((s) => s.name !== name)
+    .map((s) => (s.replaces && lower(s.replaces) === lower(name) ? { ...s, replaces: below } : s));
+  await assetCache.set("spells", fresh);
 
-  const fresh = await cachedSpells();
-  const index = fresh.findIndex((s) => s.name === name);
-  if (index !== -1) {
-    fresh.splice(index, 1);
-    await assetCache.set("spells", fresh);
-  }
-
-  log.info(`[SPELL EDITOR] ${admin.username} deleted spell ${name}`);
-  await spellChanged(name);
-  return { kind: "result", ok: true, errors: [], name, changed: true };
+  log.info(`[SPELL EDITOR] ${admin.username} deleted spell ${name}: ${players} player(s) knew it, ${casters} creature(s) cast it, ${teaching.statements.length} class(es) taught it`);
+  await spellChanged(name, shownAs);
+  return {
+    kind: "result", ok: true, errors: [], name, changed: true,
+    deleted: { players, creatures: casters, classes: teaching.statements.length, plugin: rows.length === 0 },
+  };
 }
 
 /** Teach a saved spell to the admin's own character, to try it out. */

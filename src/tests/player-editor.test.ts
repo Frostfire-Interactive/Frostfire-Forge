@@ -511,6 +511,56 @@ describe("collections", () => {
 
 });
 
+describe("spells with ranks", () => {
+  const book = () => tables.learned_spells.filter((r) => r.username === "hero").map((r) => r.spell);
+  const spellsOf = async () => ((await editor.buildSnapshot("hero"))!.spells);
+  let before: any;
+  beforeEach(() => {
+    before = assets.get("spells");
+    assets.set("spells", [...before,
+      { id: 3, name: "frost_bolt_ii", icon: "frost_bolt", replaces: "frost_bolt" },
+      { id: 4, name: "frost_bolt_iii", icon: "frost_bolt", replaces: "frost_bolt_ii" }]);
+    tables.learned_spells.push({ username: "hero", spell: "frost_bolt_ii" }, { username: "hero", spell: "long_gone" });
+  });
+  afterEach(() => { assets.set("spells", before); });
+
+  test("a spell is listed once, by the highest rank they know, with those no longer in the game after", async () => {
+    expect(await spellsOf()).toEqual(["frost_bolt_ii", "long_gone"]);
+  });
+
+  test("the pick list says what each spell is a rank of", async () => {
+    const { spells } = await editor.buildOptions(ADMIN);
+    expect(spells.map((s) => [s.name, s.of, s.rank])).toEqual([
+      ["frost_bolt", "frost_bolt", 1], ["fireball", "fireball", 1], ["frost_bolt_ii", "frost_bolt", 2], ["frost_bolt_iii", "frost_bolt", 3],
+    ]);
+  });
+
+  test("removing it takes every rank, and an online player no longer has the spell", async () => {
+    const { live } = login("hero", "7001", { learnedSpells: { frost_bolt: { id: 3 } } });
+    const result = await act("spell.unlearn", { spell: "frost_bolt_ii" });
+    expect(result.ok).toBe(true);
+    expect(book()).toEqual(["long_gone"]);
+    expect(live.learnedSpells).toEqual({});
+    expect(await spellsOf()).toEqual(["long_gone"]);
+  });
+
+  test("a spell no longer in the game can be removed", async () => {
+    expect((await act("spell.unlearn", { spell: "long_gone" })).ok).toBe(true);
+    expect(book()).toEqual(["frost_bolt", "frost_bolt_ii"]);
+  });
+
+  test("a higher rank can be taught, a lower one is refused with why", async () => {
+    expect((await act("spell.learn", { spell: "frost_bolt_iii" })).ok).toBe(true);
+    expect(await spellsOf()).toEqual(["frost_bolt_iii", "long_gone"]);
+    tables.learned_spells = [{ username: "hero", spell: "frost_bolt_iii" }];
+    const { dropRows } = await import("../services/datacache");
+    await dropRows("learned_spells", "hero");
+    expect((await act("spell.learn", { spell: "frost_bolt" })).errors).toEqual([
+      "The player already knows frost_bolt_iii, a higher rank of frost_bolt. Remove it first to give them a lower one.",
+    ]);
+  });
+});
+
 describe("guild", () => {
   test("a member is added, made leader, and the guild disbanded through them", async () => {
     const hero = login("hero", "7001");

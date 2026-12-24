@@ -21,12 +21,16 @@ const queries: Array<{ sql: string; params: any[] }> = [];
 const STORED = "SELECT id, name FROM spells ORDER BY id";
 const USAGE = "SELECT username FROM learned_spells WHERE spell = ?";
 const REREAD = "SELECT * FROM spells";
+const FORGET = "DELETE FROM learned_spells WHERE spell = ?";
+const DELETE = "DELETE FROM spells WHERE name = ?";
+const RELINK = "UPDATE spells SET replaces = ? WHERE replaces = ?";
+const UNCAST = "DELETE FROM creature_abilities WHERE spell_id IN (?)";
 /** What a write answers: no rows, and what it did when the database says. */
 const answer = (did: Row) => (answers ? Object.assign([], did) : []);
 
 const SPELL_COLUMNS = [
   "name", "damage", "mana", "range", "type", "cast_time", "cooldown", "can_move", "description", "icon",
-  "effects", "particles", "aoe_radius", "ground_aoe", "ground_duration", "is_thrown", "charge_distance", "teleport_behind",
+  "effects", "particles", "aoe_radius", "ground_aoe", "ground_duration", "is_thrown", "charge_distance", "teleport_behind", "replaces",
 ];
 
 const sameName = (a: unknown, b: unknown) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -87,10 +91,24 @@ function apply(text: string, params: any[]): any {
     }
     return answer({ affectedRows: rows.length });
   }
-  if (text.startsWith("DELETE FROM spells WHERE name = ? AND NOT EXISTS (SELECT 1 FROM learned_spells WHERE spell = ?) AND NOT EXISTS (SELECT 1 FROM creature_abilities WHERE spell_id IN (?))")) {
-    const [name, spell, ids] = params;
-    if (tables.learned_spells.some((r) => sameName(r.spell, spell))) return answer({ affectedRows: 0 });
-    if (tables.creature_abilities.some((r) => ids.includes(r.spell_id))) return answer({ affectedRows: 0 });
+  if (text === FORGET) {
+    tables.learned_spells = tables.learned_spells.filter((r) => !sameName(r.spell, params[0]));
+    return answer({});
+  }
+  if (text === RELINK) {
+    for (const row of tables.spells) if (row.replaces && sameName(row.replaces, params[1])) row.replaces = params[0];
+    return answer({});
+  }
+  if (text === UNCAST) {
+    tables.creature_abilities = tables.creature_abilities.filter((r) => !params[0].includes(r.spell_id));
+    return answer({});
+  }
+  if (text === "UPDATE classes SET spells = ? WHERE id = ?") {
+    tables.classes.find((r) => r.id === params[1])!.spells = params[0];
+    return answer({ affectedRows: 1 });
+  }
+  if (text === DELETE) {
+    const [name] = params;
     const before = tables.spells.length;
     tables.spells = tables.spells.filter((r) => !sameName(r.name, name));
     return answer({ affectedRows: before - tables.spells.length });
@@ -112,8 +130,19 @@ function apply(text: string, params: any[]): any {
   throw new Error(`The fake database does not understand: ${text}`);
 }
 
-mock.module("../controllers/sqldatabase", () => characterDatabaseModule({
-  default: (sql: string, params: any[] = []) => run(sql, params),
+const database = characterDatabaseModule({ default: (sql: string, params: any[] = []) => run(sql, params) });
+mock.module("../controllers/sqldatabase", () => ({
+  ...database,
+  /** All of it or nothing, as the database has it. */
+  transaction: async (statements: any[]) => {
+    const before = structuredClone(tables);
+    try {
+      return await database.transaction(statements);
+    } catch (error) {
+      if (!appliedAnyway) Object.assign(tables, before);
+      throw error;
+    }
+  },
 }));
 
 const cache = new Map<string, any>();
@@ -139,6 +168,7 @@ mock.module("../socket/authentication_pool", () => ({
 const { default: log } = await import("../modules/logger");
 const { default: playerCache } = await import("../services/playermanager");
 const { default: spells } = await import("../systems/spells");
+const { default: classes } = await import("../systems/classes");
 const editor = await import("../systems/spelleditor");
 
 // ------------------------------------------------------------------ fixtures
@@ -157,11 +187,12 @@ const spell = (over: Row = {}): Row => ({
 /** A row as the database holds it and its cached twin, as the asset loader makes them at startup. */
 function stored(id: number, over: Row = {}) {
   const base = spell(over);
-  const row = { id, ...base, effects: JSON.stringify(base.effects), aoe_radius: base.aoe_radius || null };
+  const row = { id, ...base, effects: JSON.stringify(base.effects), aoe_radius: base.aoe_radius || null, replaces: base.replaces ?? null };
   return { row, cached: { ...row, effects: base.effects } };
 }
 
 function resetWorld() {
+  for (const id of Object.keys(playerCache.list())) playerCache.remove(id);
   nextId = 100;
   wholeCastTime = false;
   lockedSchema = false;
@@ -223,6 +254,7 @@ const ctx = (over: Partial<Parameters<typeof editor.validateSpell>[1]> = {}) => 
   originalName: null,
   particles: ["shadow", "Frost Mist"],
   icons: [] as string[],
+  spells: [] as Array<Pick<SpellData, "id" | "name" | "replaces">>,
   ...over,
 });
 
@@ -465,6 +497,24 @@ describe("spell normalization", () => {
   });
 });
 
+describe("ranks", () => {
+  const ranked = (name: string, replaces: string | null = null) => ({ id: 1, name, replaces });
+  const list = [ranked("bolt"), ranked("bolt_two", "bolt"), ranked("ward")];
+
+  test("a spell can replace one that nothing else replaces", () => {
+    expect(editor.validateSpell(spell({ replaces: "bolt_two" }), ctx({ spells: list }))).toEqual([]);
+    expect(editor.validateSpell(spell({ replaces: "" }), ctx({ spells: list }))).toEqual([]);
+  });
+
+  test("a spell that is not there, itself, a higher rank of itself and a taken place are refused", () => {
+    expect(fieldsOf(editor.validateSpell(spell({ replaces: "gone" }), ctx({ spells: list })))).toEqual(["replaces"]);
+    for (const replaces of ["bolt", "bolt_two"]) {
+      expect(fieldsOf(editor.validateSpell(spell({ name: "bolt", replaces }), ctx({ spells: list, originalName: "bolt" })))).toEqual(["replaces"]);
+    }
+    expect(messageFor(editor.validateSpell(spell({ replaces: "bolt" }), ctx({ spells: list })), "replaces")).toBe("bolt_two already replaces bolt: a spell has one next rank.");
+  });
+});
+
 describe("saving", () => {
   test("a new spell is inserted with every column and lands in the cache with its id", async () => {
     const result = await act(ADMIN, "SPELL_EDITOR_SAVE", spell({
@@ -474,10 +524,10 @@ describe("saving", () => {
     expect(result).toMatchObject({ ok: true, errors: [], name: "shadow_burst", changed: true });
 
     const insert = queries.find((q) => q.sql.startsWith("INSERT INTO spells"))!;
-    expect(insert.sql).toContain("(name, damage, mana, `range`, type, cast_time, cooldown, can_move, description, icon, effects, particles, aoe_radius, ground_aoe, ground_duration, is_thrown, charge_distance, teleport_behind)");
+    expect(insert.sql).toContain("(name, damage, mana, `range`, type, cast_time, cooldown, can_move, description, icon, effects, particles, aoe_radius, ground_aoe, ground_duration, is_thrown, charge_distance, teleport_behind, replaces)");
     expect(insert.params).toEqual([
       "shadow_burst", 12, 15, 800, "spell", 1.5, 20, 1, "Unleashes a burst of shadow.", "shadow_burst",
-      '[{"type":"slow","value":25,"duration":4}]', "shadow,Frost Mist", 150, 1, 6, 1, 40, 1, "shadow_burst",
+      '[{"type":"slow","value":25,"duration":4}]', "shadow,Frost Mist", 150, 1, 6, 1, 40, 1, null, "shadow_burst",
     ]);
 
     const row = tables.spells.find((r) => r.name === "shadow_burst")!;
@@ -501,7 +551,7 @@ describe("saving", () => {
     expect(update.sql).toBe(`UPDATE spells SET ${SPELL_COLUMNS.slice(1).map((c) => (c === "range" ? "`range` = ?" : `${c} = ?`)).join(", ")} WHERE name = ?`);
     expect(update.params).toEqual([
       30, 12, 900, "spell", 2.5, 4, 1, "Colder.", "frost_bolt", '[{"type":"slow","value":40,"duration":3,"target_particles":"Frost Mist"}]',
-      null, 90, 0, 0, 0, 60, 0, "frost_bolt",
+      null, 90, 0, 0, 0, 60, 0, null, "frost_bolt",
     ]);
 
     const cached = (cache.get("spells") as SpellData[]).find((s) => s.name === "frost_bolt")!;
@@ -635,7 +685,7 @@ describe("saving", () => {
 
   test("the statement that inserts refuses a second row by itself", async () => {
     // What a second server process sharing the database would do in the gap between check and write.
-    const params = ["dupe", 1, 0, 0, "spell", 0, 0, 0, "", null, "[]", null, null, 0, 0, 0, 0, 0, "dupe"];
+    const params = ["dupe", 1, 0, 0, "spell", 0, 0, 0, "", null, "[]", null, null, 0, 0, 0, 0, 0, null, "dupe"];
     const sql = `INSERT INTO spells (${SPELL_COLUMNS.map((c) => (c === "range" ? "`range`" : c)).join(", ")}) SELECT * FROM (SELECT ${SPELL_COLUMNS.map((_, i) => `? AS c${i}`).join(", ")}) AS incoming WHERE NOT EXISTS (SELECT 1 FROM spells WHERE name = ?)`;
     await run(sql, params);
     await run(sql, params);
@@ -721,36 +771,101 @@ describe("deleting", () => {
     expect(handedToLoginWorkers).toBe(1);
   });
 
-  test("a spell a player knows is kept, and the reply names them", async () => {
-    tables.learned_spells.push({ username: "ally", spell: "frost_bolt" });
+  test("everyone who knows a deleted spell forgets it, and an online player's spell book is sent without it", async () => {
+    tables.learned_spells.push({ username: "ally", spell: "frost_bolt" }, { username: "ally", spell: "poison_bolt" });
+    const ally = login("se-9", "ally", { frost_bolt: { id: 1 }, poison_bolt: { id: 2 } });
+    const other = login("se-8", "rival", { poison_bolt: { id: 2 } });
+    expect(await spells.listLearned("hero")).toEqual(["frost_bolt"]);
+    expect(await spells.listLearned("ally")).toEqual(["frost_bolt", "poison_bolt"]);
+
     const result = await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "frost_bolt" });
-    expect(result.ok).toBe(false);
-    expect(result.errors).toEqual([
-      "frost_bolt is still in use and was not deleted.",
-      "Known by 2 players: hero, ally. Remove it from them in the player editor first.",
-    ]);
-    expect(writes()).toHaveLength(0);
-    expect(tables.spells).toHaveLength(2);
-    expect(cache.get("spells")).toHaveLength(3);
+    expect(result).toMatchObject({ ok: true, name: "frost_bolt", changed: true, deleted: { players: 2, creatures: 0, classes: 0, plugin: false } });
+    expect(tables.learned_spells).toEqual([{ username: "ally", spell: "poison_bolt" }]);
+    expect(tables.spells.map((r) => r.name)).toEqual(["poison_bolt"]);
+    // Offline players' held rows go too.
+    expect(await spells.listLearned("hero")).toEqual([]);
+    expect(await spells.listLearned("ally")).toEqual(["poison_bolt"]);
+    expect(Object.keys(ally.live.learnedSpells)).toEqual(["poison_bolt"]);
+    const books = (who: { sent: any[] }) => who.sent.filter((p) => p.type === "SPELLS").map((p) => Object.keys(p.data));
+    expect(books(ally)).toEqual([["poison_bolt"]]);
+    expect(books(other)).toEqual([]);
   });
 
-  test("a spell a creature casts is kept, and the reply names the creature", async () => {
+  test("a player whose book still has the spell though their rows do not is sent the book without it", async () => {
+    tables.learned_spells.length = 0;
+    const ally = login("se-9", "ally", { frost_bolt: { id: 1 } });
+    await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "frost_bolt" });
+    expect(ally.live.learnedSpells).toEqual({});
+    expect(ally.sent.some((p) => p.type === "SPELLS")).toBe(true);
+  });
+
+  test("a player who knows the rank below a deleted one has that rank again", async () => {
+    const next = stored(3, { name: "frost_bolt_ii", damage: 40, replaces: "frost_bolt" });
+    tables.spells.push(next.row);
+    (cache.get("spells") as any[]).push(next.cached);
+    tables.learned_spells.push({ username: "hero", spell: "frost_bolt_ii" });
+    const hero = login("se-9", "hero", { frost_bolt: { id: 3, damage: 40 } });
+    expect((await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "frost_bolt_ii" })).ok).toBe(true);
+    expect(hero.live.learnedSpells.frost_bolt).toMatchObject({ id: 1, damage: 10 });
+  });
+
+  test("a spell creatures cast is deleted with the abilities that cast it", async () => {
+    tables.creature_abilities.push({ id: 9, template_id: 8, spell_id: 1 });
     const result = await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "poison_bolt" });
-    expect(result.ok).toBe(false);
-    expect(result.errors).toEqual([
-      "poison_bolt is still in use and was not deleted.",
-      "Cast by 1 creature: Venom Spider. Remove the ability in the creature editor first.",
-    ]);
-    expect(writes()).toHaveLength(0);
+    expect(result).toMatchObject({ ok: true, deleted: { players: 0, creatures: 1 } });
+    expect(tables.spells.map((r) => r.name)).toEqual(["frost_bolt"]);
+    expect(tables.creature_abilities.map((r) => r.id)).toEqual([9]);
   });
 
-  test("the statement that deletes checks again, so a spell learned in between stays", async () => {
-    tables.spells.push(stored(3, { name: "old_spell" }).row);
-    await run(
-      "DELETE FROM spells WHERE name = ? AND NOT EXISTS (SELECT 1 FROM learned_spells WHERE spell = ?) AND NOT EXISTS (SELECT 1 FROM creature_abilities WHERE spell_id IN (?))",
-      ["frost_bolt", "frost_bolt", [1]]
-    );
-    expect(tables.spells.map((r) => r.name)).toContain("frost_bolt");
+  /** frost_bolt with two higher ranks, all known by hero. */
+  const withRanks = () => {
+    for (const [id, name, replaces] of [[3, "frost_bolt_ii", "frost_bolt"], [4, "frost_bolt_iii", "frost_bolt_ii"]] as const) {
+      const rank = stored(id, { name, damage: id * 10, replaces });
+      tables.spells.push(rank.row);
+      (cache.get("spells") as any[]).push(rank.cached);
+      tables.learned_spells.push({ username: "hero", spell: name });
+    }
+  };
+  const replacedBy = () => (cache.get("spells") as SpellData[]).filter((s) => s.id! > 2).map((s) => [s.name, s.replaces]);
+
+  test("a rank in the middle is deleted, and the rank above it follows the one below", async () => {
+    withRanks();
+    const hero = login("se-9", "hero", { frost_bolt: { id: 4 } });
+    expect((await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "frost_bolt_ii" })).ok).toBe(true);
+    expect(replacedBy()).toEqual([["frost_bolt_iii", "frost_bolt"]]);
+    expect(tables.spells.find((r) => r.id === 4)!.replaces).toBe("frost_bolt");
+    expect(hero.live.learnedSpells).toMatchObject({ frost_bolt: { id: 4 } });
+  });
+
+  test("a first rank is deleted, and the spell shows under the next rank's name", async () => {
+    withRanks();
+    const hero = login("se-9", "hero", { frost_bolt: { id: 4 } });
+    expect((await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "frost_bolt" })).ok).toBe(true);
+    expect(replacedBy()).toEqual([["frost_bolt_ii", null], ["frost_bolt_iii", "frost_bolt_ii"]]);
+    expect(Object.keys(hero.live.learnedSpells)).toEqual(["frost_bolt_ii"]);
+    expect(hero.sent.filter((p) => p.type === "SPELLS").map((p) => Object.keys(p.data))).toEqual([["frost_bolt_ii"]]);
+  });
+
+  test("a class that teaches a deleted spell no longer does", async () => {
+    tables.classes = [{ id: 1, name: "Mage", spells: "[]" }];
+    const taught = spyOn(classes, "list").mockImplementation(async () => [
+      { id: 1, name: "Mage", spells: [{ spell: "Frost_Bolt", level: 1 }, { spell: "poison_bolt", level: 4 }] },
+      { id: 2, name: "Smith", spells: [{ spell: "poison_bolt", level: 1 }] },
+    ] as any);
+    try {
+      expect(await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "frost_bolt" })).toMatchObject({ ok: true, deleted: { classes: 1 } });
+    } finally {
+      taught.mockRestore();
+    }
+    expect(JSON.parse(tables.classes[0]!.spells)).toEqual([{ spell: "poison_bolt", level: 4 }]);
+  });
+
+  test("a plugin's spell is taken out of the running game", async () => {
+    tables.learned_spells.push({ username: "hero", spell: "plugin_nova" });
+    expect(await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "plugin_nova" })).toMatchObject({ ok: true, deleted: { players: 1, plugin: true } });
+    expect((cache.get("spells") as SpellData[]).map((s) => s.name)).toEqual(["frost_bolt", "poison_bolt"]);
+    expect(tables.learned_spells).toEqual([{ username: "hero", spell: "frost_bolt" }]);
+    expect(tables.spells).toHaveLength(2);
   });
 
   test("the same delete arriving twice deletes once and says so the second time", async () => {
@@ -762,11 +877,10 @@ describe("deleting", () => {
     ]);
     expect(first.ok).toBe(true);
     expect(second.ok).toBe(false);
-    expect(writes()).toHaveLength(1);
+    expect(writes().map((q) => q.sql)).toEqual([FORGET, RELINK, UNCAST, DELETE]);
   });
 
-  test("a plugin spell, an unknown spell and no name are refused", async () => {
-    expect((await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "plugin_nova" })).errors[0]).toContain("comes from a plugin");
+  test("an unknown spell and no name are refused", async () => {
     expect((await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "nope" })).ok).toBe(false);
     expect((await act(ADMIN, "SPELL_EDITOR_DELETE", {})).errors).toEqual(["Nothing selected."]);
     expect(writes()).toHaveLength(0);
@@ -779,31 +893,13 @@ describe("deleting", () => {
     (cache.get("spells") as any[]).push(stored(3, { name: "old_spell" }).cached);
   };
 
-  test("who knows a spell is read from the database the first time it is asked, and not again", async () => {
-    await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "frost_bolt" });
-    expect(reads()).toEqual([STORED, USAGE]);
-    const again = await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "frost_bolt" });
-    expect(again.errors[1]).toBe("Known by 1 player: hero. Remove it from them in the player editor first.");
-    expect(reads()).toEqual([STORED, USAGE]);
-    // Which creature casts a spell is read from the creatures the server holds.
-    await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "poison_bolt" });
-    expect(reads()).toEqual([STORED, USAGE, USAGE]);
-    expect(queries.filter((q) => q.sql === USAGE).map((q) => q.params)).toEqual([["frost_bolt"], ["poison_bolt"]]);
-  });
-
-  test("it is read again once anyone learns or unlearns the spell", async () => {
+  test("how many forget a spell counts those who learned and unlearned it since", async () => {
     withOldSpell();
     await spells.learnSpell("ally", "old_spell");
-    expect((await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "old_spell" })).errors[1]).toBe("Known by 1 player: ally. Remove it from them in the player editor first.");
-
     await spells.learnSpell("hero", "old_spell");
-    expect((await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "old_spell" })).errors[1]).toBe("Known by 2 players: ally, hero. Remove it from them in the player editor first.");
-
-    await spells.unlearnSpell("ally", "old_spell");
-    await spells.unlearnSpell("hero", "OLD_SPELL");
-    expect(queries.filter((q) => q.sql === USAGE)).toHaveLength(2);
-    expect((await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "old_spell" })).ok).toBe(true);
-    expect(queries.filter((q) => q.sql === USAGE)).toHaveLength(3);
+    await spells.unlearnSpell("ally", "OLD_SPELL");
+    expect(await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "old_spell" })).toMatchObject({ ok: true, deleted: { players: 1 } });
+    expect(tables.learned_spells).toEqual([{ username: "hero", spell: "frost_bolt" }]);
   });
 
   test("a save and a search are answered from what is held; a delete reads only who knows the spell, the first time it is asked", async () => {
@@ -822,42 +918,19 @@ describe("deleting", () => {
     expect(reads()).toEqual([USAGE]);
     expect((await editor.searchSpells("old")).spells).toEqual([]);
     expect(reads()).toEqual([USAGE]);
-    expect(writes().map((q) => q.sql.split(" ").slice(0, 3).join(" "))).toEqual(["INSERT INTO spells", "UPDATE spells SET", "DELETE FROM spells"]);
+    expect(writes().map((q) => q.sql.split(" ").slice(0, 3).join(" "))).toEqual(["INSERT INTO spells", "UPDATE spells SET", "DELETE FROM learned_spells", "UPDATE spells SET", "DELETE FROM creature_abilities", "DELETE FROM spells"]);
   });
 
-  test("a delete whose answer does not say what it did has the stored spells read again to see", async () => {
+  test("a delete whose answer does not say what it did is done all the same", async () => {
     withOldSpell();
     answers = false;
     await editor.searchSpells("");
     queries.length = 0;
     expect((await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "old_spell" })).ok).toBe(true);
-    expect(reads()).toEqual([USAGE, STORED]);
+    expect(reads()).toEqual([USAGE]);
+    expect(heldAsStored()).toEqual(tables.spells);
     expect((cache.get("spells") as SpellData[]).map((s) => s.name)).toEqual(["plugin_nova", "frost_bolt", "poison_bolt"]);
   });
-
-  for (const said of [true, false]) {
-    test(`a spell learned between the check and the statement stays, and the reply names who knows it${said ? "" : " (an answer that says nothing)"}`, async () => {
-      withOldSpell();
-      answers = said;
-      // Asked about while a creature still cast it: nobody knew it then, and that is what is held.
-      cache.get("creatureAbilities").push({ id: 2, template_id: 7, spell_id: 3 });
-      expect((await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "old_spell" })).errors[1]).toContain("Cast by 1 creature");
-      cache.get("creatureAbilities").pop();
-      // Then learned where this server does not see it (on another server of the same database, say).
-      tables.learned_spells.push({ username: "rival", spell: "old_spell" });
-
-      const result = await act(ADMIN, "SPELL_EDITOR_DELETE", { name: "old_spell" });
-      expect(result.ok).toBe(false);
-      expect(result.errors).toEqual([
-        "old_spell is still in use and was not deleted.",
-        "Known by 1 player: rival. Remove it from them in the player editor first.",
-      ]);
-      expect(tables.spells.some((r) => r.name === "old_spell")).toBe(true);
-      expect((cache.get("spells") as SpellData[]).some((s) => s.name === "old_spell")).toBe(true);
-      // It is still a stored spell, by what is held.
-      expect((await editor.searchSpells("old")).spells.map((s) => [s.name, s.plugin])).toEqual([["old_spell", false]]);
-    });
-  }
 
   for (const applied of [false, true]) {
     test(`a delete the database refused${applied ? ", though it had applied it" : ""}: the spells are read again, and what is held is what the table holds`, async () => {
@@ -929,7 +1002,7 @@ describe("editor packets", () => {
     const result = await editor.handleEditorPacket(ADMIN, "SPELL_EDITOR_LIST", null);
     expect(result.kind).toBe("data");
     expect(reads()).toEqual([]);
-    expect(sqls().filter((sql) => /^SELECT \w+ FROM spells LIMIT 1$/.test(sql))).toHaveLength(5);
+    expect(sqls().filter((sql) => /^SELECT \w+ FROM spells LIMIT 1$/.test(sql))).toHaveLength(6);
   });
 
   test("an empty search lists every spell, and plugin spells are marked", async () => {
