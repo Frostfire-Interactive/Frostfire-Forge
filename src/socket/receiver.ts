@@ -1134,7 +1134,7 @@ async function triedIt(who: any, { activity, profession, failed, gives }: Attemp
   await sendBelongingsOf(who);
   const { skill, xp } = written ?? {}, { where, success, failure } = activity;
   if (xp) await showXp(who, xp, { creatureId: null });
-  if (skill) tell(who, skillMessage(skill));
+  if (skill) tellSkill(who, skill);
   // the window counts the wait down on the button of what is done anywhere
   if (skill || (where === "anywhere" && (failed ? failure : success).wait)) await sendProfessionsOf(who);
 }
@@ -1182,7 +1182,8 @@ const craftHooks: CraftHooks = {
   progress: (who, progress) => { if (who.wt) sendPacket(who.wt, packetManager.craftProgress(progress)); },
   result: (who, result) => { if (who.wt) sendPacket(who.wt, packetManager.craftResult(result)); },
   made: async (who, answer, station) => {
-    if (answer.skill && who.wt) sendPacket(who.wt, packetManager.notify({ message: skillMessage(answer.skill) }));
+    if (who.wt) sendPacket(who.wt, await itemsReceived([{ itemName: answer.item, quantity: answer.made }]));
+    if (answer.skill) tellSkill(who, answer.skill);
     await sendBelongingsOf(who);
     if (answer.xp) await showXp(who, answer.xp, { creatureId: null });
     if (station) await sendCraftRecipes(who, station);
@@ -1191,8 +1192,10 @@ const craftHooks: CraftHooks = {
   },
 };
 
-/** What a player is told when their skill goes up. */
-const skillMessage = (gain: SkillGain) => `Your skill in ${gain.profession} is now ${gain.skill}.`;
+/** Tells a player that their skill went up. `about` lets the client show it in the place of the one before it. */
+function tellSkill(who: any, { profession, skill }: SkillGain): void {
+  if (who.wt) sendPacket(who.wt, packetManager.notify({ message: `Your skill in ${profession} is now ${skill}.`, about: `skill:${profession}` }));
+}
 
 /** A player makes `count` of a recipe at `station`, or anywhere when it is empty. */
 export const startCraft = (who: any, recipeId: unknown, count: unknown, station: string): Promise<void> => castCraft(craftHooks, who, recipeId, count, station);
@@ -1366,9 +1369,9 @@ export function worldMapEditorWorld(who: any): worldMapEditor.EditorWorld {
       const { wayInto } = await import("./mapways");
       const dungeon = await dungeonDefs.byMap(map);
       const properties = (await heldMaps()).get(map)?.properties;
-      const inside = Array.isArray(properties) && properties.some((p: any) => p?.name === "interior" && p.value === true);
+      const inside = propertyOf(properties, "interior") === true;
       const kind = dungeon ? (dungeon.type === "raid" ? "raid" : "dungeon") : getWorldMap(map) ? "world" : inside ? "interior" : "map";
-      return { kind, title: dungeon?.name ?? null, way: await wayInto(map) };
+      return { kind, title: dungeon?.name ?? titleIn(propertyOf(properties, "title")), way: await wayInto(map) };
     },
     places: (maps) => editorPlaces(maps),
     sizeOf: async (map) => {
@@ -1477,7 +1480,7 @@ onPeerNews("npc", (news: { map?: unknown; updated?: unknown; removed?: unknown; 
 /** What is left of a player's item cooldowns, sent when they log in so their bags and hotbar show them. */
 async function sendItemCooldowns(wt: any, username: string): Promise<void> {
   const shared = consumables.cooldownLeft(username);
-  if (shared > 0) sendPacket(wt, packetManager.itemCooldown({ kind: "consumable", remaining: shared, total: CONSUMABLE_COOLDOWN_MS }));
+  if (shared > 0) sendPacket(wt, packetManager.itemCooldown({ kind: "consumable", remaining: shared, total: consumableCooldownMs() }));
   const home = await homes.cooldownLeft(username);
   if (home > 0) sendPacket(wt, packetManager.itemCooldown({ kind: "home", remaining: home, total: HOME_COOLDOWN_MS }));
 }
@@ -1574,7 +1577,8 @@ import * as moderation from "../systems/moderation";
 import trades, { cannotTrade, type Trade, type TradeView } from "../systems/trades";
 import { TRADE_UNREACHABLE, tradeLink, type TradeAnswer, type TradeClosedCast, type TradeLost, type TradeOp, type TradeReply, type TradeStateCast, type TradeUpdate } from "../cluster/tradelink";
 import vendors, { cannotShop, readVendorItems, type VendorAnswer } from "../systems/vendors";
-import consumables, { CONSUMABLE_COOLDOWN_MS } from "../systems/consumables";
+import consumables, { consumableCooldownMs } from "../systems/consumables";
+import itemEffects, { setOnItemEffectsChange } from "../systems/itemeffects";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/cooldowns";
 import { keptMapMarkers, type Raids } from "../systems/mapmarkers";
@@ -1694,6 +1698,7 @@ import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
 import { editorPlaces } from "../systems/editorplaces";
 import { dungeonDefs, dungeonTitle } from "../systems/dungeons/definitions";
+import { propertyOf, titleIn } from "../modules/maptitle";
 import { applyPartyMembers, cacheIfHeld, clearParty, inParty as inPartyList } from "./partystate";
 import { clusterBlocks, clusterDirectory, clusterMapAdded, clusterNodes, clusterStore, useEngineHooks } from "../cluster/index";
 import { adoptOwnerEpoch } from "../cluster/ownerepoch";
@@ -2831,6 +2836,8 @@ export function constructMapMetadata(
     snowfields: Array.isArray(map?.data?.snowfields) ? map.data.snowfields : null,
     zones: Array.isArray(map?.data?.zones) ? map.data.zones : null,
     interior: isInteriorMap(normalizedName),
+    // the name the map file itself gives the place (its "title" property); a dungeon's own name goes before it (mapTitle)
+    title: titleOfMap(normalizedName),
     // A dungeon copy (template~id) has its template map's world weather.
     hasWeather: !!worldsArr.find((w) => w.name === templateOf(normalizedName)),
     objectLayers,
@@ -2842,10 +2849,24 @@ export function constructMapMetadata(
 }
 
 export function isInteriorMap(mapName: string): boolean {
+  return mapProperty(mapName, "interior") === true;
+}
+
+/** One of the custom properties a map file has in Tiled, or undefined. */
+function mapProperty(mapName: string, property: string): unknown {
   const name = String(mapName ?? "").replace(".json", "");
   const map = (maps as MapData[]).find((m: MapData) => m.name === `${name}.json` || m.name === name);
-  const properties = (map?.data as any)?.properties;
-  return Array.isArray(properties) && properties.some((p: any) => p?.name === "interior" && p.value === true);
+  return propertyOf((map?.data as any)?.properties, property);
+}
+
+/** The name a map file gives its place, or null: the name players see instead of the file's. */
+export function titleOfMap(mapName: string): string | null {
+  return titleIn(mapProperty(mapName, "title"));
+}
+
+/** What a place is called for the players in it: a dungeon by its own name, any other map by its file's title. */
+export async function mapTitle(mapName: string): Promise<string | null> {
+  return (await dungeonTitle(mapName)) ?? titleOfMap(mapName);
 }
 
 /** True when another cluster node owns this place: a move there is a handoff (transitionPlayerToMap), even on the same map. */
@@ -2933,7 +2954,7 @@ export async function transitionPlayerToMap(
 
   const direction = newPosition.direction || updatedPlayer.location.position?.direction || "down";
   const mapMetadata = constructMapMetadata(newMapName, newPosition.x, newPosition.y, direction, maps, mapPropertiesCache);
-  mapMetadata.title = await dungeonTitle(newMapName);
+  mapMetadata.title = await mapTitle(newMapName);
   sendPacket(wt, loadMapPacket(wt, mapMetadata, null));
   creatures.resyncPlayer(player.id);
   // and its gathering nodes, which it clears the same way
@@ -3899,7 +3920,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       maps,
       mapPropertiesCache
     );
-    mapMetadata.title = await dungeonTitle(String(spawnLocation?.map ?? ""));
+    mapMetadata.title = await mapTitle(String(spawnLocation?.map ?? ""));
     // The resumed walk's start, so the spawn below is built after the walk has begun (it reads `moving` and the pose).
     let resumedWalk: Promise<void> | null = null;
     if (resume) {
@@ -3979,6 +4000,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       const currentPlayer = playerCache.get(wt.data.id);
       if (!currentPlayer) return;
 
+      // The effects of items they used are read first: they count in the stats below.
+      const affected = await itemEffects.load(currentPlayer);
       // Sync stats with equipment bonuses before spawning
       const syncedStats = await player.synchronizeStats(playerData.username);
       if (syncedStats) {
@@ -4234,6 +4257,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
               stats: currentPlayer.stats,
             })
           );
+          spellEffects.broadcastEffectsUpdate(currentPlayer);
+        } else if (affected) {
           spellEffects.broadcastEffectsUpdate(currentPlayer);
         }
 
@@ -4956,10 +4981,15 @@ function restoreWalkingFacing(caster: any): boolean {
 
 export async function blockEquipmentChangeWhileInCombat(wt: any, currentPlayer: any, slot: unknown): Promise<boolean> {
   if (!currentPlayer?.combat || !slot) return false;
-  sendPacket(wt, packetManager.notify({ message: "You can't change equipment while in combat." }));
+  await refuseEquipmentChange(wt, currentPlayer, "You can't change equipment while in combat.");
+  return true;
+}
+
+/** Says why what a player wears stays as it is, and shows it and their bags again: the client took the item out of its slot at once. */
+export async function refuseEquipmentChange(wt: any, currentPlayer: any, message: string | null): Promise<void> {
+  if (message) sendPacket(wt, packetManager.notify({ message }));
   sendPacket(wt, packetManager.equipment(currentPlayer.equipment));
   sendPacket(wt, packetManager.inventory(currentPlayer.inventory, await getInventorySlots(currentPlayer)));
-  return true;
 }
 
 /** restoreWalkingFacing, then show the turn with a walking animation. */
@@ -5893,9 +5923,14 @@ skeletons.setOnDespawn((skeleton) => {
   );
 });
 
-resurrection.setOnSicknessExpiry(async (p) => {
+/** Works a player's stats out anew after an effect on them began or ended, and tells everyone who sees them. */
+export async function effectsChanged(p: any): Promise<void> {
   const synced = await player.synchronizeStats(p.username);
   if (!synced) return;
+  // As they are now, not as they were when the stats were asked for: a hit may have landed meanwhile.
+  synced.health = Math.min(p.stats.health, synced.total_max_health);
+  synced.stamina = Math.min(p.stats.stamina, synced.total_max_stamina);
+  synced.absorbtion = p.stats.absorbtion;
   p.stats = synced;
   playerCache.set(p.id, p);
   globalStateRevision++;
@@ -5906,6 +5941,16 @@ resurrection.setOnSicknessExpiry(async (p) => {
   relayToMirrorViewers(p, statsPacket, false);
   spellEffects.broadcastEffectsUpdate(p);
   sendStatsToPartyMembers(p.username, p.id, p.stats);
+}
+
+resurrection.setOnSicknessExpiry(effectsChanged);
+setOnItemEffectsChange(effectsChanged);
+listener.on(Events.PLAYER_DEATH, (payload: { player?: any }) => {
+  const dead = payload?.player;
+  if (!dead?.username || setting("itemEffectsEndOnDeath") < 1) return;
+  itemEffects.end(dead)
+    .then((had) => { if (had) return effectsChanged(dead); })
+    .catch((error) => log.error(`The item effects of ${dead.username} could not be ended by their death: ${error}`));
 });
 
 export async function sendStatsToPartyMembers(playerUsername: string, playerId: string, stats: any) {

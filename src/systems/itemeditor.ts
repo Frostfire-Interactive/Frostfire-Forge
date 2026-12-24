@@ -1,4 +1,5 @@
 import query from "../controllers/sqldatabase";
+import { EFFECT_GROUP_MAX, EFFECT_SECONDS_MAX, effectOf } from "./itemeffects";
 import assetCache from "../services/assetCache";
 import log from "../modules/logger";
 import { refreshAuthItems } from "../socket/authentication_pool";
@@ -89,6 +90,7 @@ export function normalizeItem(input: any): Item {
   const consumable = type === "consumable";
   const teleports_home = consumable && !!input?.teleports_home;
   const restores = consumable && !teleports_home;
+  const gives = restores && !num(input?.teaches_recipe);
   // Only an item that is drawn when worn has a sheet; none chosen is the sheet named after the item.
   const sheet = String(input?.sprite_sheet ?? "").trim();
   // An item saved before binding existed, marked soulbound, is soulbound.
@@ -122,6 +124,9 @@ export function normalizeItem(input: any): Item {
     binding,
     sellable: !(input?.sellable === false || (input?.sellable !== undefined && input?.sellable !== null && input?.sellable !== "" && Number(input.sellable) === 0)),
     teaches_recipe: consumable && !teleports_home ? num(input?.teaches_recipe) : null,
+    // Its stats are given for this long: a recipe item only teaches.
+    effect_seconds: gives ? num(input?.effect_seconds) ?? 0 : 0,
+    effect_group: gives && (num(input?.effect_seconds) ?? 0) !== 0 && String(input?.effect_group ?? "").trim() ? String(input.effect_group).trim() : null,
     sprite_sheet: equipable && slot && DRAWN_SLOTS[slot] && sheet ? sheet : null,
   };
 }
@@ -160,7 +165,11 @@ export function validateItem(input: any, existingNames: Set<string>, originalNam
     const restores = [item.restore_health ?? 0, item.restore_stamina ?? 0];
     if (restores.some((amount) => amount < 0)) errors.push("What a consumable restores cannot be negative.");
     if (restores.some((amount) => amount > RESTORE_MAX)) errors.push("What a consumable restores is too high.");
-    if (!item.teleports_home && !item.teaches_recipe && restores.every((amount) => amount === 0)) errors.push("A consumable must restore health or stamina, or be the home item.");
+    const seconds = item.effect_seconds ?? 0;
+    if (seconds < 0 || seconds > EFFECT_SECONDS_MAX) errors.push(`An effect lasts from 0 to ${EFFECT_SECONDS_MAX} seconds.`);
+    else if (seconds > 0 && !effectOf(item)) errors.push("An effect needs at least one stat (the Stats tab).");
+    if ((item.effect_group ?? "").length > EFFECT_GROUP_MAX) errors.push(`An effect's group must be ${EFFECT_GROUP_MAX} characters or fewer.`);
+    if (!item.teleports_home && !item.teaches_recipe && seconds === 0 && restores.every((amount) => amount === 0)) errors.push("A consumable must restore health or stamina, give an effect, or be the home item.");
     // The item being saved is the home item under the name it had before this save.
     const isHomeItem = homeItem !== null && originalName !== null && originalName.toLowerCase() === homeItem.toLowerCase();
     if (item.teleports_home && homeItem !== null && !isHomeItem) errors.push(`${homeItem} is already the home item. Only one item can be.`);
@@ -174,7 +183,7 @@ const COLUMNS = [
   "stat_avoidance", "level_requirement", "equipable", "equipment_slot",
   "sell_price", "buy_price",
   "restore_health", "restore_stamina", "no_combat", "teleports_home", "soulbound", "sprite_sheet",
-  "binding", "sellable", "teaches_recipe",
+  "binding", "sellable", "teaches_recipe", "effect_seconds", "effect_group",
 ];
 
 const values = (item: Item) => [
@@ -184,7 +193,7 @@ const values = (item: Item) => [
   item.sell_price ?? 1, item.buy_price ?? 0,
   item.restore_health ?? 0, item.restore_stamina ?? 0, item.no_combat ? 1 : 0, item.teleports_home ? 1 : 0,
   item.soulbound ? 1 : 0, item.sprite_sheet ?? null,
-  item.binding ?? "none", item.sellable === false ? 0 : 1, item.teaches_recipe ?? null,
+  item.binding ?? "none", item.sellable === false ? 0 : 1, item.teaches_recipe ?? null, item.effect_seconds ?? 0, item.effect_group ?? null,
 ];
 
 async function itemsChanged(): Promise<void> {

@@ -24,6 +24,7 @@ const { tradeRange, tradeItemsMax, acceptDelayMs } = await import("../systems/tr
 const { stationRange } = await import("../systems/crafting");
 const { primaryMax } = await import("../systems/professions");
 const { trainerRange } = await import("../systems/trainers");
+const { consumableCooldownMs } = await import("../systems/consumables");
 const { default: loot } = await import("../systems/loot");
 
 const row = (setting_key: string, value: string) => ({ setting_key, value, updated_by: "tester", updated_at: 1 });
@@ -184,6 +185,13 @@ describe("the remaining constants follow the game settings", () => {
     expect(trainerRange()).toBe(120);
     await load(["trainerRange", "200"]);
     expect(trainerRange()).toBe(200);
+  });
+
+  test("the wait between consumables", async () => {
+    await load();
+    expect(consumableCooldownMs()).toBe(30_000);
+    await load(["consumableWaitSeconds", "45"]);
+    expect(consumableCooldownMs()).toBe(45_000);
   });
 
   test("how many primary professions a player can have", async () => {

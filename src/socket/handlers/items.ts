@@ -3,7 +3,7 @@ import achievements from "../../systems/achievements";
 import assetCache from "../../services/assetCache";
 import bags from "../../systems/bags";
 import { readNpcList } from "../../systems/npcStreaming";
-import consumables, { CONSUMABLE_COOLDOWN_MS, bindingOf, isKept } from "../../systems/consumables";
+import consumables, { consumableCooldownMs, bindingOf, isKept } from "../../systems/consumables";
 import equipment from "../../systems/equipment.ts";
 import homes, { cannotSetHome } from "../../systems/homes";
 import { itemsReceived, withLootDetails } from "../../systems/lootview";
@@ -18,7 +18,7 @@ import { atomically } from "../../services/batch";
 import { broadcastToAOIBestEffort } from "../aoi";
 import { listener } from "../../modules/event_bus";
 import { packetManager } from "../packet_manager";
-import { ITEM_CALL_BUSY, blockEquipmentChangeWhileInCombat, castHome, computeBagSlot, getAnimationNameForDirection, getBagBoundaries, getInventorySlots, isQuestRateLimited, isTrading, openChestOnOwner, openCorpseHere, patchInventoryBagSlots, pickupLootHere, sendBelongingsOf, sendPacket, sendSpriteSheetAnimation, sendStatsToPartyMembers, subscriptionLocked, takeChestItems, takeCorpseLootHere } from "../receiver";
+import { ITEM_CALL_BUSY, blockEquipmentChangeWhileInCombat, refuseEquipmentChange, castHome, computeBagSlot, effectsChanged, getAnimationNameForDirection, getBagBoundaries, getInventorySlots, isQuestRateLimited, isTrading, openChestOnOwner, openCorpseHere, patchInventoryBagSlots, pickupLootHere, sendBelongingsOf, sendPacket, sendSpriteSheetAnimation, sendStatsToPartyMembers, subscriptionLocked, takeChestItems, takeCorpseLootHere } from "../receiver";
 import type { PacketContext } from "./context";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
@@ -112,7 +112,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const healed = used.health > 0 ? { isCrit: false, damage: -used.health } : {};
         broadcastToAOIBestEffort(user, packetManager.updateStats({ id: user.id, target: user.id, stats: user.stats, ...healed }));
         sendStatsToPartyMembers(user.username, user.id, user.stats);
-        sendPacket(wt, packetManager.itemCooldown({ kind: "consumable", remaining: used.cooldown, total: CONSUMABLE_COOLDOWN_MS }));
+        if (used.effect) await effectsChanged(user);
+        if (used.cooldown > 0) sendPacket(wt, packetManager.itemCooldown({ kind: "consumable", remaining: used.cooldown, total: consumableCooldownMs() }));
         if (used.health > 0) listener.emit(Events.PLAYER_HEALED, { caster: user, target: user, amount: used.health, source: used.item } as any);
         listener.emit(Events.ITEM_USED, { player: user, item: used.item, health: used.health, stamina: used.stamina, home: null });
         break;
@@ -142,10 +143,13 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
       case "EQUIP_ITEM": {
         if (!currentPlayer) return;
-        if (subscriptionLocked(wt, currentPlayer, "equip")) break;
+        if (subscriptionLocked(wt, currentPlayer, "equip")) {
+          await refuseEquipmentChange(wt, currentPlayer, null);
+          break;
+        }
         // As for a bag (see BAG_EQUIP): an item on offer in a trade is not put on while the trade is open.
         if (isTrading(currentPlayer.username)) {
-          sendPacket(wt, packetManager.notify({ message: "You can't change equipment while trading." }));
+          await refuseEquipmentChange(wt, currentPlayer, "You can't change equipment while trading.");
           break;
         }
         const item = (data as any).item;
@@ -163,7 +167,10 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
         if (foundEquipment?.level_requirement) {
           const playerLevel = currentPlayer.stats.level || 1;
-          if (playerLevel < foundEquipment.level_requirement) return;
+          if (playerLevel < foundEquipment.level_requirement) {
+            await refuseEquipmentChange(wt, currentPlayer, `You must be level ${foundEquipment.level_requirement} to equip that.`);
+            return;
+          }
         }
 
         const previouslyEquippedItem = currentPlayer.equipment[slot];
@@ -286,6 +293,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             );
             await sendSpriteSheetAnimation(wt, currentAnimationName, currentPlayer.id);
           }
+        } else {
+          await refuseEquipmentChange(wt, currentPlayer, null);
+          break;
         }
         listener.emit(Events.ITEM_EQUIP, { player: currentPlayer, item: foundEquipment, slot });
         break;

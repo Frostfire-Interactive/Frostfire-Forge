@@ -200,6 +200,8 @@ const createItemsTable = async () => {
         binding VARCHAR(16) NOT NULL DEFAULT 'none',
         sellable INT NOT NULL DEFAULT 1,
         teaches_recipe INT DEFAULT NULL,
+        effect_seconds INT NOT NULL DEFAULT 0,
+        effect_group VARCHAR(64) DEFAULT NULL,
         sprite_sheet VARCHAR(255) DEFAULT NULL
     )
   `;
@@ -1198,6 +1200,9 @@ const addConsumableColumns = async () => {
     { table: "items", name: "restore_stamina", type: "INT NOT NULL DEFAULT 0" },
     { table: "items", name: "no_combat", type: "INT NOT NULL DEFAULT 0" },
     { table: "items", name: "teleports_home", type: "INT NOT NULL DEFAULT 0" },
+    // How long a consumable gives its stats, and which effects replace each other.
+    { table: "items", name: "effect_seconds", type: "INT NOT NULL DEFAULT 0" },
+    { table: "items", name: "effect_group", type: "VARCHAR(64) DEFAULT NULL" },
     // Soulbound items cannot be traded or mailed. Added with mail.
     { table: "items", name: "soulbound", type: "INT NOT NULL DEFAULT 0" },
     // The sprite sheet an equipped item is drawn with. Nothing set is the sheet named after the item.

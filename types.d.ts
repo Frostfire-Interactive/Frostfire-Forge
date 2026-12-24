@@ -302,6 +302,10 @@ declare interface Item {
   binding?: "none" | "soulbound" | "equip";
   /** Whether vendors buy it (the table holds 1 or 0). Not set: they do. */
   sellable?: boolean | number;
+  /** Consumables: how long (seconds) one gives its stats to who uses it. 0 is one that gives no effect. */
+  effect_seconds?: Nullable<number>;
+  /** Consumables that give an effect: those of one group replace each other. Nothing set is a group of its own. */
+  effect_group?: Nullable<string>;
   /** A consumable that teaches this crafting recipe (its id) when used. */
   teaches_recipe?: Nullable<number>;
   /** Equipment: the sprite sheet it is drawn with when worn. Nothing set is the sheet named after the item. */

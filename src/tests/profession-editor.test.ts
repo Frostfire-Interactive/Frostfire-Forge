@@ -54,7 +54,7 @@ const { ensureActivitySchema } = await import("../systems/activities/store");
 const editor = await import("../systems/professioneditor");
 
 
-const COLUMNS = ["name", "quality", "type", "description", "icon", "stat_armor", "stat_damage", "stat_healing", "stat_critical_chance", "stat_critical_damage", "stat_health", "stat_stamina", "stat_avoidance", "level_requirement", "equipable", "equipment_slot", "sell_price", "buy_price", "restore_health", "restore_stamina", "no_combat", "teleports_home", "soulbound", "sprite_sheet", "binding", "sellable", "teaches_recipe"];
+const COLUMNS = ["name", "quality", "type", "description", "icon", "stat_armor", "stat_damage", "stat_healing", "stat_critical_chance", "stat_critical_damage", "stat_health", "stat_stamina", "stat_avoidance", "level_requirement", "equipable", "equipment_slot", "sell_price", "buy_price", "restore_health", "restore_stamina", "no_combat", "teleports_home", "soulbound", "sprite_sheet", "binding", "sellable", "teaches_recipe", "effect_seconds", "effect_group"];
 const admin = { username: "maker", isAdmin: true };
 const world = { here: "town", isMap: async (map: string) => map === "town" || map === "cave", creatures: async () => [], npcs: async () => [], maps: async () => [], sprites: async () => [], icons: async () => [], preview: async () => null, };
 const ask = (type: string, data: any = {}, who: any = admin) => editor.handleEditorPacket(who, type, data, world);

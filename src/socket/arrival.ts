@@ -6,7 +6,7 @@ import type { LinkContext } from "../cluster/linkhooks";
 import log from "../modules/logger";
 import cooldownManager from "../services/cooldownmanager";
 import effectManager from "../services/effectmanager";
-import { CONSUMABLE_COOLDOWN_MS, setReadyIn as setConsumableReadyIn } from "../systems/consumables";
+import { consumableCooldownMs, setReadyIn as setConsumableReadyIn } from "../systems/consumables";
 import type { CarriedChain, CarriedScene } from "../systems/cutsceneplayer";
 import { rememberSicknessGiven, sicknessDurationMs, saveOnDisconnect as saveSickness, type SicknessGiven } from "../systems/resurrection";
 import { defOf } from "../systems/gamesettings/registry";
@@ -474,9 +474,9 @@ export function handoffStateOf(raw: unknown, limits: ArrivalLimits, who = "an ar
     const left = r.consumableReadyIn;
     if (!finite(left) || left < 0) {
       log.warn(`The consumable cooldown ${who} brought by handoff was dropped: ${left}`);
-    } else if (left > CONSUMABLE_COOLDOWN_MS) {
-      log.warn(`The consumable cooldown ${who} brought by handoff was ${left} ms: cut to ${CONSUMABLE_COOLDOWN_MS}`);
-      consumableReadyIn = CONSUMABLE_COOLDOWN_MS;
+    } else if (left > consumableCooldownMs()) {
+      log.warn(`The consumable cooldown ${who} brought by handoff was ${left} ms: cut to ${consumableCooldownMs()}`);
+      consumableReadyIn = consumableCooldownMs();
     } else {
       consumableReadyIn = left;
     }

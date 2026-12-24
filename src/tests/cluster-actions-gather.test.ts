@@ -636,7 +636,7 @@ const castEnd = receiverSource.indexOf("/** Breaks a player's cast home", castSt
 if (castStart < 0 || castEnd < 0) throw new Error("castGather was not found in socket/receiver.ts");
 const castGatherOf = new Function(
   `"use strict";\n${new Bun.Transpiler({ loader: "ts" }).transformSync(
-    `function make({ sendPacket, itemsReceived, gathering, tell, playerCache, playSteps, stepHooks, listener, Events, playerEditor, sendBelongingsOf, showXp, skillMessage, sendProfessionsOf }: any) {\n${receiverSource.slice(castStart, castEnd)}\nreturn castGather; }`,
+    `function make({ sendPacket, itemsReceived, gathering, tell, playerCache, playSteps, stepHooks, listener, Events, playerEditor, sendBelongingsOf, showXp, tellSkill, sendProfessionsOf }: any) {\n${receiverSource.slice(castStart, castEnd)}\nreturn castGather; }`,
   )}\nreturn make;`,
 )();
 
@@ -661,7 +661,7 @@ function casting(start: any, finish: any, broken = false, missed = false) {
     playerEditor: { pushEquipment: async (_who: any, slot: string, item: any) => { sent.push(`worn ${slot} ${item}`); } },
     sendBelongingsOf: async () => { sent.push("bags"); },
     showXp: async (_who: any, gain: any, from: any) => { sent.push(`xp ${gain.amount} ${from.creatureId}`); },
-    skillMessage: (gain: any) => `skill ${gain.skill}`,
+    tellSkill: (_who: any, gain: any) => sent.push(`skill ${gain.skill}`),
     sendProfessionsOf: async () => { sent.push("professions"); },
   });
   return { cast: () => cast(caster, 9201), sent, emitted, asked, caster };

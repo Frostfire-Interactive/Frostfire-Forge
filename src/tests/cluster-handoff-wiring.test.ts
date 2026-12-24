@@ -438,8 +438,8 @@ test("the consumable cooldown is read as time left and set from it, never past a
     expect(consumables.readyIn("ANN")).toBeGreaterThan(9_000);
     expect(consumables.readyIn("ann")).toBeLessThanOrEqual(10_000);
     expect(consumables.default.cooldownLeft("ANN")).toBeGreaterThan(9_000);
-    consumables.setReadyIn("ann", consumables.CONSUMABLE_COOLDOWN_MS * 10);
-    expect(consumables.readyIn("ann")).toBeLessThanOrEqual(consumables.CONSUMABLE_COOLDOWN_MS);
+    consumables.setReadyIn("ann", consumables.consumableCooldownMs() * 10);
+    expect(consumables.readyIn("ann")).toBeLessThanOrEqual(consumables.consumableCooldownMs());
     consumables.setReadyIn("ann", 0);
     expect(consumables.readyIn("ann")).toBe(0);
     consumables.setReadyIn("ann", 5_000);

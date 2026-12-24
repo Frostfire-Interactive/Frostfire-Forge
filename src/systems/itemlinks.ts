@@ -8,6 +8,7 @@ export const LINK_FIELDS = [
   "stat_damage", "stat_healing", "stat_armor", "stat_health", "stat_stamina",
   "stat_critical_chance", "stat_critical_damage", "stat_avoidance",
   "description", "soulbound", "no_combat", "sell_price", "icon", "binding", "sellable",
+  "restore_health", "restore_stamina", "effect_seconds", "effect_group",
 ] as const;
 
 export interface ItemLink {
@@ -31,6 +32,10 @@ export interface ItemLink {
   sellable: boolean;
   no_combat: boolean;
   sell_price: number | null;
+  restore_health: number | null;
+  restore_stamina: number | null;
+  effect_seconds: number | null;
+  effect_group: string | null;
   icon: string | null;
   iconUrl: string | null;
 }

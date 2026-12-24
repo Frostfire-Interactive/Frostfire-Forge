@@ -80,7 +80,7 @@ describe("findItemLinks", () => {
     const [sword] = findItemLinks("[Iron Sword]", items);
     const sent = Object.keys(sword).sort();
     expect(sent).toEqual([...LINK_FIELDS, "iconUrl", "kind"].sort());
-    for (const field of ["buy_price", "restore_health", "restore_stamina", "teleports_home", "equipable", "bag_slots"]) {
+    for (const field of ["buy_price", "teleports_home", "equipable", "bag_slots"]) {
       expect(field in sword).toBe(false);
     }
   });

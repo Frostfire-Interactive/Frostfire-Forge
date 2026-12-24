@@ -98,8 +98,10 @@ describe("a release and a revive", () => {
     }
   });
 
-  test("the end of Resurrection Sickness is relayed", () => {
-    const body = cut(receiver, "resurrection.setOnSicknessExpiry(", /\r?\n}\);/);
+  test("the end of Resurrection Sickness, and of what an item gave, is relayed", () => {
+    expect(receiver).toContain("resurrection.setOnSicknessExpiry(effectsChanged);");
+    expect(receiver).toContain("setOnItemEffectsChange(effectsChanged);");
+    const body = cut(receiver, "export async function effectsChanged(", /\r?\n}\r?\n/);
     expect(body).toContain("relayToMirrorViewers(p, statsPacket, false)");
   });
 });

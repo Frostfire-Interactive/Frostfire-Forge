@@ -4,20 +4,24 @@ import log from "../modules/logger";
 import bags from "./bags";
 import homes, { HOME_CAST_MS } from "./homes";
 import inventory from "./inventory";
+import itemEffects, { effectOf } from "./itemeffects";
 import { cannotLearn, knows, learn, recipeById } from "./crafting";
+import { setting } from "./gamesettings/store";
 
-/** How long (ms) after a consumable is used before the player can use another. */
-export const CONSUMABLE_COOLDOWN_MS = 30_000;
+/** How long (ms) after a consumable is used before the player can use another: the consumableWaitSeconds game setting. */
+export const consumableCooldownMs = (): number => setting("consumableWaitSeconds") * 1000;
 
 /** What a use answers: what it gave back, that a cast home starts, or why nothing happened. */
 export type UseAnswer =
-  | { ok: true; kind: "restore"; item: string; health: number; stamina: number; cooldown: number }
+  /** `cooldown`: 0 for an item that gives nothing back. `effect`: it gave its stats for a time. */
+  | { ok: true; kind: "restore"; item: string; health: number; stamina: number; cooldown: number; effect?: true }
   | { ok: true; kind: "home"; item: string; cast: number }
   | { ok: true; kind: "learn"; item: string; recipe: string }
   | { ok: false; message: string };
 
 /** What the rules read of a player. A use changes the `stats` it is handed: they are the ones the server holds. */
 export interface User {
+  id?: unknown;
   username: string;
   isDead?: boolean;
   isGhost?: boolean;
@@ -79,7 +83,7 @@ export function readyIn(username: string): number {
 export function setReadyIn(username: string, ms: number): void {
   const name = lower(username);
   if (!name) return;
-  const left = Math.min(Number(ms) || 0, CONSUMABLE_COOLDOWN_MS);
+  const left = Math.min(Number(ms) || 0, consumableCooldownMs());
   if (left > 0) readyAt.set(name, Date.now() + left);
   else readyAt.delete(name);
 }
@@ -169,7 +173,8 @@ const consumables = {
     const home = teleportsHome(definition);
     const gives = restoresOf(definition);
     const teaches = teachesRecipe(definition);
-    if (!home && !teaches && gives.health === 0 && gives.stamina === 0) return refuse(`${item} cannot be used.`);
+    const effect = effectOf(definition), restores = gives.health > 0 || gives.stamina > 0;
+    if (!home && !teaches && !effect && !restores) return refuse(`${item} cannot be used.`);
     const level = amount(definition.level_requirement);
     if (level > amount(stats.level)) return refuse(`You must be level ${level} to use ${item}.`);
     if (definition.no_combat && player.combat) return refuse(`${item} cannot be used in combat.`);
@@ -181,12 +186,13 @@ const consumables = {
       return { ok: true, kind: "home", item, cast: HOME_CAST_MS };
     }
 
-    if (consumables.cooldownLeft(name, now) > 0) return refuse("You cannot use another item yet.");
+    // The wait is between items that give health or stamina back: one that only gives an effect has none, and starts none.
+    if (restores && consumables.cooldownLeft(name, now) > 0) return refuse("You cannot use another item yet.");
     const mostHealth = most(stats.total_max_health, stats.max_health);
     const mostStamina = most(stats.total_max_stamina, stats.max_stamina);
     const fullHealth = gives.health === 0 || stats.health >= mostHealth;
     const fullStamina = gives.stamina === 0 || stats.stamina >= mostStamina;
-    if (fullHealth && fullStamina) {
+    if (!effect && fullHealth && fullStamina) {
       const what = [gives.health > 0 ? "health" : "", gives.stamina > 0 ? "stamina" : ""].filter(Boolean);
       return refuse(`Your ${what.join(" and ")} ${what.length > 1 ? "are" : "is"} already full.`);
     }
@@ -194,11 +200,14 @@ const consumables = {
     try {
       return await atomically([name], async (batch) => {
         // Asked again where nothing else of the player's changes: of two uses sent together, the second finds the first's cooldown.
-        if (consumables.cooldownLeft(name, now) > 0) throw new Refused("You cannot use another item yet.");
+        if (restores && consumables.cooldownLeft(name, now) > 0) throw new Refused("You cannot use another item yet.");
         if (!(await inventory.heldIn(batch, name, item))) throw new Refused("You do not have that.");
         if (!(await inventory.remove(name, { name: item, quantity: 1 }, batch))) throw new Refused("You do not have that.");
 
-        const answer: UseAnswer = { ok: true, kind: "restore", item, health: 0, stamina: 0, cooldown: CONSUMABLE_COOLDOWN_MS };
+        if (effect) await itemEffects.give(batch, player, definition, effect, now);
+
+        const cooldown = restores ? consumableCooldownMs() : 0;
+        const answer: UseAnswer = { ok: true, kind: "restore", item, health: 0, stamina: 0, cooldown, ...(effect ? { effect: true as const } : {}) };
         // Once the item is taken, and before anything else of the player's is: the stats as they are then.
         batch.kept(() => {
           const health = Math.max(0, Math.min(gives.health, mostHealth - stats.health));
@@ -207,7 +216,7 @@ const consumables = {
           stats.stamina = Math.round(stats.stamina + stamina);
           answer.health = health;
           answer.stamina = stamina;
-          readyAt.set(name, now + CONSUMABLE_COOLDOWN_MS);
+          if (restores) readyAt.set(name, now + cooldown);
         });
         return answer;
       });

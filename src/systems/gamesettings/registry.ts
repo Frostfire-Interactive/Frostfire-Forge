@@ -134,6 +134,10 @@ export const SETTINGS: readonly SettingDef[] = [
   { key: "globalCooldownSeconds", section: "Combat and regen", label: "Instant spell time (seconds)", kind: "number", default: 1.5, min: 0.5, max: 10,
     help: "The cast time an instant spell counts as when its bonus from stats is worked out: a spell scales with "
       + "max(this, its cast time) / 3.5. It does not space casts apart. Applies from the next cast." },
+  { key: "consumableWaitSeconds", section: "Combat and regen", label: "Wait between consumables (seconds)", kind: "number", default: 30, min: 0, max: 3600, integer: true,
+    help: "How long a player waits after an item that gives back health or stamina before using another; applies from the next item used." },
+  { key: "itemEffectsEndOnDeath", section: "Combat and regen", label: "Death ends item effects (0 no, 1 yes)", kind: "number", default: 0, min: 0, max: 1, integer: true,
+    help: "Whether dying takes away what an item gives for a time, such as an elixir or a meal. Applies from the next death." },
   { key: "critHealMultiplier", section: "Combat and regen", label: "Critical heal multiplier", kind: "number", default: 1.5, min: 1, max: 10,
     help: "How much a critical heal multiplies the amount healed; applies from the next heal." },
   { key: "creatureSpellLevelMin", section: "Combat and regen", label: "Creature spell damage per level (lowest)", kind: "number", default: 0.8, min: 0, max: 50,

@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { BLANK, BODY, LIMITS, ORIGINALS, TEXT_KEYS, TIMING, canFail, fill, readActivity, textsOf, type TextKey } from "../systems/activities/model";
+import { BLANK, BODY, LIMITS, ORIGINALS, SPOTS, TEXT_KEYS, TIMING, canFail, fill, readActivity, textsOf, type TextKey } from "../systems/activities/model";
 
 const ITEMS = ["Pickaxe", "Torch", "Copper Ore"];
 const ANIMATIONS = ["cast_*", "mine"];
 const mining = (over: Record<string, unknown> = {}) => ({
   name: "Mine ore", where: "world", verb: "mine", reach: 120, tool: "hand", uses: [{ item: "torch", quantity: 1 }], level: 5, peace: true,
   steps: [{ kind: "cast", text: "Mining", ms: 3000, still: true, animation: "mine", face: true }],
-  success: { message: "Clink.", tool_chance: 2, wait: 0 }, failure: { message: "The rock holds.", tool_chance: 5, wait: 0 }, texts: { ...BLANK.texts }, body: BODY, usual: null, ...over,
+  success: { message: "Clink.", tool_chance: 2, wait: 0 }, failure: { message: "The rock holds.", tool_chance: 5, wait: 0 }, texts: { ...BLANK.texts }, body: BODY, spots: SPOTS, usual: null, ...over,
 });
 const step = (over: Record<string, unknown>) => ({ steps: [{ ...mining().steps[0], ...over }] });
 const read = (over?: Record<string, unknown>) => readActivity(mining(over), ITEMS, ANIMATIONS);
@@ -105,7 +105,7 @@ describe("the built-in fishing and crafting", () => {
     const { where, tool, uses, level, peace, steps, success } = ORIGINALS.crafting;
     expect({ where, tool, uses, level, peace }).toEqual({ where: "station", tool: "none", uses: [], level: 0, peace: false });
     expect(steps).toEqual([{ kind: "cast", text: "{recipe}", ms: 1000, recipe_time: true, still: true, animation: "cast_*", face: false }]);
-    expect(fill(success.message, { item: "3 Nail" })).toBe("You made 3 Nail.");
+    expect(success.message).toBe(""); // what is made is shown in the loot list
     expect(said("crafting", "gone")).toBe("That recipe does not exist.");
     expect(said("crafting", "unknown")).toBe("You do not know that recipe.");
     expect(said("crafting", "place", { station: "an Anvil" })).toBe("That is made at an Anvil.");
@@ -160,12 +160,23 @@ test("only at a station does a bar take the recipe's time, and it needs none of 
 
 test("the texts of an activity are those it can say", () => {
   const { tiles, station } = { tiles: textsOf("tiles", ORIGINALS.fishing.steps), station: textsOf("station", ORIGINALS.crafting.steps) };
-  const news = ["unready", "missed", "strayed", "stowed", "unknown", "place", "trading", "unlooted", "notyours"];
+  const news = ["unready", "missed", "strayed", "stowed", "unknown", "place", "trading", "unlooted", "notyours", "bare"];
   expect(textsOf("world", ORIGINALS.gathering.steps)).toEqual(TEXT_KEYS.filter((key) => !news.includes(key)));
-  expect(tiles.filter((key) => news.includes(key))).toEqual(["unready", "missed", "strayed", "stowed"]);
+  expect(tiles.filter((key) => news.includes(key))).toEqual(["unready", "bare", "missed", "strayed", "stowed"]);
   expect(tiles).not.toContain("lost");
-  expect(textsOf("tiles", ORIGINALS.gathering.steps).filter((key) => news.includes(key))).toEqual(["unready"]);
+  expect(textsOf("tiles", ORIGINALS.gathering.steps).filter((key) => news.includes(key))).toEqual(["unready", "bare"]);
   expect(station.filter((key) => news.includes(key))).toEqual(["unknown", "place", "trading"]);
+});
+
+test("only what is done on tiles uses its spots up", () => {
+  const spots = (where: string, given: unknown) => {
+    const answer = read({ where, spots: given });
+    return answer.ok ? answer.definition.spots : Object.keys(answer.fields);
+  };
+  expect(spots("tiles", { rests: 300_000, around: 48 })).toEqual({ rests: 300_000, around: 48 });
+  expect(spots("tiles", undefined)).toEqual(SPOTS);
+  expect(spots("world", { rests: 300_000, around: 48 })).toEqual(SPOTS);
+  expect(spots("tiles", { rests: LIMITS.rests + 1, around: -1 })).toEqual(["spots.rests", "spots.around"]);
 });
 
 describe("a timing bar", () => {

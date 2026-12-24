@@ -118,7 +118,7 @@ afterAll(() => {
 
 const { clearCaches } = await import("../services/datacache");
 const { default: log } = await import("../modules/logger");
-const { default: consumables, CONSUMABLE_COOLDOWN_MS, HOME_GIVE_TRIES, isKept, teleportsHome } = await import("../systems/consumables");
+const { default: consumables, consumableCooldownMs, HOME_GIVE_TRIES, isKept, teleportsHome } = await import("../systems/consumables");
 const { default: cooldownManager } = await import("../services/cooldownmanager");
 const { resetCooldowns } = await import("../systems/cooldowns");
 const { setWarpReadyIn, warpReadyIn } = await import("../systems/warpcooldown");
@@ -168,11 +168,11 @@ beforeEach(async () => {
 describe("using a consumable", () => {
   test("restores its health, takes one from the bags and starts the cooldown", async () => {
     const hero = person();
-    expect(await use(hero, "health potion")).toEqual({ ok: true, kind: "restore", item: "Health Potion", health: 50, stamina: 0, cooldown: CONSUMABLE_COOLDOWN_MS });
+    expect(await use(hero, "health potion")).toEqual({ ok: true, kind: "restore", item: "Health Potion", health: 50, stamina: 0, cooldown: consumableCooldownMs() });
     expect(hero.stats.health).toBe(90);
     expect(hero.stats.stamina).toBe(10);
     expect(holds("hero")["Health Potion"]).toBe(2);
-    expect(consumables.cooldownLeft("HERO", NOW + 1000)).toBe(CONSUMABLE_COOLDOWN_MS - 1000);
+    expect(consumables.cooldownLeft("HERO", NOW + 1000)).toBe(consumableCooldownMs() - 1000);
   });
 
   test("never restores past the most the player can have, and says what it did restore", async () => {
@@ -194,7 +194,7 @@ describe("using a consumable", () => {
     expect(holds("hero")["Stamina Draught"]).toBeUndefined();
 
     const other = person();
-    expect(await consumables.use(other, "Hearty Stew", { now: NOW + CONSUMABLE_COOLDOWN_MS })).toMatchObject({ ok: true, health: 20, stamina: 20 });
+    expect(await consumables.use(other, "Hearty Stew", { now: NOW + consumableCooldownMs() })).toMatchObject({ ok: true, health: 20, stamina: 20 });
     expect(other.stats).toMatchObject({ health: 60, stamina: 30 });
   });
 
@@ -248,7 +248,7 @@ describe("a use is refused, and nothing is taken", () => {
   test("in combat, for an item that cannot be used there", async () => {
     await refused(person("hero", { combat: true }), "Hearty Stew", "Hearty Stew cannot be used in combat.");
     expect(await use(person("hero", { combat: true }), "Health Potion")).toMatchObject({ ok: true });
-    expect(await consumables.use(person(), "Hearty Stew", { now: NOW + CONSUMABLE_COOLDOWN_MS })).toMatchObject({ ok: true });
+    expect(await consumables.use(person(), "Hearty Stew", { now: NOW + consumableCooldownMs() })).toMatchObject({ ok: true });
   });
 
   test("when everything it restores is already full", async () => {
@@ -272,9 +272,9 @@ describe("the cooldown every consumable shares", () => {
   test("refuses any other consumable until it is over", async () => {
     const hero = person();
     expect(await use(hero, "Health Potion")).toMatchObject({ ok: true });
-    expect(await consumables.use(hero, "Stamina Draught", { now: NOW + CONSUMABLE_COOLDOWN_MS - 1 })).toEqual({ ok: false, message: "You cannot use another item yet." });
+    expect(await consumables.use(hero, "Stamina Draught", { now: NOW + consumableCooldownMs() - 1 })).toEqual({ ok: false, message: "You cannot use another item yet." });
     expect(holds("hero")["Stamina Draught"]).toBe(1);
-    expect(await consumables.use(hero, "Stamina Draught", { now: NOW + CONSUMABLE_COOLDOWN_MS })).toMatchObject({ ok: true });
+    expect(await consumables.use(hero, "Stamina Draught", { now: NOW + consumableCooldownMs() })).toMatchObject({ ok: true });
   });
 
   test("is each player's own, and is not lost when they leave", async () => {
@@ -283,8 +283,8 @@ describe("the cooldown every consumable shares", () => {
     expect(consumables.cooldownLeft("ally", NOW)).toBe(0);
     expect(await use(person("ally"), "Health Potion")).toMatchObject({ ok: true });
     // Nothing forgets it but time.
-    expect(consumables.cooldownLeft("hero", NOW + 10)).toBe(CONSUMABLE_COOLDOWN_MS - 10);
-    expect(consumables.cooldownLeft("hero", NOW + CONSUMABLE_COOLDOWN_MS)).toBe(0);
+    expect(consumables.cooldownLeft("hero", NOW + 10)).toBe(consumableCooldownMs() - 10);
+    expect(consumables.cooldownLeft("hero", NOW + consumableCooldownMs())).toBe(0);
   });
 
   test("lets one of two uses sent together through", async () => {
@@ -307,7 +307,7 @@ describe("an admin resets a player's cooldowns", () => {
     await use(person("ally"), "Health Potion");
     consumables.clearCooldown("HERO");
     expect(consumables.cooldownLeft("hero", NOW)).toBe(0);
-    expect(consumables.cooldownLeft("ally", NOW)).toBe(CONSUMABLE_COOLDOWN_MS);
+    expect(consumables.cooldownLeft("ally", NOW)).toBe(consumableCooldownMs());
     expect(await use(hero, "Health Potion")).toMatchObject({ ok: true });
   });
 
