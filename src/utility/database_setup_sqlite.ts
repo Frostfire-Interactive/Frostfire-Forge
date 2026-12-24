@@ -227,6 +227,8 @@ const createItemsTable = async () => {
         binding TEXT NOT NULL DEFAULT 'none',
         sellable INTEGER NOT NULL DEFAULT 1,
         teaches_recipe INTEGER DEFAULT NULL,
+        effect_seconds INTEGER NOT NULL DEFAULT 0,
+        effect_group TEXT DEFAULT NULL,
         sprite_sheet TEXT DEFAULT NULL
     );
   `;
@@ -1149,6 +1151,8 @@ const addItemColumns = async () => {
     { name: "restore_stamina", type: "INTEGER NOT NULL DEFAULT 0" },
     { name: "no_combat", type: "INTEGER NOT NULL DEFAULT 0" },
     { name: "teleports_home", type: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "effect_seconds", type: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "effect_group", type: "TEXT DEFAULT NULL" },
   ]);
   // Soulbound items cannot be traded or mailed. Added with mail.
   await addMissingColumns("items", [{ name: "soulbound", type: "INTEGER NOT NULL DEFAULT 0" }]);

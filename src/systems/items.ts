@@ -34,15 +34,17 @@ export async function ensureSoulboundColumn(): Promise<boolean> {
   }
 }
 
-/** The crafting options of an item: how it binds, whether vendors buy it, and the recipe a consumable teaches. */
+/** The options of an item: how it binds, whether vendors buy it, the recipe a consumable teaches, and how long its effect lasts. */
 export async function ensureItemOptionColumns(): Promise<boolean> {
   try {
     await ensureItemColumn("binding", { mysql: "VARCHAR(16) NOT NULL DEFAULT 'none'", sqlite: "TEXT NOT NULL DEFAULT 'none'" });
     await ensureItemColumn("sellable", { mysql: "INT NOT NULL DEFAULT 1", sqlite: "INTEGER NOT NULL DEFAULT 1" });
     await ensureItemColumn("teaches_recipe", { mysql: "INT DEFAULT NULL", sqlite: "INTEGER DEFAULT NULL" });
+    await ensureItemColumn("effect_seconds");
+    await ensureItemColumn("effect_group", { mysql: "VARCHAR(64) DEFAULT NULL", sqlite: "TEXT DEFAULT NULL" });
     return true;
   } catch (error) {
-    log.warn(`[Items] The crafting columns could not be added to items, so no item binds when equipped and every item sells: ${error}`);
+    log.warn(`[Items] The option columns could not be added to items, so no item binds when equipped or gives an effect, and every item sells: ${error}`);
     return false;
   }
 }

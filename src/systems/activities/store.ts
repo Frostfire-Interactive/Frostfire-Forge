@@ -47,8 +47,8 @@ function toActivity(row: any): Activity {
   const definition: Definition = { ...original, ...held };
   const texts = { ...original.texts };
   for (const key of TEXT_KEYS) if (typeof held?.texts?.[key] === "string" && held.texts[key]) texts[key] = held.texts[key];
-  const { success, failure, body } = original;
-  Object.assign(definition, { success: { ...success, ...held?.success }, failure: { ...failure, ...held?.failure }, body: { ...body, ...held?.body } });
+  const { success, failure, body, spots } = original;
+  Object.assign(definition, { success: { ...success, ...held?.success }, failure: { ...failure, ...held?.failure }, body: { ...body, ...held?.body }, spots: { ...spots, ...held?.spots } });
   return { ...definition, texts, id: Number(row.id), name: String(row.name), builtin };
 }
 

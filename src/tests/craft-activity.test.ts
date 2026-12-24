@@ -38,7 +38,8 @@ const { DEFAULT_GAINS, DEFAULT_RANKS } = await import("../systems/skillrules");
 const { castCraft } = await import("../socket/craftcast");
 const { pressBar } = await import("../socket/timingcast");
 
-const { name: _name, ...original } = ORIGINALS.crafting;
+const { name: _name, ...crafted } = ORIGINALS.crafting;
+const original = { ...crafted, success: { ...crafted.success, message: "You made {item}." } };
 const heat = { kind: "cast", text: "Heat the forge", ms: 2000, still: true, animation: "cast_*", face: false };
 const own = original.steps[0]!;
 const activity = (over = {}) => db.run("INSERT OR REPLACE INTO activities (id, name, definition) VALUES (5, 'Smelting', ?)", [JSON.stringify({ ...original, verb: "smelt", ...over })]);
@@ -267,7 +268,8 @@ test("a recipe with no activity, or one that is gone, plays as crafting did to b
   for (const activity_id of [null, 99]) {
     log = [];
     recipe({ activity_id });
-    expect(await make()).toEqual(["You made 1 Iron Bar."]);
+    expect(await make()).toEqual([""]);
+    expect(log.some(([what, ok]) => what === "result" && ok)).toBe(true);
   }
   expect(refused.at(-1)).toEqual(["forge", "Crafting"]);
 });

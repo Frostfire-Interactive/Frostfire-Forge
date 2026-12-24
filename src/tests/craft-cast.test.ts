@@ -114,8 +114,8 @@ describe("making something takes its time", () => {
   test("a count is made one after another, each shown and each with its own skill", async () => {
     await make(await saved(), 2);
     expect(log).toEqual([
-      ["progress", 0, 2, true], ["bar", "Steel", 2000], ["result", true, "You made 1 Iron Bar."], ["made", 1, 2],
-      ["progress", 1, 2, true], ["bar", "Steel", 2000], ["result", true, "You made 1 Iron Bar."], ["made", 1, 3],
+      ["progress", 0, 2, true], ["bar", "Steel", 2000], ["result", true, ""], ["made", 1, 2],
+      ["progress", 1, 2, true], ["bar", "Steel", 2000], ["result", true, ""], ["made", 1, 3],
       ["progress", 2, 2, false],
     ]);
     expect(holds("hero")).toEqual({ "Iron Ore": 3, "Iron Bar": 2 });
@@ -124,7 +124,7 @@ describe("making something takes its time", () => {
 
   test("a recipe with no craft time is made whole at once, with no bar", async () => {
     await make(await saved({ craft_ms: 0 }), 3);
-    expect(log).toEqual([["result", true, "You made 3 Iron Bar."], ["made", 3, 4]]);
+    expect(log).toEqual([["result", true, ""], ["made", 3, 4]]);
     expect(holds("hero")).toEqual({ "Iron Ore": 2, "Iron Bar": 3 });
   });
 });

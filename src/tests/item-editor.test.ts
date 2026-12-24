@@ -164,7 +164,7 @@ describe("a consumable", () => {
     expect(editor.validateItem(potion(), names(), null)).toEqual([]);
     expect(editor.validateItem(potion({ restore_health: 0, restore_stamina: 30 }), names(), null)).toEqual([]);
     expect(editor.validateItem(potion({ restore_health: 0, teleports_home: true }), names(), null)).toEqual([]);
-    expect(editor.validateItem(potion({ restore_health: 0 }), names(), null)).toContain("A consumable must restore health or stamina, or be the home item.");
+    expect(editor.validateItem(potion({ restore_health: 0 }), names(), null)).toContain("A consumable must restore health or stamina, give an effect, or be the home item.");
     expect(editor.validateItem(potion({ restore_health: -5 }), names(), null)).toContain("What a consumable restores cannot be negative.");
     expect(editor.validateItem(potion({ restore_stamina: -1 }), names(), null)).toContain("What a consumable restores cannot be negative.");
     expect(editor.validateItem(potion({ restore_health: editor.RESTORE_MAX + 1 }), names(), null)).toContain("What a consumable restores is too high.");

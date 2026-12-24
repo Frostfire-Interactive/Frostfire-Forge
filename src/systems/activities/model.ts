@@ -81,26 +81,36 @@ export interface BodyRules {
   goes: boolean;
 }
 
+/** What only an activity on tiles asks: a spot that was used gives that player nothing for a while. */
+export interface SpotRules {
+  /** ms a spot stays bare for whoever used it. 0: it never does. */
+  rests: number;
+  /** px around where it was used that are bare with it. */
+  around: number;
+}
+
 export const TEXT_KEYS = [
   "gone", "far", "dead", "stunned", "moving", "combat", "full", "lost", "failed",
   "profession", "skill", "tool", "uses", "level", "nothing", "broke",
   "unready", "missed", "strayed", "stowed", "unknown", "place", "trading",
-  "waiting", "unlooted", "notyours",
+  "waiting", "unlooted", "notyours", "bare",
 ] as const;
 export type TextKey = (typeof TEXT_KEYS)[number];
 
 const LINE_TEXTS: readonly TextKey[] = ["missed", "strayed", "stowed"];
 const STATION_TEXTS: readonly TextKey[] = ["gone", "unknown", "place", "far", "dead", "combat", "trading", "full", "failed", "profession", "skill", "tool", "uses", "level", "waiting"];
 const BODY_TEXTS: readonly TextKey[] = ["unlooted", "notyours"];
+/** Only what is done on tiles leaves a bare spot. */
+const TILE_TEXTS: readonly TextKey[] = ["bare"];
 
 /** The texts an activity done there, with these steps, can say. */
 export function textsOf(where: Where, steps: readonly Step[]): TextKey[] {
   if (where === "station") return [...STATION_TEXTS];
-  const common = TEXT_KEYS.filter((key) => STATION_TEXTS.includes(key) ? key !== "unknown" && key !== "place" && key !== "trading" : !LINE_TEXTS.includes(key) && !BODY_TEXTS.includes(key) && key !== "unready");
+  const common = TEXT_KEYS.filter((key) => STATION_TEXTS.includes(key) ? key !== "unknown" && key !== "place" && key !== "trading" : !LINE_TEXTS.includes(key) && !BODY_TEXTS.includes(key) && !TILE_TEXTS.includes(key) && key !== "unready");
   if (where === "world") return common;
   if (where === "creatures") return [...common, "unready", ...BODY_TEXTS];
   if (where === "anywhere") return [...common.filter((key) => key !== "gone" && key !== "far" && key !== "lost"), "unready"];
-  return [...common.filter((key) => key !== "lost"), "unready", ...(steps.some((step) => step.kind === "line") ? LINE_TEXTS : [])];
+  return [...common.filter((key) => key !== "lost"), "unready", ...TILE_TEXTS, ...(steps.some((step) => step.kind === "line") ? LINE_TEXTS : [])];
 }
 
 export interface UsedItem { item: string; quantity: number }
@@ -124,6 +134,7 @@ export interface Definition {
   failure: Ending;
   texts: Record<TextKey, string>;
   body: BodyRules;
+  spots: SpotRules;
   /** Done anywhere: the rule set it goes by where no zone has one for it. */
   usual: number | null;
 }
@@ -136,7 +147,7 @@ export interface Activity extends Definition {
 }
 
 /** Only guards against nonsense. */
-export const LIMITS = { name: 64, verb: 32, text: 200, steps: 8, ms: 600_000, reach: 4096, walk: 4096, uses: 8, quantity: 999, level: 10_000, wait: 604_800_000, stays: 3_600_000, hits: 20, misses: 20 };
+export const LIMITS = { name: 64, verb: 32, text: 200, steps: 8, ms: 600_000, reach: 4096, walk: 4096, uses: 8, quantity: 999, level: 10_000, wait: 604_800_000, stays: 3_600_000, rests: 86_400_000, around: 4096, hits: 20, misses: 20 };
 
 const TEXTS: Record<TextKey, string> = {
   gone: "There is nothing there to {verb}.",
@@ -165,17 +176,19 @@ const TEXTS: Record<TextKey, string> = {
   waiting: "You can {verb} again in {time}.",
   unlooted: "Its loot must be taken first.",
   notyours: "You had no part in killing that.",
+  bare: "There is nothing left to {verb} there for now.",
 };
 
 const ending = (): Ending => ({ message: "", tool_chance: 0, wait: 0 });
 /** What the settings for bodies, and a timing bar, are filled in with. */
 export const BODY: BodyRules = { looted: true, who: "anyone", stays: 60_000, goes: true };
+export const SPOTS: SpotRules = { rests: 0, around: 0 };
 export const TIMING: TimingStep = { kind: "timing", text: "Steady", animation: "cast_*", face: true, zone: 20, cross: 1200, hits: 3, misses: 1, round: 10_000 };
 
 const gathering = (): Definition => ({
   where: "world", verb: "gather", reach: 100, tool: "none", uses: [], level: 0, peace: true,
   steps: [{ kind: "cast", text: "Gathering", ms: 1000, still: true, animation: "cast_*", face: false }],
-  success: ending(), failure: ending(), texts: { ...TEXTS, lost: "Someone else gathered it." }, body: { ...BODY }, usual: null,
+  success: ending(), failure: ending(), texts: { ...TEXTS, lost: "Someone else gathered it." }, body: { ...BODY }, spots: { ...SPOTS }, usual: null,
 });
 
 /** What a new activity is filled in with. */
@@ -195,7 +208,6 @@ export const ORIGINALS: Record<Builtin, { name: string } & Definition> = {
   crafting: {
     name: "Crafting", ...gathering(), where: "station", verb: "make", peace: false,
     steps: [{ kind: "cast", text: "{recipe}", ms: 1000, recipe_time: true, still: true, animation: "cast_*", face: false }],
-    success: { message: "You made {item}.", tool_chance: 0, wait: 0 },
     texts: {
       ...TEXTS, gone: "That recipe does not exist.", far: "You are too far from {station}.", dead: "You cannot craft while dead.", trading: "You cannot craft while trading.",
       profession: "You need {profession} for that.", skill: "You need {skill} {profession} for that.", tool: "You need {tool} to {verb} that.", uses: "You do not have enough {item}.",
@@ -354,8 +366,13 @@ export function readActivity(raw: any, items: readonly string[], animations: rea
     if (raw.body.who !== "anyone" && raw.body.who !== "group") fields["body.who"] = "Pick who may.";
     Object.assign(body, { looted: raw.body.looted !== false, who: raw.body.who, stays: whole(fields, "body.stays", raw.body.stays, 0, LIMITS.stays, "How long it stays, in ms,"), goes: raw.body.goes !== false });
   }
+  const spots = { ...SPOTS };
+  if (where === "tiles" && raw?.spots) {
+    spots.rests = whole(fields, "spots.rests", raw.spots.rests, 0, LIMITS.rests, "How long it stays bare, in ms,");
+    spots.around = whole(fields, "spots.around", raw.spots.around, 0, LIMITS.around, "The distance around it");
+  }
   const named_usual = where === "anywhere" ? raw?.usual ?? null : null, usual = named_usual === null ? null : whole(fields, "usual", named_usual, 1, Number.MAX_SAFE_INTEGER, "The rule set");
 
   if (Object.keys(fields).length) return wrong(fields);
-  return { ok: true, name, definition: { where, verb, reach, tool, uses, level, peace: raw?.peace !== false, steps, success, failure, texts, body, usual } };
+  return { ok: true, name, definition: { where, verb, reach, tool, uses, level, peace: raw?.peace !== false, steps, success, failure, texts, body, spots, usual } };
 }

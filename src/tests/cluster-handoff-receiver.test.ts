@@ -153,7 +153,7 @@ test("the probe's arrival record is cut down to what this node's spells could ha
   expect(s.dots.map((d: any) => d.damagePerTick)).toEqual([-7]);
   // Clamped: the sickness to a full one, the consumable cooldown to a full one.
   expect(s.sickUntil).toBe(now + sicknessDurationMs());
-  expect(s.consumableReadyIn).toBe(consumables.CONSUMABLE_COOLDOWN_MS);
+  expect(s.consumableReadyIn).toBe(consumables.consumableCooldownMs());
   expect(s.corpse).toBeNull();
   // Each one dropped or clamped is a warning that names the player.
   expect(logged.warned.length).toBe(6 + 3 + 2 + 9 + 1 + 1 + 1);

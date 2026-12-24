@@ -148,6 +148,13 @@ async function marksUnder(mapName: string, x: number, y: number): Promise<TileMa
   return chunk ? marksInChunk(chunk, tx - cx * size, ty - cy * size, world.map.data.tilesets || [], held) : [];
 }
 
+/** The middle (px) of the tile a point of a map is on. */
+export async function middleOfTile(mapName: string, x: number, y: number): Promise<{ x: number; y: number }> {
+  const name = mapKey(mapName), world = getWorldMap(name), map = world ? null : await flatMap(name);
+  const width = world?.tileWidth ?? (Number(map?.tilewidth) || 16), height = world?.tileHeight ?? (Number(map?.tileheight) || 16);
+  return { x: (Math.floor(x / width) + 0.5) * width, y: (Math.floor(y / height) + 0.5) * height };
+}
+
 /** The zones around a point (px) of a map, the smallest first. */
 export async function zonesUnder(mapName: string, x: number, y: number): Promise<MapZone[]> {
   if (!onMap(x, y)) return [];

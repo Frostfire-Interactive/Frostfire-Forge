@@ -216,6 +216,27 @@ describe("cast bars", () => {
     expect(at.seen.length).toBe(2);
     expect(written.length).toBe(1);
   });
+
+  test("a spot that gave something is bare after it, with what is near; one that gave nothing is not", async () => {
+    const DIG = 3;
+    activity(DIG, "Dig", { steps: bars, spots: { rests: 60_000, around: 16 } });
+    rule(31, DIG, ["Pickaxe"], "Copper Ore", { fail_chance: 100, fail_until: 1000 });
+    db.run("DELETE FROM activity_tiles");
+    mark(3, DIG, 31);
+    await click();
+    await clock.pass(1500);
+    expect(written).toMatchObject([{ failed: true }]);
+    rule(31, DIG, ["Pickaxe"], "Copper Ore");
+    await click();
+    await clock.pass(1500);
+    expect(holds("Copper Ore")).toBe(1);
+    // the same tile, and the next: another corner of them is no other spot
+    for (const x of [96, 111, 112, 127]) await click({ x });
+    expect(said().slice(-4)).toEqual(Array(4).fill("There is nothing left to dig there for now."));
+    await click({ x: 128 });
+    await clock.pass(1500);
+    expect(holds("Copper Ore")).toBe(2);
+  });
 });
 
 describe("what stands in the way", () => {

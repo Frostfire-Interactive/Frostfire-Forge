@@ -8,6 +8,7 @@ import player, { hasLineOfSight } from "../../systems/player.ts";
 import playerCache from "../../services/playermanager.ts";
 import spellEffects, { spellHasHostileEffects, cancelEffect } from "../../systems/spelleffects";
 import spells from "../../systems/spells";
+import itemEffects from "../../systems/itemeffects";
 import { Events, setPlayerCombat } from "../../systems/events";
 import { areaCastRefusal, areaSpellHarms, PVP_BODY, type PvpAllowed } from "../../systems/pvpzone";
 import { isHeld } from "../../systems/cutsceneheld";
@@ -19,7 +20,7 @@ import { rollHeal, spellManaCost } from "../../systems/spellmath";
 import { spawnZone } from "../../systems/groundaoe";
 import { forgetLook } from "../looks";
 import { updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastCastToAOI, broadcastGroundPreviewToAOI, clearGroundPreviewForAOI, findPlayersWithTargetInAOI, relayToMirrorViewers } from "../aoi";
-import { bumpStateRevision, castSpellOnCreature, despawnBatchQueue, directionToward, faceToward, filterPlayersByMap, handlePlayerDeath, hitRemotePlayer, playersAndMirrorsNear, remoteHit, resolveSpellParticles, resumeWalkingFacing, routeSplashToMirror, sendPacket, sendPositionAnimation, sendStatsToPartyMembers, spawnBatchQueue, splashCreatures, stateRevision, subscriptionLocked, withMirrors } from "../receiver";
+import { bumpStateRevision, castSpellOnCreature, despawnBatchQueue, directionToward, effectsChanged, faceToward, filterPlayersByMap, handlePlayerDeath, hitRemotePlayer, playersAndMirrorsNear, remoteHit, resolveSpellParticles, resumeWalkingFacing, routeSplashToMirror, sendPacket, sendPositionAnimation, sendStatsToPartyMembers, spawnBatchQueue, splashCreatures, stateRevision, subscriptionLocked, withMirrors } from "../receiver";
 import type { PacketContext } from "./context";
 import { inParty as inPartyList } from "../partystate.ts";
 import { sameName } from "../../modules/names";
@@ -1517,8 +1518,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (!currentPlayer) return;
         const effectId = (data as any)?.id;
         if (!effectId) return;
-        const removed = spellEffects.cancelEffect(currentPlayer, effectId);
-        if (removed) {
+        // The effect of an item: its stats go with it.
+        if (await itemEffects.end(currentPlayer, String(effectId))) await effectsChanged(currentPlayer);
+        else if (spellEffects.cancelEffect(currentPlayer, effectId)) {
           spellEffects.broadcastEffectsUpdate(currentPlayer);
           broadcastToAOIBestEffort(
             currentPlayer,

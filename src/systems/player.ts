@@ -15,6 +15,7 @@ import { rowCache, keyedTableCache, dropRows, dropAllRows, reloadTable, type Row
 import type { Batch } from "../services/batch";
 import { Events, listener } from "./events";
 import { isSick, applySicknessToStats } from "./resurrection";
+import itemEffects from "./itemeffects";
 import { formula } from "./gamesettings/store";
 import { levelLimit as xpLevelLimit, levelTarget } from "./xpshown";
 import permissions from "./permissions";
@@ -599,8 +600,8 @@ const player = {
         }
       }
 
-      // What guests learned to craft: these tables have no foreign key to take their rows along with the character.
-      for (const table of ["character_professions", "crafting_known"]) {
+      // What guests learned to craft, and the effects of items they used: these tables have no foreign key to take their rows along with the character.
+      for (const table of ["character_professions", "crafting_known", "item_effects"]) {
         await query(`DELETE FROM ${table} WHERE character_id IN (SELECT id FROM characters WHERE account_id IN (SELECT id FROM accounts WHERE guest_mode = 1))`)
           .catch((error) => log.error(`The ${table} rows of guests could not be deleted: ${error}`));
       }
@@ -2041,6 +2042,8 @@ const player = {
         currentStats.stat_avoidance += itemData?.stat_avoidance || 0;
       }
     }
+
+    itemEffects.addTo(currentStats, pcache.username);
 
     if (isSick(pcache)) {
       applySicknessToStats(currentStats, pcache);

@@ -50,6 +50,7 @@ import { hiddenCount } from "./stealthoffline.ts";
 import { loadTables, forgetPlayer } from "../services/datacache.ts";
 import { ensureInventoryBoundColumn, splitEquipmentStacks } from "../systems/inventory.ts";
 import { ensureCraftingSchema } from "../systems/crafting.ts";
+import { ensureItemEffectsSchema } from "../systems/itemeffects.ts";
 import { ensureActivitySchema } from "../systems/activities/store.ts";
 import mapIndex from "../services/mapindex";
 import spatialGrid from "../services/spatialgrid.ts";
@@ -261,8 +262,10 @@ await ensureTileReflectSchema();
 await ensureAchievementSchema();
 // items.soulbound, the same way: before the items are read.
 await ensureSoulboundColumn();
-// items.binding, sellable and teaches_recipe (crafting), the same way.
+// items.binding, sellable and teaches_recipe (crafting), effect_seconds and effect_group, the same way.
 await ensureItemOptionColumns();
+// The effects of items each character has.
+await ensureItemEffectsSchema();
 // items.buy_price, the same way.
 await ensureBuyPriceColumn();
 // inventory.bound (a copy bound to its owner), the same way: before any inventory is read.
