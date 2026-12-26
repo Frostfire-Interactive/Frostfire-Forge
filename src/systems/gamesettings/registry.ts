@@ -327,6 +327,10 @@ export const SETTINGS: readonly SettingDef[] = [
     help: "How big the names of players, NPCs and creatures are, in pixels of the screen: the same at every zoom. The titles and guilds under them are a little smaller. Applies at once." },
   { key: "nameSizeTouch", section: "World", label: "Name size on phones and tablets (pixels)", kind: "number", default: 12, min: 8, max: 32,
     help: "The same for touch screens, which are smaller. Applies at once." },
+  { key: "speechSize", section: "World", label: "Chat bubble size (pixels)", kind: "number", default: 18, min: 8, max: 32,
+    help: "How big the words are that players and NPCs say over their heads, in pixels of the screen: the same at every zoom. Applies at once." },
+  { key: "speechSizeTouch", section: "World", label: "Chat bubble size on phones and tablets (pixels)", kind: "number", default: 13, min: 8, max: 32,
+    help: "The same for touch screens, which are smaller. Applies at once." },
   { key: "weatherCycleMinutes", section: "World", label: "Weather cycle (minutes)", kind: "number", default: 30, min: 1, max: 1440, integer: true,
     help: "How long a random-weather world keeps the weather it settled on; applies from the next weather change." },
 
