@@ -1,5 +1,6 @@
 import { packetManager } from "./packet_manager";
 import { setting } from "../systems/gamesettings/store";
+import { speedFactor } from "../systems/modifiers";
 import { overriddenSpeed } from "../systems/speedoverride";
 import { TICK_MS } from "../services/tickrate";
 
@@ -73,7 +74,7 @@ export function walkSpeedOf(currentPlayer: any): number {
   const override = overriddenSpeed(currentPlayer, baseSpeed());
   if (override !== null) return override;
   const multiplier = currentPlayer.mounted ? setting("mountSpeedMultiplier") : currentPlayer.isGhost ? setting("ghostSpeedMultiplier") : 1;
-  return baseSpeed() * multiplier * (currentPlayer.slowMultiplier || 1);
+  return baseSpeed() * multiplier * (currentPlayer.slowMultiplier || 1) * speedFactor(currentPlayer);
 }
 
 /** The px a second the engine walks the player at: scaledStep rounds the 30 Hz step to whole px, so this is what it steps. */

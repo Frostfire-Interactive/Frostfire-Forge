@@ -125,10 +125,45 @@ export class NavGrid {
     return new NavGrid(decoded.width, decoded.height, tileW, tileH, decoded.blocked);
   }
 
+  /** Tiles something solid stands on for a time, with how many do. */
+  protected readonly raised = new Map<number, number>();
+
+  /** Blocks the tiles of a box around a spot on the ground, but for those a creature stands on. Which they are, for `lower`. */
+  raise(at: Point, width: number, depth: number, occupied: readonly Point[] = []): number[] {
+    const kept = new Set<number>();
+    for (const c of occupied) {
+      for (let ty = Math.floor(c.y / this.tileH); ty <= Math.floor((c.y + FOOT_H) / this.tileH); ty++) {
+        for (let tx = Math.floor((c.x - FOOT_W / 2) / this.tileW); tx <= Math.floor((c.x + FOOT_W / 2) / this.tileW); tx++) kept.add(ty * this.width + tx);
+      }
+    }
+    const out: number[] = [];
+    for (let ty = Math.floor((at.y - depth / 2) / this.tileH); ty <= Math.floor((at.y + depth / 2 - 0.1) / this.tileH); ty++) {
+      for (let tx = Math.floor((at.x - width / 2) / this.tileW); tx <= Math.floor((at.x + width / 2 - 0.1) / this.tileW); tx++) {
+        const tile = ty * this.width + tx;
+        if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height || kept.has(tile)) continue;
+        this.raised.set(tile, (this.raised.get(tile) ?? 0) + 1);
+        out.push(tile);
+      }
+    }
+    return out;
+  }
+
+  lower(tiles: readonly number[]): void {
+    for (const tile of tiles) {
+      const left = (this.raised.get(tile) ?? 0) - 1;
+      if (left > 0) this.raised.set(tile, left);
+      else this.raised.delete(tile);
+    }
+  }
+
+  protected isRaised(tx: number, ty: number): boolean {
+    return this.raised.size > 0 && this.raised.has(ty * this.width + tx);
+  }
+
   /** Out-of-bounds tiles are treated as walls so creatures never leave the map. */
   isBlockedTile(tx: number, ty: number): boolean {
     if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) return true;
-    return this.blocked[ty * this.width + tx] === 1;
+    return this.blocked[ty * this.width + tx] === 1 || this.isRaised(tx, ty);
   }
 
   tileOf(p: Point): { tx: number; ty: number } {
@@ -358,7 +393,7 @@ export class WorldNavGrid extends NavGrid {
 
   override isBlockedTile(tx: number, ty: number): boolean {
     if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) return true;
-    return this.bits.isSet(tx, ty) === 1;
+    return this.bits.isSet(tx, ty) === 1 || this.isRaised(tx, ty);
   }
 
   override findPath(from: Point, to: Point, maxNodes = 4000): Point[] | null {

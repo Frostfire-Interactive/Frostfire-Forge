@@ -157,8 +157,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
       }
 
       case "TYPING": {
-        if (!currentPlayer || currentPlayer?.isGuest) return;
-        if (currentPlayer.isDead || currentPlayer.isGhost) return;
+        if (!currentPlayer || currentPlayer.isDead || currentPlayer.isGhost) return;
         const typingData = {
           id: wt.data.id,
         };
@@ -175,7 +174,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
       }
 
       case "STOPTYPING": {
-        if (!currentPlayer || currentPlayer.isGuest) return;
+        if (!currentPlayer) return;
         let playersInMap = filterPlayersByMap(currentPlayer.location.map);
         const stopTypingData = {
           id: wt.data.id,

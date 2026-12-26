@@ -11,6 +11,7 @@ await standInFor("../services/effectmanager", () => ({
     saveBarriers: (u: string, list: any[]) => seen(`barriers ${u} ${JSON.stringify(list)}`),
     saveStuns: (u: string, list: any[]) => seen(`stuns ${u} ${JSON.stringify(list)}`),
     saveSlows: (u: string, list: any[]) => seen(`slows ${u} ${JSON.stringify(list)}`),
+    saveModifiers: (u: string, list: any[]) => seen(`modifiers ${u} ${JSON.stringify(list)}`),
   },
 }));
 await standInFor("../systems/dots", () => ({ default: { getPlayerDots: (id: string) => (id === "7" ? [{ id: "burn" }] : undefined) } }));
@@ -18,6 +19,7 @@ await standInFor("../systems/spelleffects", () => ({
   getStunsForPlayer: (id: string) => (id === "7" ? [{ until: 1 }] : null),
   getSlowsForPlayer: (id: string) => (id === "7" ? [{ until: 2 }] : null),
 }));
+await standInFor("../systems/modifiers", () => ({ getModifiersForPlayer: (id: string) => (id === "7" ? [{ spell: "frailty" }] : undefined) }));
 await standInFor("../systems/resurrection", () => ({ saveOnDisconnect: (p: any) => seen(`sickness ${p.username}`) }));
 await standInFor("../systems/player", () => ({
   default: {
@@ -36,20 +38,21 @@ const hero = (more: Record<string, any> = {}) => ({
 beforeEach(() => { wrote.length = 0; });
 
 describe("saveLeavingEffects", () => {
-  test("saves the dots, barriers, stuns and slows on the player under its lowercased name, then its sickness", () => {
+  test("saves the dots, barriers, stuns, slows and changed stats on the player under its lowercased name, then its sickness", () => {
     saveLeavingEffects(hero());
     expect(wrote).toEqual([
       'dots hero [{"id":"burn"}]',
       'barriers hero [{"id":"shield"}]',
       'stuns hero [{"until":1}]',
       'slows hero [{"until":2}]',
+      'modifiers hero [{"spell":"frailty"}]',
       "sickness Hero",
     ]);
   });
 
   test("saves empty lists for a player with no effects", () => {
     saveLeavingEffects(hero({ id: 8, barriers: undefined }));
-    expect(wrote).toEqual(["dots hero []", "barriers hero []", "stuns hero []", "slows hero []", "sickness Hero"]);
+    expect(wrote).toEqual(["dots hero []", "barriers hero []", "stuns hero []", "slows hero []", "modifiers hero []", "sickness Hero"]);
   });
 
   test("saves nothing for a guest, nobody, or a player with no name", () => {

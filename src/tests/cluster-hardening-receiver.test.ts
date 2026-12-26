@@ -198,7 +198,7 @@ test("the partner's trade ending is the one place that drops the copies, and the
 // ================================================================== S5: the admin flag of an inspect
 
 const inspecting = compile(
-  "isOnline, player, log, deliverToPlayer, packetManager, inspectPlayerData, registerPlayerAction",
+  "isOnline, player, log, deliverToPlayer, packetManager, inspectPlayerData, roleOfCharacter, registerPlayerAction",
   sliceOf("async function inspectAskerAdmin(", 'serveItems("LOOT_OPEN"'),
   "undefined",
 );
@@ -221,6 +221,7 @@ function inspectNode(accounts: Record<string, { admin: boolean } | "throws">, on
     deliverToPlayer: async (name: string, packets: any) => { sent.push([name, packets]); return true; },
     packetManager: { inspectPlayer: (data: any) => data },
     inspectPlayerData: (target: any, whole: boolean) => ({ username: target.username, whole }),
+    roleOfCharacter: async () => null,
     registerPlayerAction: (name: string, fn: any) => { actions[name] = fn; },
   });
   return { sent, asked, inspect: actions["cells-inspect"]! };
@@ -559,7 +560,7 @@ test("a trade held on this node is not limited by the relay limit: no call is ma
 });
 
 const inspectCase = compile(
-  "playerCache, mirrorPlayers, isQuestRateLimited, inspectOnOwner, sendPacket, packetManager, inspectPlayerData",
+  "playerCache, mirrorPlayers, isQuestRateLimited, inspectOnOwner, sendPacket, packetManager, inspectPlayerData, roleOfCharacter",
   `const handle = async (type: string, data: any, currentPlayer: any, wt: any) => {\nswitch (type) {\n${sliceOf('case "INSPECTPLAYER": {', "\n  }\n}\n")}\n}\n};`,
   "handle",
 );
@@ -574,6 +575,7 @@ function inspectPacket(over: { limited?: boolean; local?: Record<string, any>; m
     sendPacket: () => { events.push("sent"); },
     packetManager: { inspectPlayer: (data: any) => data },
     inspectPlayerData: () => ({}),
+    roleOfCharacter: async () => null,
   });
   return { events, inspect: (id: unknown) => handle("INSPECTPLAYER", { id }, { id: "1", username: "ann" }, {}) };
 }

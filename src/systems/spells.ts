@@ -4,6 +4,7 @@ import { rowCache, dropRows, turns } from "../services/datacache";
 import log from "../modules/logger";
 import { characterIdOf, needCharacterId } from "./characterids";
 import { castable, firstRank, learnedBook } from "./spellranks";
+import { bookOf } from "./talents";
 
 /** A row of the learned_spells table. */
 type LearnedRow = { spell: string };
@@ -34,16 +35,22 @@ function writeLearned(username: string, sql: string, values: unknown[], left: (h
   });
 }
 
-/** Gives the spells table its replaces column, on a database set up before spells had ranks. */
-export async function ensureReplacesColumn(): Promise<void> {
-  try {
-    await query("SELECT replaces FROM spells LIMIT 1");
-  } catch {
+/** Columns of the spells table a database may have been set up without, and what the game does without them. */
+const LATER_COLUMNS = [
+  { name: "replaces", type: "VARCHAR(255) NULL DEFAULT NULL", without: "no spell is a rank of another" },
+  { name: "player_strength", type: "INT NULL DEFAULT 100", without: "every spell is as strong against players as against creatures" },
+];
+export async function ensureSpellColumns(): Promise<void> {
+  for (const { name, type, without } of LATER_COLUMNS) {
     try {
-      await query("ALTER TABLE spells ADD COLUMN replaces VARCHAR(255) NULL DEFAULT NULL");
-      log.info("Added the replaces column to the spells table");
-    } catch (error) {
-      log.error(`Could not add the replaces column to the spells table, so no spell is a rank of another: ${error}`);
+      await query(`SELECT ${name} FROM spells LIMIT 1`);
+    } catch {
+      try {
+        await query(`ALTER TABLE spells ADD COLUMN ${name} ${type}`);
+        log.info(`Added the ${name} column to the spells table`);
+      } catch (error) {
+        log.error(`Could not add the ${name} column to the spells table, so ${without}: ${error}`);
+      }
     }
   }
 }
@@ -143,10 +150,11 @@ const spells = {
     const rows = (await learnedRows.get(username)) ?? [];
     return rows.map((row) => row.spell);
   },
-  // What a live player's learnedSpells holds, as at login (socket/authentication.ts): the highest rank they know of each spell.
-  async learnedDetails(username: string) {
+  // What a live player's learnedSpells holds, as at login (socket/authentication.ts): the highest rank they know of each spell. `who`: that player, for what
+  // their talents make of the spells.
+  async learnedDetails(username: string, who?: any) {
     const all = await assetCache.get("spells") as SpellData[];
-    return learnedBook(Array.isArray(all) ? all : [], await spells.listLearned(username));
+    return bookOf(who, learnedBook(Array.isArray(all) ? all : [], await spells.listLearned(username)));
   }
 };
 

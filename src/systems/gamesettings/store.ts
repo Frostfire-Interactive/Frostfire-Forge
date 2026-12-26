@@ -362,8 +362,8 @@ export const gameLooks = (): GameLooks => {
 
 export const clientSettings = (): {
   walkSpeed: number; mountSpeedMultiplier: number; ghostSpeedMultiplier: number; chatMaxLength: number; npcHours: RoutineHours; looks: GameLooks;
-  lootListSeconds: number; lootListRows: number; effectParticlesMax: number; shadows: { day: number; night: number; lights: number; length: number; softness: number };
-  zoom: { farthest: number; farthestTouch: number; closest: number }; nameSize: { screen: number; touch: number }; npcReach: number;
+  lootListSeconds: number; lootListRows: number; effectParticlesMax: number; classLooksMax: number; shadows: { day: number; night: number; lights: number; length: number; softness: number };
+  zoom: { farthest: number; farthestTouch: number; closest: number }; nameSize: { screen: number; touch: number }; speechSize: { screen: number; touch: number }; npcReach: number;
   drag: { lift: number; wiggle: number; sway: number };
 } => ({
   walkSpeed: setting("walkSpeed"),
@@ -375,9 +375,11 @@ export const clientSettings = (): {
   lootListSeconds: setting("lootListSeconds"),
   lootListRows: setting("lootListRows"),
   effectParticlesMax: setting("effectParticlesMax"),
+  classLooksMax: setting("classLooksMax"),
   shadows: { day: setting("shadowDay"), night: setting("shadowNight"), lights: setting("shadowLights"), length: setting("shadowLength"), softness: setting("shadowSoftness") },
   zoom: { farthest: setting("zoomFarthest"), farthestTouch: setting("zoomFarthestTouch"), closest: setting("zoomClosest") },
   nameSize: { screen: setting("nameSize"), touch: setting("nameSizeTouch") },
+  speechSize: { screen: setting("speechSize"), touch: setting("speechSizeTouch") },
   npcReach: setting("npcReach"),
   drag: { lift: setting("dragLift"), wiggle: setting("dragWiggle"), sway: setting("dragSway") },
 });

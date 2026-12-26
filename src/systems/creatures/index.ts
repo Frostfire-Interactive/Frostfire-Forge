@@ -48,9 +48,16 @@ import { activities, ruleSets } from "../activities/store";
 import { bodyOf, corpseLoot, handleKill, openCorpse, setKnownTemplates, takeCorpseLoot, tapStateFor } from "./kill";
 import { setSpellLookup } from "../../cluster/playerhits";
 import { asShown } from "../spellranks";
+import { crowdFactor, fitted, passiveSum, reaches, stateFactor, withPowers } from "../spellpower";
+import { stateOfCreature } from "../targetstate";
+import { leech, refuses } from "../hits";
+import { armorOf, modifierFlag } from "../modifiers";
+import { setCreatureSide, solidBetween } from "../solids";
+import { creatureDied, creatureKey, dealt, dottedDied, letGoOf, linksMove, payDeath, setPlayersNear } from "../aftermath";
+import { dotNews, paceOn } from "../dots";
 import type { BagRoom } from "../../cluster/remoteitems";
 import { DEBUG_EVERY_TICKS, LAYER_SYNC_EVERY_TICKS, SYNC_EVERY_TICKS, TICK_MS, rng } from "./constants";
-import { COMBAT_TEXT_KINDS, CreatureCombatSystem, type CombatText, type ForwardedHit, type PlayerUnit } from "./engine";
+import { COMBAT_TEXT_KINDS, CreatureCombatSystem, damageFactor, type CombatText, type ForwardedHit, type PlayerUnit } from "./engine";
 import { NavGridCache } from "./navgrid";
 import registry from "./registry";
 import { shownAreas } from "./areas";
@@ -61,12 +68,15 @@ import { nextEntityId } from "../../cluster/entityids";
 import { bareName, isCopyKey, templateOf } from "../dungeons/copykey";
 import type { ModeMultiplier } from "../dungeons/types";
 import { CreatureSync, type SyncPlayer } from "./sync";
+import { bodyHurt, dismiss, dismissAll, mayHarm, minionIds, minionUnit, setMinionWorld, sizeOf, tickMinion } from "./minions";
 import { AIState, type CreatureAbility, type CreatureInstance, type CreatureMoveState, type CreaturePatrolPath, type CreatureSpawn, type CreatureSpawnPool, type CreatureTemplate } from "./types";
 import { particleNames } from "../spellparticles";
-import { AURA_EFFECT, type AuraLooks, auraStatePayload, aurasPayload, aurasState, createAuras, type AuraState, type CreatureAuras } from "./auras";
+import { bodyOfEffect, type Body } from "../bodylook";
+import { AURA_EFFECT, type AuraLooks, auraStatePayload, aurasPayload, aurasState, createAuras, dotLeft, type AuraState, type CreatureAuras } from "./auras";
 import { ThreatTable, createCombatState } from "./threat";
 import { registerHostileEffectType, registerSpellEffect } from "../spelleffects";
-import { setCreatureZoneHandler } from "../groundaoe";
+import { closedIn, growth, inZone, setCreatureZoneHandler, spanOf, tickEffects, zoneHit } from "../groundaoe";
+import { tieCreature } from "../spellextras";
 import { getIconUrl, getNpcSpriteLayers, getSpriteUrl } from "../../modules/spriteSheetManager";
 // The writer of durable grants registers itself at load (Task 18). Kills and gathering park grants for it.
 import "../grantwriter";
@@ -79,6 +89,7 @@ let spellsById = new Map<number, SpellData>();
 let storedNames = new Map<number, string>();
 const NO_ABILITIES: CreatureAbility[] = [];
 export const navGrids = new NavGridCache();
+setCreatureSide({ grid: (map) => navGrids.get(map), near: (map, at, px) => registry.queryRadius(map, at.x, at.y, px).filter((c) => c.state !== "dead") });
 
 function send(wt: any, packets: any[]): void {
   if (!wt || !wt.send || wt.readyState !== 1) return;
@@ -136,13 +147,13 @@ function toPlayerUnit(id: string, p: any): PlayerUnit | null {
     level: Number(stats.level) || 1,
     alive: !p.isDead && !p.isGhost && (stats.health ?? 1) > 0,
     gmHidden: !!p.isStealth,
-    stealthed: !!p.isVanished,
+    stealthed: !!p.isVanished || modifierFlag(p, "no_target"),
     casting: !!p.casting,
     dodgePct: Number(stats.stat_avoidance) || 0,
     critPct: Number(stats.stat_critical_chance) || 0,
     critDamagePct: Number(stats.stat_critical_damage) || 0,
     statDamage: Number(stats.stat_damage) || 0,
-    armorPct: Number(stats.stat_armor) || 0,
+    armorPct: armorOf(p),
     maxHealth: Number(stats.total_max_health ?? stats.max_health) || 1,
   };
 }
@@ -163,7 +174,15 @@ export const sync = new CreatureSync({
     }
   },
   decorate: (snapshot, creature, playerId) => {
-    snapshot.spriteLayers = spriteLayersByTemplate.get(creature.templateId) ?? null;
+    snapshot.spriteLayers = creature.minion?.look ?? spriteLayersByTemplate.get(creature.templateId) ?? null;
+    if (creature.owner) {
+      snapshot.scale = snapshot.scale * sizeOf(creature);
+      snapshot.owner = playerCache.get(creature.owner)?.username ?? "";
+      snapshot.subname = snapshot.owner || null;
+      snapshot.rank = "normal";
+      // (an image of its owner: as they look, under their name)
+      if (creature.minion!.look) Object.assign(snapshot, { name: snapshot.owner, subname: null, sprite: `player:${creature.owner}:${creature.id}`, spriteType: "animated" });
+    }
     snapshot.auras = creature.remote
       ? auraStatePayload((creature.mirrorAuras ?? []) as AuraState[], Date.now(), spellLooks)
       : aurasPayload(creature.auras, Date.now(), spellLooks);
@@ -292,13 +311,22 @@ function onMirroredPlayer(playerId: string, body: CreatureOnPlayer, creature?: C
     .catch(() => {});
 }
 
+/** The minion a unit id names, or undefined for a player's. */
+function minionOf(unitId: string): CreatureInstance | undefined {
+  const creature = unitId.startsWith("creature:") ? registry.get(Number(unitId.slice("creature:".length))) : undefined;
+  return creature?.owner ? creature : undefined;
+}
+
 export const combat = new CreatureCombatSystem(registry, {
   rng,
   template: (id) => templates.get(id),
   spawn: (id) => spawner.getSpawn(id),
   patrol: (spawn) => (spawn?.patrol_path_id != null ? patrolPaths.get(spawn.patrol_path_id) : undefined),
   grid: (map) => navGrids.get(map),
-  getPlayer: (id) => toPlayerUnit(id, entityById(id)),
+  getPlayer: (id) => {
+    const minion = minionOf(id);
+    return minion ? minionUnit(minion) : toPlayerUnit(id, entityById(id));
+  },
   playersNear: (map, x, y, radius) => {
     const ids = AOI_CONFIG.USE_SPATIAL_GRID
       ? spatialGrid.getPlayersInRadius(x, y, radius + GRID_LAG_PAD_PX, map)
@@ -317,6 +345,11 @@ export const combat = new CreatureCombatSystem(registry, {
     return out;
   },
   damagePlayer: (creature, playerId, amount, outcome) => {
+    const minion = minionOf(playerId);
+    if (minion) {
+      combat.damageCreature(minion, `creature:${creature.id}`, amount, Date.now(), 1, outcome === "crit" || outcome === "crush" ? "crit" : "spell");
+      return;
+    }
     const name = templates.get(creature.templateId)?.name ?? "Creature";
     if (!playerCache.get(playerId)) {
       onMirroredPlayer(playerId, { kind: "damage", creatureId: creature.id, creatureName: name, amount, isCrit: outcome === "crit" || outcome === "crush" }, creature);
@@ -329,6 +362,7 @@ export const combat = new CreatureCombatSystem(registry, {
       .catch((error) => log.error(`Creature damage to player failed: ${error}`));
   },
   dazePlayer: (playerId, creature) => {
+    if (minionOf(playerId)) return;
     if (!playerCache.get(playerId)) {
       onMirroredPlayer(playerId, { kind: "daze", creatureId: creature.id, creatureName: templates.get(creature.templateId)?.name ?? "Creature" }, creature);
       return;
@@ -359,6 +393,7 @@ export const combat = new CreatureCombatSystem(registry, {
   onDied: (creature, killerId) => {
     spawner.died(creature.id, Date.now());
     const template = templates.get(creature.templateId);
+    creatureDied(creature, killerId);
     listener.emit(Events.CREATURE_KILLED, {
       creature,
       template,
@@ -376,7 +411,9 @@ export const combat = new CreatureCombatSystem(registry, {
   spell: (id) => spellsById.get(id),
   abilities: (templateId) => abilitiesByTemplate.get(templateId) ?? NO_ABILITIES,
   applySpellEffectsToPlayer: (creature, playerId, rawSpell) => {
-    const spell = scaleSpellDamage(rawSpell, creature.damageMult ?? 1);
+    const spell = scaleSpellDamage(rawSpell, damageFactor(creature));
+    const minion = minionOf(playerId);
+    if (minion) return combat.applySpellToCreature(minion, `creature:${creature.id}`, spell, Date.now());
     if (!playerCache.get(playerId)) {
       onMirroredPlayer(playerId, { kind: "spell", creatureId: creature.id, creatureName: templates.get(creature.templateId)?.name ?? "Creature", spell }, creature);
       return;
@@ -397,6 +434,14 @@ export const combat = new CreatureCombatSystem(registry, {
       }
     }, ms);
   },
+  canTarget: (creature, p) => !closedIn(creature.map, creature.layerId, creature, p, () => true),
+  onCasts: (creature) => creatureCasts?.(creature),
+  onInterrupted: (creature, sourceId, spellName) => interrupted?.(sourceId, spellName, `c:${creature.id}`),
+  refusesSpell: (playerId) => {
+    const player = playerCache.get(playerId);
+    return !!player && refuses(player);
+  },
+  offGround: (playerId) => modifierFlag(playerCache.get(playerId), "no_ground"),
   onCastStart: (creature) => {
     const cast = creature.casting;
     if (!cast) return;
@@ -428,6 +473,32 @@ export const combat = new CreatureCombatSystem(registry, {
       particles: spellParticles(spell),
     });
     if (packets.length) toViewers(creature.id, packets, true);
+  },
+  periodicFactor: (creature, casterId) => {
+    const caster = playerCache.get(casterId);
+    return caster ? stateFactor(caster, null, stateOfCreature(creature, casterId)) : 1;
+  },
+  onPeriodic: (creature, casterId, dealt, spellName) => {
+    leech(casterId, dealt, spellName);
+    dotNews(casterId, spellName, "tick", creatureKey(creature.id));
+  },
+  onDotExpired: (creature, casterId, spellName) => dotNews(casterId, spellName, "expires", creatureKey(creature.id)),
+  onDottedDeath: (creature, dots) => dottedDied(creatureKey(creature.id), { x: creature.x, y: creature.y }, dots.map((d) => ({ ...d, jumps: !!d.jump })), dotLeft),
+  onDealt: (creature, attackerId, amount, passed) => dealt(attackerId, creatureKey(creature.id), amount, { passed }),
+  threatFactor: (attackerId) => {
+    const attacker = playerCache.get(attackerId);
+    return attacker ? Math.max(0, 1 + passiveSum(attacker, "threat") / 100) : 1;
+  },
+  dotPace: (creature, casterId) => paceOn(creatureKey(creature.id), casterId, Date.now()),
+  onPayingDeath: (_creature, dots) => payDeath(dots.map((d) => ({ casterId: d.casterId, pays: d.pays! }))),
+  onLetGo: (creature) => {
+    if (creature.state === AIState.DEAD) linksMove(creatureKey(creature.id), { x: creature.x, y: creature.y });
+    letGoOf(creatureKey(creature.id));
+  },
+  onBodyHurt: bodyHurt,
+  onMinionDown: (creature) => {
+    letGoOf(creatureKey(creature.id));
+    dismiss(creature, Date.now(), "down");
   },
   onCastEnd: (creature, spell, result) => {
     const packets = packetManager.creatureCastEnd({ id: creature.id, spell, result });
@@ -472,11 +543,21 @@ export const spawner = new CreatureSpawner(registry, {
   },
 });
 
+setMinionWorld({
+  combat, sync, grid: (map) => navGrids.get(map), template: (id) => templates.get(id), despawn: (id, now) => spawner.despawn(id, now, { respawn: false }),
+  templateNamed: (name) => {
+    const wanted = name.trim().toLowerCase();
+    for (const one of templates.values()) if (one.name.toLowerCase() === wanted) return one;
+    return undefined;
+  },
+});
+
 onBlocksChanged(() => spawner.reviewOwnership(Date.now()));
 /** The ids of the awake creatures: observed by a player, or in combat. The ones tickCreatures ticks. */
 function awakeIds(): Set<number> {
   const ids = new Set<number>(sync.observedIds());
   for (const id of combat.activeIds()) ids.add(id);
+  for (const id of minionIds()) ids.add(id);
   return ids;
 }
 
@@ -503,6 +584,18 @@ function flushHealth(): void {
   }
   healthDirty.clear();
 }
+
+setPlayersNear((at, radius) => {
+  const map = normMap(at.map);
+  const ids = AOI_CONFIG.USE_SPATIAL_GRID ? spatialGrid.getPlayersInRadius(at.x, at.y, radius + GRID_LAG_PAD_PX, map) : mapIndex.getPlayersOnMap(map);
+  const out: any[] = [];
+  for (const id of ids) {
+    const p = playerCache.get(id), pos = p?.location?.position;
+    if (!pos || normMap(p.location.map) !== map || (at.layerId !== null && layerManager.getPlayerLayer(id) !== at.layerId)) continue;
+    if (Math.hypot(pos.x - at.x, pos.y - at.y) <= radius) out.push(p);
+  }
+  return out;
+});
 
 setSpellLookup((id) => spellsById.get(id));
 
@@ -534,6 +627,7 @@ export async function refreshSpells(): Promise<void> {
   spellIcons = new Map(list.filter((s) => s?.name).map((s) => [s.name, getSpriteUrl((s as any).icon ?? null)]));
   effectParticles = new Map();
   groundParticles = new Map();
+  effectBodies = new Map();
   for (const spell of list) {
     if (!spell?.name) continue;
     const shown = spellsById.get(Number(spell.id))?.name ?? spell.name;
@@ -542,6 +636,8 @@ export async function refreshSpells(): Promise<void> {
     for (const effect of Array.isArray(spell.effects) ? spell.effects : []) {
       const names = particleNames(effect?.target_particles);
       if (names.length > 0) effectParticles.set(`${effect.type}:${shown}`, names);
+      const body = effect?.type === "visual" ? bodyOfEffect(effect) : null;
+      if (body) effectBodies.set(shown, body);
     }
   }
   particlesByName = new Map(particles.filter((p) => p?.name).map((p) => [String(p.name).toLowerCase(), p]));
@@ -570,11 +666,14 @@ let particlesByName = new Map<string, Record<string, unknown>>();
 let spellIcons = new Map<string, string | null>();
 /** "effect type:spell name" -> the names of the particles that effect shows on its target */
 let effectParticles = new Map<string, string[]>();
+/** spell name -> how its visual effect changes a body */
+let effectBodies = new Map<string, Body>();
 /** spell name -> the names of its own particles, for ground that goes on burning */
 let groundParticles = new Map<string, string[]>();
 const spellLooks: AuraLooks = {
   icon: (spell) => spellIcons.get(spell) ?? null,
   particles: (spell, kind) => effectParticles.get(`${AURA_EFFECT[kind]}:${spell}`),
+  body: (spell) => effectBodies.get(spell),
 };
 
 async function buildSpawnerData(): Promise<SpawnerData> {
@@ -734,7 +833,7 @@ export async function applyDataChange(change: CreatureDataChange): Promise<void>
   let refreshed = 0;
   for (const creature of [...registry.all()]) {
     // A dungeon copy's creature has no spawn slot to bring it back.
-    if (creature.remote || isCopyKey(creature.map)) continue;
+    if (creature.remote || creature.owner || isCopyKey(creature.map)) continue;
     const spawn = spawner.getSpawn(creature.spawnId);
     const affected =
       templateIds.has(creature.templateId) ||
@@ -874,6 +973,11 @@ export function tickCreatures(now: number): void {
   for (const id of ids) {
     const creature = registry.get(id);
     if (!creature || creature.remote) continue;
+    if (creature.owner) {
+      tickMinion(creature, now);
+      if (registry.get(id)) ticked.push(creature);
+      continue;
+    }
     if (creature.state === AIState.DEAD) {
       if (bodyGoes(creature.id, creature.combat.corpseUntil, now)) spawner.despawn(creature.id, now);
       continue;
@@ -943,6 +1047,7 @@ export function isTargetableBy(player: any, creature: CreatureInstance): boolean
   if (!player?.location || creature.state === AIState.DEAD) return false;
   if (player.isStealth) return false;
   if (normMap(player.location.map) !== creature.map) return false;
+  if (creature.owner && !mayHarm(player, creature)) return false;
   return creature.layerId === null || creature.layerId === layerManager.getPlayerLayer(player.id);
 }
 
@@ -966,28 +1071,18 @@ export function creaturesInRadius(player: any, x: number, y: number, radius: num
   return registry.queryRadius(normMap(player?.location?.map), x, y, radius).filter((c) => isTargetableBy(player, c));
 }
 
-/** Creatures in the player's facing cone, closest first (tab targeting). */
-export function coneTargets(player: any, range: number, coneAngleDeg: number): Array<{ id: number; distance: number }> {
-  const pos = player?.location?.position;
+/** The creatures within `range` that Tab can target, and whether each is fighting the player. */
+export function tabTargets(player: any, range: number): Array<{ key: string; x: number; y: number; fighting: boolean }> {
+  const pos = player?.location?.position, id = String(player?.id);
   if (!pos) return [];
-  const facing: Record<string, number> = { right: 0, downright: 45, down: 90, downleft: 135, left: 180, upleft: -135, up: -90, upright: -45 };
-  const facingAngle = facing[pos.direction || "down"] ?? 90;
-  const half = coneAngleDeg / 2;
-  const out: Array<{ id: number; distance: number }> = [];
-  for (const c of creaturesInRadius(player, pos.x, pos.y, range)) {
-    const angle = (Math.atan2(c.y - pos.y, c.x - pos.x) * 180) / Math.PI;
-    let diff = Math.abs(angle - facingAngle) % 360;
-    if (diff > 180) diff = 360 - diff;
-    if (diff <= half) out.push({ id: c.id, distance: Math.hypot(c.x - pos.x, c.y - pos.y) });
-  }
-  return out.sort((a, b) => a.distance - b.distance);
+  return creaturesInRadius(player, pos.x, pos.y, range).map((c) => ({ key: `c:${c.id}`, x: c.x, y: c.y, fighting: c.combat.threat.victimId === id || c.combat.threat.has(id) }));
 }
 
 export function hasLineOfSight(player: any, creature: CreatureInstance): boolean {
   const grid = navGrids.get(creature.map);
   const pos = player?.location?.position;
   if (!grid || !pos) return true;
-  return grid.lineOfSight(pos, creature);
+  return grid.lineOfSight(pos, creature) && !solidBetween(creature.map, creature.layerId, pos, creature);
 }
 
 function registerPlayerThreatEffects(): void {
@@ -1069,7 +1164,7 @@ onApplyEffect("creature_hit", (target, hit: ForwardedHit, from): EffectResult =>
     textKind: hit.textKind,
   };
   if (spell) {
-    clean.spell = spell;
+    clean.spell = withPowers(spell, hit.spell);
     clean.casterStat = clampedTo(hit.casterStat, STAT_CEILING);
   }
   const { landed, killed } = combat.applyForwardedHit(creature, clean, Date.now());
@@ -1423,18 +1518,30 @@ export async function init(): Promise<void> {
   // Ground AoE zones (e.g. blizzard-style spells) tick on creatures inside them.
   setCreatureZoneHandler((zone, caster) => {
     const now = Date.now();
-    if (caster?.isStealth) return;
+    let dealt = 0;
+    if (caster?.isStealth) return dealt;
     const sourceId = String(caster?.id ?? zone.casterId);
     const casterLayer = caster?.id ? layerManager.getPlayerLayer(caster.id) : null;
-    for (const creature of registry.queryRadius(normMap(zone.mapName), zone.position.x, zone.position.y, zone.radius)) {
-      if (creature.state === AIState.DEAD) continue;
+    const reached: CreatureInstance[] = [];
+    for (const creature of registry.queryRadius(normMap(zone.mapName), zone.position.x, zone.position.y, spanOf(zone))) {
+      if (creature.state === AIState.DEAD || (zone.points && !inZone(zone, creature))) continue;
       if (creature.layerId !== null && creature.layerId !== casterLayer) continue;
+      if (creature.owner && !(caster && mayHarm(caster, creature))) continue;
+      reached.push(creature);
+    }
+    const count = (zone.reached = (zone.reached ?? 0) + reached.length);
+    for (const creature of reached) {
+      const state = { ...stateOfCreature(creature, sourceId, now), alone: count === 1 };
+      if (!reaches(zone.spell, state)) continue;
+      zoneHit(zone, caster, state);
       // A mirror inside the zone takes the tick on its owner, which shows the text.
-      if (zone.damagePerTick > 0) combat.damageCreature(creature, sourceId, zone.damagePerTick, now, 1, "spell");
+      if (zone.damagePerTick > 0) dealt += combat.damageCreature(creature, sourceId, zone.damagePerTick * growth(zone, creatureKey(creature.id)) * crowdFactor(zone.spell, count, creature === reached[0], false) * (caster ? stateFactor(caster, zone.spell, state) : 1), now, 1, "spell");
       if (zone.spell && Array.isArray(zone.effects) && zone.effects.length > 0 && (creature.state as AIState) !== AIState.DEAD) {
-        combat.applySpellToCreature(creature, sourceId, { ...zone.spell, effects: zone.effects }, now);
+        combat.applySpellToCreature(creature, sourceId, fitted({ ...zone.spell, effects: tickEffects(zone, creatureKey(creature.id)) }, state), now);
+        if (caster) tieCreature(caster, creature, zone.spell);
       }
     }
+    return dealt;
   });
 
   listener.on(Events.SERVER_TICK, () => {
@@ -1449,6 +1556,8 @@ export async function init(): Promise<void> {
     closeEditorFor(id);
     combat.removeUnit(id, Date.now());
     letGoAll(id);
+    dismissAll(String(id));
+    letGoOf(String(id));
     sync.forget(id);
   };
   listener.on(Events.PLAYER_LOGOUT, leaveWorld);
@@ -1500,7 +1609,7 @@ export default {
   isTargetableBy,
   hasLineOfSight,
   creaturesInRadius,
-  coneTargets,
+  tabTargets,
   handleEditorPacket,
   editorViewerIds,
   closeEditorFor,
@@ -1645,18 +1754,26 @@ function removeMirror(c: CreatureInstance): void {
 const finiteOr = (value: unknown, fallback: number): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
 const AI_STATES: ReadonlySet<string> = new Set(Object.values(AIState));
 
+/** Told of each cast a creature begins; set by spellhits.ts. */
+let creatureCasts: ((creature: CreatureInstance) => void) | null = null;
+export const setOnCreatureCasts = (fn: typeof creatureCasts): void => { creatureCasts = fn; };
+
+/** Told of a player's spell that interrupted a creature; set by spellthen.ts. */
+let interrupted: ((casterId: string, spell: string, target: string) => void) | null = null;
+export const setOnInterrupted = (fn: typeof interrupted): void => { interrupted = fn; };
+
 export function serializeCreature(c: CreatureInstance): SerializedCreature {
   return {
     id: c.id, templateId: c.templateId, spawnId: c.spawnId, poolId: c.poolId,
     map: c.map, layerId: c.layerId, x: c.x, y: c.y, dir: c.dir, homeX: c.homeX, homeY: c.homeY,
-    level: c.level, health: c.health, maxHealth: c.maxHealth, state: c.state, spawnedAt: c.spawnedAt,
+    level: c.level, health: c.health, maxHealth: c.maxHealth, healthFactor: c.healthFactor, state: c.state, spawnedAt: c.spawnedAt,
     // Infinity is not JSON.
     waitUntil: Number.isFinite(c.waitUntil) ? c.waitUntil : null,
     patrolIndex: c.patrolIndex, patrolForward: c.patrolForward,
     sentX: c.sentX, sentY: c.sentY, sentDir: c.sentDir, sentMoving: c.sentMoving,
     combat: { ...c.combat, threat: c.combat.threat.toJSON(), tapper: c.combat.tapper ? { ...c.combat.tapper } : null },
     pendingRefresh: !!c.pendingRefresh,
-    auras: { ...c.auras, dots: c.auras.dots.map((dot) => ({ ...dot })), slows: c.auras.slows.map((slow) => ({ ...slow })) },
+    auras: { ...c.auras, dots: c.auras.dots.map((dot) => ({ ...dot })), slows: c.auras.slows.map((slow) => ({ ...slow })), modifiers: c.auras.modifiers.map((m) => ({ ...m })) },
     abilityStates: [...c.abilityStates.entries()].map(([id, state]) => [id, { ...state }]),
   };
 }
@@ -1692,6 +1809,9 @@ function arrivedAuras(r: any): CreatureAuras {
     .map((e: any) => ({ ...e }));
   base.slows = (Array.isArray(r.slows) ? r.slows : [])
     .filter((e: any) => isNumbers(e, "pct", "expiresAt") && typeof e.id === "string")
+    .map((e: any) => ({ ...e }));
+  base.modifiers = (Array.isArray(r.modifiers) ? r.modifiers : [])
+    .filter((e: any) => isNumbers(e, "value", "expiresAt") && typeof e.spell === "string" && typeof e.stat === "string")
     .map((e: any) => ({ ...e }));
   return base;
 }
@@ -1737,6 +1857,7 @@ function arriveCreature(s: SerializedCreature, home: string | null): boolean {
     level: r.level,
     health: Math.min(r.health, r.maxHealth),
     maxHealth: r.maxHealth,
+    ...(positive(r.healthFactor) ? { healthFactor: r.healthFactor } : {}),
     state: AI_STATES.has(r.state) ? r.state : AIState.IDLE,
     spawnedAt: finiteOr(r.spawnedAt, Date.now()),
     // A path is planned again at the next AI tick, and a cast never travels.
@@ -1804,7 +1925,7 @@ export function watchHandoffs(
   let started = 0;
   for (const creature of ticked) {
     if (started >= HANDOFFS_PER_TICK) break;
-    if (creature.remote || creature.handoff || creature.casting || creature.state === AIState.DEAD) continue;
+    if (creature.remote || creature.owner || creature.handoff || creature.casting || creature.state === AIState.DEAD) continue;
     if (creatureHandoff.coolingDown(creature.id)) continue;
     // A creature of one layer goes where that layer is owned; a shared one where layer 1 is (cluster/layerkey.ts).
     const target = handoffTarget(tableOf(creature.map, creature.layerId), creature.x, creature.y, ctx.ownerAt, ctx.self);
@@ -1857,7 +1978,8 @@ export const creatureGhostKind: GhostKind = {
         ? registry.onBandCells(map, band.token(map), (left, top, size) => band.nearRect(map, left, top, left + size, top + size))
         : registry.onMap(map);
       for (const c of creatures) {
-        if (!c.remote) yield { id: c.id, num: c.id, map: c.map, layerId: c.layerId, x: c.x, y: c.y };
+        // (a minion is seen on its owner's node only)
+        if (!c.remote && !c.owner) yield { id: c.id, num: c.id, map: c.map, layerId: c.layerId, x: c.x, y: c.y };
       }
     }
   },

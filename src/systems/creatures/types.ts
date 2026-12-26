@@ -196,6 +196,8 @@ export interface CreatureInstance {
   level: number;
   health: number;
   maxHealth: number;
+  /** What its most health is multiplied by now. */
+  healthFactor?: number;
   state: AIState;
   spawnedAt: number;
   move: CreatureMoveState | null;
@@ -229,6 +231,51 @@ export interface CreatureInstance {
   handoff?: boolean;
   /** A dungeon copy's scaling of this creature's spell damage; 1 when absent. */
   damageMult?: number;
+  /** The player it fights for (minions.ts): it is no spawned creature, and nobody gets anything for it. */
+  owner?: string;
+  minion?: MinionState;
+}
+
+/** What a player's minion is made to do. */
+export interface MinionState {
+  /** The first rank of the spell that called it: its hits are shown as that. */
+  spell: string;
+  icon: string | null;
+  /** The spell of its owner's that its hits are a share of. */
+  cast: string;
+  share: number;
+  /** What its owner's talents made of it when it was called. */
+  strength: number;
+  until: number;
+  /** What it hits attacks it. */
+  draws: boolean;
+  stays: boolean;
+  /** Creatures in a fight this near (px) attack it, and it does not attack. 0: it fights. */
+  lures: number;
+  /** Only those that attack its owner are drawn. */
+  luresOwn: boolean;
+  luresAt: number;
+  /** It is the body its owner left: they take what is done to it, and are back in it at its end. */
+  body: boolean;
+  /** How far it hits (px), for one that does from afar; 0 for one that has to be beside its target. */
+  reach: number;
+  /** Which place around its owner is its own. */
+  slot: number;
+  /** An image of its owner: their sprites. */
+  look: unknown;
+  /** It hits a target harder for a while. */
+  order: { target: string; percent: number; until: number } | null;
+  nextAttackAt: number;
+  repathAt: number;
+  /** Whether players may be fought where it and its owner stand, and when that was last asked. */
+  open: boolean;
+  openAt: number;
+  /** How large it is next to its creature's own size, when that is not 1. */
+  grown?: number;
+  /** It leads the others for a time: those within `radius` px deal `value` percent more, and it is drawn `size` times as large. */
+  leads?: { value: number; radius: number; size: number; until: number };
+  /** Its owner sits on it: it is where they are. `by`: the spell that did it. */
+  ridden?: { by: string; until: number };
 }
 
 export interface CreatureCast {
@@ -253,6 +300,8 @@ export interface CreatureCombatState {
   startedAt: number;
   fleeUntil: number;
   fleeFromId: string | null;
+  /** A spell makes it run until then. */
+  scaredUntil?: number;
   fledThisCombat: boolean;
   evadeStartedAt: number;
   nextAggroScanAt: number;
@@ -302,6 +351,8 @@ export interface CreatureSnapshot {
   tap: "none" | "mine" | "other";
   /** Whether the receiving player may loot this corpse. */
   lootable: boolean;
+  /** The name of the player whose minion it is. */
+  owner?: string;
   /** What the receiving player can do on this body. Absent for nothing. */
   uses?: BodyUse[];
   casting: { spell: string; durationMs: number; remainingMs: number; targetId: string; areas?: ShownArea[]; warning?: string } | null;

@@ -6,6 +6,9 @@ import { bareMap, mirrorPlayers } from "../../cluster/mirrors";
 import { packetManager } from "../packet_manager";
 import { pickFromPartyFrame, pickPlayerAt } from "../../systems/playerpick";
 import { fightablePlayers, PVP_BODY } from "../../systems/pvpzone";
+import { attackedBy } from "../../systems/selfstate";
+import { roleOfCharacter } from "../../systems/subclasschoice";
+import { nextTabTarget, readTabView, type TabCandidate } from "../../systems/tabtargets";
 import { PROFILE, currentTargetMap, getAnimationData, getAnimationNameForDirection, inspectOnOwner, inspectPlayerData, isQuestRateLimited, prof, sendPacket, withMirrors } from "../receiver";
 import type { PacketContext } from "./context";
 
@@ -72,7 +75,6 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (!currentPlayer) return;
 
         const TARGETING_RANGE = (AOI_CONFIG as any).DEFAULT_RADIUS ?? 1000;
-        const CONE_ANGLE = 90; // 90 degree cone (45 degrees on each side of facing direction)
 
         const _tcT0 = PROFILE ? performance.now() : 0;
 
@@ -90,60 +92,24 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const clientSaid = typeof told === "string" && told.length <= 64;
         const currentTargetId = clientSaid ? told || null : currentTargetMap.get(currentPlayer.id) || null;
 
-        // Find next player target using cone-based directional targeting with cycling
         // Players are a tab target only where they could be attacked: never with PvP off on this realm (PVP=false),
         // nor when either side stands in a no-PvP zone. Tab then cycles creatures only.
         const map = currentPlayer.location.map;
         const fightable = await fightablePlayers(currentPlayer.location.position, playersInRange, (position) => player.isInPvPZone(map, position as any, PVP_BODY));
-        const nextPlayer = player.getNextTargetInCone(
-          currentPlayer,
-          fightable,
-          TARGETING_RANGE,
-          currentTargetId,
-          CONE_ANGLE
-        );
 
         const _tcT2 = PROFILE ? performance.now() : 0;
 
-        // Closest creature in the facing cone, cycling like players do.
-        const creatureCandidates = creatures.coneTargets(currentPlayer, TARGETING_RANGE, CONE_ANGLE);
-        let nextCreature: { id: number; distance: number } | null = null;
-        if (creatureCandidates.length > 0) {
-          const currentIndex = creatureCandidates.findIndex((c) => `c:${c.id}` === currentTargetId);
-          nextCreature = currentIndex === -1 || currentIndex === creatureCandidates.length - 1
-            ? creatureCandidates[0]
-            : creatureCandidates[currentIndex + 1];
-        }
-
-        // Pick whichever is closer: the next player or the next creature.
-        let targetToSelect: any = null;
-        if (nextPlayer && nextCreature) {
-          const playerPos = nextPlayer?.location?.position as any;
-          const playerDistance = Math.hypot(currentPlayer.location.position.x - playerPos.x, currentPlayer.location.position.y - playerPos.y);
-          targetToSelect = playerDistance < nextCreature.distance ? nextPlayer : nextCreature;
-        } else {
-          targetToSelect = nextPlayer || nextCreature;
-        }
-        const targetKey = targetToSelect ? (targetToSelect.stats ? String(targetToSelect.id) : `c:${targetToSelect.id}`) : null;
-        // The only one there is the one already targeted: it stays targeted, with nothing sent to retarget it.
-        if (targetKey !== null && clientSaid && targetKey === currentTargetId) targetToSelect = null;
-        if (targetToSelect) {
-          // Update current target for cycling
-          currentTargetMap.set(currentPlayer.id, targetKey!);
+        const candidates: TabCandidate[] = creatures.tabTargets(currentPlayer, TARGETING_RANGE);
+        for (const p of fightable as any[]) candidates.push({ key: String(p.id), x: p.location.position.x, y: p.location.position.y, fighting: attackedBy(currentPlayer, String(p.id)) });
+        // Null when the only one there is the one already targeted: it stays targeted, with nothing sent to retarget it.
+        const next = nextTabTarget(String(currentPlayer.id), currentPlayer.location.position as any, candidates, currentTargetId, TARGETING_RANGE, readTabView((data as any)?.view));
+        if (next !== null) {
+          currentTargetMap.set(currentPlayer.id, next);
+          const picked: any = next.startsWith("c:") ? null : fightable.find((p: any) => String(p.id) === next);
           // The AOI keeps the selected player visible past the visibility cap.
-          currentPlayer.selectedPlayerId = targetToSelect.stats ? targetToSelect.id : null;
-
-          if (targetToSelect.stats) {
-            // It's a player
-            const selectPlayerData = {
-              id: targetToSelect.id || null,
-              username: targetToSelect.username || null,
-              stats: targetToSelect.stats || null,
-            };
-            sendPacket(wt, packetManager.selectPlayer(selectPlayerData));
-          } else {
-            sendPacket(wt, packetManager.creatureTargeted({ id: targetToSelect.id }));
-          }
+          currentPlayer.selectedPlayerId = picked ? picked.id : null;
+          if (picked) sendPacket(wt, packetManager.selectPlayer({ id: picked.id || null, username: picked.username || null, stats: picked.stats || null }));
+          else sendPacket(wt, packetManager.creatureTargeted({ id: Number(next.slice(2)) }));
         }
         if (PROFILE) {
           const now = performance.now();
@@ -169,7 +135,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
           if (targetPlayer) {
             const whole = targetPlayer === currentPlayer || targetPlayer.id === currentPlayer.id || currentPlayer.isAdmin;
-            sendPacket(wt, packetManager.inspectPlayer(inspectPlayerData(targetPlayer, whole)));
+            sendPacket(wt, packetManager.inspectPlayer(inspectPlayerData(targetPlayer, whole, await roleOfCharacter(targetPlayer.username))));
           }
         }
         break;

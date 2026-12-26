@@ -10,12 +10,15 @@ import { pvpEnabled, targetedCastRefused } from "./pvpzone";
 import { isHeld } from "./cutsceneheld";
 import * as settings from "../config/settings.json";
 import playerCache from "../services/playermanager.ts";
+import layerManager from "../services/layermanager.ts";
+import { solidBetween } from "./solids.ts";
 import { realmWhitelist, whitelistNameChanged, whitelistRealm } from "../services/whitelist";
 import { rowCache, keyedTableCache, dropRows, dropAllRows, reloadTable, type RowCache } from "../services/datacache";
 import type { Batch } from "../services/batch";
 import { Events, listener } from "./events";
 import { isSick, applySicknessToStats } from "./resurrection";
 import itemEffects from "./itemeffects";
+import { addModifiersTo, modifierFlag } from "./modifiers";
 import { formula } from "./gamesettings/store";
 import { levelLimit as xpLevelLimit, levelTarget } from "./xpshown";
 import permissions from "./permissions";
@@ -133,8 +136,49 @@ const configRows = rowCache<Record<string, any>>("clientconfig", async (username
   const characterId = await characterIdOf(String(username));
   if (characterId === null) return undefined;
   const rows = (await query("SELECT * FROM clientconfig WHERE character_id = ?", [characterId])) as Record<string, any>[];
-  return parseConfigJson(username, rows?.[0]);
+  const row = parseConfigJson(username, rows?.[0]);
+  if (!row || !settingsOnAccount) return row;
+  const owner = (await query("SELECT account_id FROM characters WHERE id = ?", [characterId])) as { account_id: number }[];
+  return Object.assign(row, await accountSettings(Number(owner?.[0]?.account_id)));
 }, { perPlayer: true });
+
+/** Whether accounts.client_settings is there (ensureLoginColumns): the settings are the account's, whichever character plays. */
+let settingsOnAccount = false;
+/** What the settings menu saves. The hotbar and the inventory's order beside them in clientconfig stay each character's own. */
+const ACCOUNT_SETTINGS = ["fps", "music_volume", "effects_volume", "ambience_volume", "weather_volume", "auto_loot", "epilepsy_mode", "muted"] as const;
+
+const settingsIn = (row: Record<string, any> | null | undefined): Record<string, number> => {
+  const kept: Record<string, number> = {};
+  for (const key of ACCOUNT_SETTINGS) if (row?.[key] !== undefined && row[key] !== null && Number.isFinite(Number(row[key]))) kept[key] = Number(row[key]);
+  return kept;
+};
+
+/** The settings saved for an account: empty while it has none, and on a database without the column (a login's worker cannot tell). */
+async function accountSettings(accountId: number): Promise<Record<string, number>> {
+  try {
+    const rows = (await query("SELECT client_settings FROM accounts WHERE id = ?", [accountId])) as { client_settings: string | null }[];
+    return settingsIn(JSON.parse(String(rows?.[0]?.client_settings || "null")));
+  } catch {
+    return {};
+  }
+}
+
+/** An account without settings of its own takes those of its oldest character, which it had before it could have several. */
+async function firstSettings(accountId: number): Promise<Record<string, number>> {
+  try {
+    const rows = (await query(
+      "SELECT k.* FROM clientconfig k JOIN characters c ON c.id = k.character_id WHERE c.account_id = ? AND c.deleted_at IS NULL ORDER BY c.id LIMIT 1",
+      [accountId]
+    )) as Record<string, any>[];
+    const first = settingsIn(rows?.[0]);
+    if (!first.fps) return {};
+    await query("UPDATE accounts SET client_settings = ? WHERE id = ? AND client_settings IS NULL", [JSON.stringify(first), accountId]);
+    return first;
+  } catch {
+    // A database without the column: the character's own settings are used, as before.
+    return {};
+  }
+}
 
 let ambienceColumn = false;
 let weatherColumn = false;
@@ -322,7 +366,7 @@ async function wroteLayout(username: string, column: "hotbar_config" | "inventor
 }
 
 // The caches of the per-player tables the guest clean-up deletes from.
-const CLEANED = ["accounts", "account_ids", "inventory", "stats", "clientconfig", "quest_log", "currency", "collectables", "equipment", "learned_spells", "spell_usage", "permissions", "friends", "bags", "ignores", "character_professions", "crafting_known"];
+const CLEANED = ["accounts", "account_ids", "inventory", "stats", "clientconfig", "quest_log", "currency", "collectables", "equipment", "learned_spells", "spell_usage", "permissions", "friends", "bags", "ignores", "character_professions", "crafting_known", "character_class"];
 const GUEST_NAMED: readonly [string, string][] = [
   ...["inventory", "stats", "clientconfig", "quest_log", "quest_objective_progress", "friendslist", "ignores", "player_home", "currency", "guild_members", "cutscene_views", "collectables", "learned_spells", "equipment", "bags", "player_achievements"].map((table) => [table, "username"] as [string, string]),
   ["permissions", "username"],
@@ -383,6 +427,7 @@ const LOGIN_COLUMNS = [
   // Cluster mode (cells phase 7): the directory epoch of the node that may save the player, and when it last did.
   { name: "owner_epoch", type: "BIGINT NOT NULL DEFAULT 0" },
   { name: "saved_at", type: "BIGINT NOT NULL DEFAULT 0" },
+  { name: "client_settings", type: "TEXT DEFAULT NULL" },
 ];
 
 export async function ensureLoginColumns(): Promise<boolean> {
@@ -397,6 +442,7 @@ export async function ensureLoginColumns(): Promise<boolean> {
         if (!(await hasAccountsColumn(column.name))) throw error;
       }
     }
+    settingsOnAccount = true;
     return true;
   } catch (error) {
     log.error(`The accounts login columns could not be added, so no login can succeed until they are: ${error}`);
@@ -600,8 +646,8 @@ const player = {
         }
       }
 
-      // What guests learned to craft, and the effects of items they used: these tables have no foreign key to take their rows along with the character.
-      for (const table of ["character_professions", "crafting_known", "item_effects"]) {
+      // What guests learned to craft, the effects of items they used, their subclass hotbars and their talents: these tables have no foreign key to take their rows along with the character.
+      for (const table of ["character_professions", "crafting_known", "item_effects", "subclass_hotbars", "character_talents"]) {
         await query(`DELETE FROM ${table} WHERE character_id IN (SELECT id FROM characters WHERE account_id IN (SELECT id FROM accounts WHERE guest_mode = 1))`)
           .catch((error) => log.error(`The ${table} rows of guests could not be deleted: ${error}`));
       }
@@ -1450,6 +1496,14 @@ const player = {
     };
     const columns = Object.keys(saved);
     const characterId = await needCharacterId(username);
+    if (settingsOnAccount) {
+      const { accountId } = await idsOf({ username, characterId });
+      // (what this client does not send stays as it was)
+      const all = { ...settingsIn(await configRows.get(username)), ...settingsIn({ ...saved, muted: data.muted ? 1 : 0 }) };
+      const written = await writing(configRows, username, () => query("UPDATE accounts SET client_settings = ? WHERE id = ?", [JSON.stringify(all), accountId]));
+      await wrote(configRows, username, all);
+      return written || [];
+    }
     const response = await writing(configRows, username, () => query(
       `UPDATE clientconfig SET ${columns.map((column) => `${column} = ?`).join(", ")}, muted = ? WHERE character_id = ?`,
       [...columns.map((column) => saved[column]), data.muted, characterId]
@@ -1731,8 +1785,8 @@ const player = {
 
     if (target.isStealth || self.isStealth) return { value: false, reason: "path_blocked" };
 
-    // A player held in a cutscene is out of harm's way: a harmful cast at them fails as it does at someone unseen (cutsceneheld.ts).
-    if (harmful && !isSelf && isHeld(target)) return { value: false, reason: "path_blocked" };
+    // A player held in a cutscene, or one nobody can attack, is out of harm's way: a harmful cast at them fails as it does at someone unseen (cutsceneheld.ts).
+    if (harmful && !isSelf && (isHeld(target) || modifierFlag(target, "no_target"))) return { value: false, reason: "path_blocked" };
 
     if (!self.stats || self.stats.health <= 0)
       return { value: false, reason: "dead" };
@@ -1814,6 +1868,7 @@ const player = {
         }
         return { value: false, reason: "path_blocked" };
       }
+      if (solidBetween(self.location.map, layerManager.getPlayerLayer(String(self.id)), selfPosition, targetPosition)) return { value: false, reason: "path_blocked" };
     }
 
     return { value: true, reason: "pvp" };
@@ -1846,126 +1901,6 @@ const player = {
     return closestPlayer;
   },
 
-  findPlayersInFacingCone: (
-    self: Player,
-    players: Player[],
-    range: number,
-    coneAngle: number = 90
-  ): Player[] => {
-    if (!players || !self.location?.position) return [];
-
-    const selfPosition = self.location.position as unknown as PositionData;
-    const direction = selfPosition.direction || "down";
-
-    const directionAngles: { [key: string]: number } = {
-      right: 0,
-      downright: 45,
-      down: 90,
-      downleft: 135,
-      left: 180,
-      upleft: -135,
-      up: -90,
-      upright: -45,
-    };
-
-    const facingAngle = directionAngles[direction] ?? 90;
-    const tolerance = coneAngle / 2; // Divide cone angle in half for each side
-
-    const isFacingTarget = (targetAngle: number): boolean => {
-      const minAngle = facingAngle - tolerance;
-      const maxAngle = facingAngle + tolerance;
-
-      if (minAngle < -180) {
-        return targetAngle >= (minAngle + 360) || targetAngle <= maxAngle;
-      } else if (maxAngle > 180) {
-        return targetAngle >= minAngle || targetAngle <= (maxAngle - 360);
-      }
-
-      return targetAngle >= minAngle && targetAngle <= maxAngle;
-    };
-
-    const playersInCone: Player[] = [];
-
-    for (const player of players) {
-      if (!player.location || player.isStealth || player.id === self.id) continue;
-
-      const position = player.location.position as unknown as PositionData;
-      const dx = position.x - selfPosition.x;
-      const dy = position.y - selfPosition.y;
-      const distance = Math.sqrt(dx * dx + dy * dy);
-
-      if (distance > range) continue;
-
-      const angle = Math.atan2(dy, dx) * (180 / Math.PI);
-
-      if (isFacingTarget(angle)) {
-        playersInCone.push(player);
-      }
-    }
-
-    // Sort by distance (closest first)
-    playersInCone.sort((a, b) => {
-      const posA = a?.location?.position as unknown as PositionData;
-      const posB = b?.location?.position as unknown as PositionData;
-      const distA = Math.sqrt(
-        Math.pow(selfPosition.x - posA.x, 2) +
-          Math.pow(selfPosition.y - posA.y, 2)
-      );
-      const distB = Math.sqrt(
-        Math.pow(selfPosition.x - posB.x, 2) +
-          Math.pow(selfPosition.y - posB.y, 2)
-      );
-      return distA - distB;
-    });
-
-    return playersInCone;
-  },
-
-  findClosestPlayerInCone: (
-    self: Player,
-    players: Player[],
-    range: number,
-    coneAngle: number = 90
-  ): NullablePlayer => {
-    const playersInCone = player.findPlayersInFacingCone(
-      self,
-      players,
-      range,
-      coneAngle
-    );
-    return playersInCone.length > 0 ? playersInCone[0] : null;
-  },
-
-  getNextTargetInCone: (
-    self: Player,
-    players: Player[],
-    range: number,
-    currentTargetId: string | null,
-    coneAngle: number = 90
-  ): NullablePlayer => {
-    const playersInCone = player.findPlayersInFacingCone(
-      self,
-      players,
-      range,
-      coneAngle
-    );
-
-    if (playersInCone.length === 0) return null;
-    if (!currentTargetId) return playersInCone[0];
-
-    // Find current target index
-    const currentIndex = playersInCone.findIndex(
-      (p) => String(p.id) === currentTargetId
-    );
-
-    // If current target not in cone or is last in list, return first
-    if (currentIndex === -1 || currentIndex === playersInCone.length - 1) {
-      return playersInCone[0];
-    }
-
-    // Return next target
-    return playersInCone[currentIndex + 1];
-  },
   canMount: (player: Player): boolean => {
 
     if (!player || !player.stats) return false;
@@ -2044,6 +1979,7 @@ const player = {
     }
 
     itemEffects.addTo(currentStats, pcache.username);
+    addModifiersTo(currentStats, pcache);
 
     if (isSick(pcache)) {
       applySicknessToStats(currentStats, pcache);
@@ -2131,6 +2067,7 @@ const player = {
       equipResult,
       guildResult,
       isSubscribed,
+      settings,
     ] = await Promise.all([
       query("SELECT max_health, health, max_stamina, stamina, xp, max_xp, level, stat_critical_damage, stat_critical_chance, stat_armor, stat_damage, stat_healing, stat_health, stat_stamina, stat_avoidance FROM stats WHERE character_id = ?", [characterId]) as Promise<any[]>,
       // Permissions are the account's.
@@ -2143,6 +2080,7 @@ const player = {
       query("SELECT head, body, helmet, necklace, shoulderguards, cape, chestplate, wristguards, gloves, belt, pants, boots, ring_1, ring_2, trinket_1, trinket_2, weapon, off_hand_weapon FROM equipment WHERE character_id = ?", [characterId]) as Promise<any[]>,
       data.guild_id ? query("SELECT name AS guild_name FROM guilds WHERE id = ?", [data.guild_id]) as Promise<any[]> : Promise.resolve([]),
       readSubscribed(accountUsername),
+      accountSettings(accountId),
     ]);
 
     const stats = statsResult?.[0] || {};
@@ -2150,6 +2088,7 @@ const player = {
     const currency = currencyResult?.[0] || {};
     const friends = friendsResult?.[0]?.friends || "";
     const config = parseConfigJson(username, configResult?.[0]) || {};
+    Object.assign(config, Object.keys(settings).length ? settings : await firstSettings(accountId));
     const questRows = questResult || [];
     const questProgressRows = questProgressResult || [];
     const equip = equipResult?.[0] || {};

@@ -1,7 +1,7 @@
 
 import query, { setQueryTimeout, transaction } from "../controllers/sqldatabase";
 import log from "../modules/logger";
-import { CLASSES_TABLE } from "../systems/classtable";
+import { CHARACTER_TALENTS_TABLE, CLASSES_TABLE, SUBCLASSES_TABLE, SUBCLASS_HOTBARS_TABLE } from "../systems/classtable";
 import { DEFAULT_SOUNDS, soundsText } from "../systems/weathersounds";
 import { migrateGuildRanks } from "./guild_ranks_migration";
 import { CHARACTER_TABLES } from "./charactertables";
@@ -59,7 +59,8 @@ const createAccountsTable = async () => {
         session_server VARCHAR(64) DEFAULT NULL,
         session_seen BIGINT DEFAULT NULL,
         owner_epoch BIGINT NOT NULL DEFAULT 0,
-        saved_at BIGINT NOT NULL DEFAULT 0
+        saved_at BIGINT NOT NULL DEFAULT 0,
+        client_settings TEXT DEFAULT NULL
       );
   `;
   await query(sql);
@@ -88,6 +89,7 @@ const addDeathColumns = async () => {
     // Cluster mode: which node may save the player, and when it last did.
     { name: "owner_epoch", type: "BIGINT NOT NULL DEFAULT 0" },
     { name: "saved_at", type: "BIGINT NOT NULL DEFAULT 0" },
+    { name: "client_settings", type: "TEXT DEFAULT NULL" },
   ];
   for (const col of columns) {
     const exists = (await query(
@@ -278,7 +280,8 @@ const createSpellsTable = async () => {
       is_thrown TINYINT(1) NULL DEFAULT 0,
       charge_distance INT NULL DEFAULT 0,
       teleport_behind TINYINT(1) NULL DEFAULT 0,
-      replaces VARCHAR(255) NULL DEFAULT NULL
+      replaces VARCHAR(255) NULL DEFAULT NULL,
+      player_strength INT NULL DEFAULT 100
     )
   `;
   await query(sql);
@@ -618,7 +621,12 @@ const createParticleTable = async () => {
       size_end INT NOT NULL DEFAULT 0,
       flicker FLOAT NOT NULL DEFAULT 0,
       ground_light FLOAT NOT NULL DEFAULT 0,
-      fade_in FLOAT NOT NULL DEFAULT 0.4
+      fade_in FLOAT NOT NULL DEFAULT 0.4,
+      directions TEXT DEFAULT NULL,
+      ring INT NOT NULL DEFAULT 0,
+      shape VARCHAR(16) NOT NULL DEFAULT 'round',
+      hover FLOAT NOT NULL DEFAULT 0,
+      hover_time FLOAT NOT NULL DEFAULT 4
     )
   `;
   await query(sql);
@@ -1858,6 +1866,9 @@ const setupDatabase = async () => {
   await fillDefaultWeatherSounds();
   // Character classes (systems/classes.ts), and accounts.class_id on a database made before it
   await query(CLASSES_TABLE.mysql);
+  await query(SUBCLASSES_TABLE.mysql);
+  await query(SUBCLASS_HOTBARS_TABLE.mysql);
+  await query(CHARACTER_TALENTS_TABLE.mysql);
   await addClassColumn();
   await createWorldTable();
   await createWorld('overworld', 'rainy');

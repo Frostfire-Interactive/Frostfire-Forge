@@ -5,10 +5,13 @@ import { packetManager } from "../socket/packet_manager";
 import { tableCache } from "../services/datacache";
 import spells from "./spells";
 import { Events, listener } from "./events";
+import { styleOf, styleText, type LookStyle } from "./bodylook";
 import { CLASSES_TABLE } from "./classtable";
+import { ensureColumn, sqlite } from "./columns";
+import { taughtTo } from "./talents";
+import subclasses, { parseSpells, type ClassSpell } from "./subclasses";
 
-/** A spell a class learns, at the level it is learned. */
-export interface ClassSpell { spell: string; level: number }
+export { parseSpells, type ClassSpell };
 /** An item a new character of a class starts with, and how many. */
 export interface ClassItem { item: string; quantity: number }
 
@@ -26,25 +29,15 @@ export interface CharacterClass {
   stat_avoidance: number;
   spells: ClassSpell[];
   items: ClassItem[];
+  /** Names of the particles its characters always show, comma separated. */
+  look: string;
+  look_style: LookStyle;
+  /** The id of the subclass its characters have until they activate one; null for none. */
+  default_subclass?: number | null;
 }
 
 /** The base stats a class sets, as the stats table names them. */
 export const STAT_COLUMNS = ["max_health", "max_stamina", "stat_damage", "stat_healing", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance"] as const;
-
-const sqlite = (): boolean => (process.env.DATABASE_ENGINE || "mysql") === "sqlite";
-
-/** The spells column, read from either engine: JSON text, or already parsed. Unreadable or wrong entries are dropped. */
-export function parseSpells(raw: unknown): ClassSpell[] {
-  let value: unknown = raw;
-  if (typeof raw === "string") {
-    try { value = JSON.parse(raw); } catch { return []; }
-  }
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((e) => e && typeof e.spell === "string" && e.spell && Number.isFinite(Number(e.level)))
-    .map((e) => ({ spell: String(e.spell), level: Math.max(1, Math.floor(Number(e.level))) }))
-    .sort((a, b) => a.level - b.level || a.spell.localeCompare(b.spell));
-}
 
 /** The items column, read as the spells column is. Unreadable or wrong entries are dropped. */
 export function parseItems(raw: unknown): ClassItem[] {
@@ -73,6 +66,9 @@ function toClass(row: any): CharacterClass {
     stat_avoidance: Number(row.stat_avoidance) || 0,
     spells: parseSpells(row.spells),
     items: parseItems(row.items),
+    look: String(row.look ?? ""),
+    look_style: styleOf(row.look_style),
+    default_subclass: Number(row.default_subclass) || null,
   };
 }
 
@@ -83,33 +79,14 @@ const classRows = tableCache<CharacterClass>("classes", async () =>
   ready ? (((await query("SELECT * FROM classes")) as any[]) || []).map(toClass) : []
 );
 
-async function hasColumn(table: string, column: string): Promise<boolean> {
-  if (sqlite()) {
-    const rows = (await query(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, [table])) as any[];
-    return new RegExp(`\\b${column}\\b`).test(String(rows?.[0]?.sql || ""));
-  }
-  const rows = (await query(
-    `SELECT COUNT(*) as count FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
-    [table, column]
-  )) as any[];
-  return Number(rows?.[0]?.count) > 0;
-}
-
-/** Adds a column if it is missing. Another realm starting at the same moment may have added it first. */
-async function ensureColumn(table: string, column: string, type: string): Promise<void> {
-  if (await hasColumn(table, column)) return;
-  try {
-    await query(`ALTER TABLE ${table} ADD COLUMN ${column} ${type} DEFAULT NULL`);
-  } catch (error) {
-    if (!(await hasColumn(table, column))) throw error;
-  }
-}
-
 export async function ensureClassSchema(): Promise<boolean> {
   ready = false;
   try {
     await query(CLASSES_TABLE[sqlite() ? "sqlite" : "mysql"]);
     await ensureColumn("classes", "items", "TEXT");
+    await ensureColumn("classes", "look", "TEXT");
+    await ensureColumn("classes", "look_style", "TEXT");
+    await ensureColumn("classes", "default_subclass", sqlite() ? "INTEGER" : "INT");
     await ensureColumn("accounts", "class_id", sqlite() ? "INTEGER" : "INT");
     ready = true;
   } catch (error) {
@@ -138,8 +115,8 @@ const classes = {
   },
   /** Insert or update (by id), then the list held. Returns the class as saved. */
   async save(c: Omit<CharacterClass, "id"> & { id?: number | null }): Promise<CharacterClass | null> {
-    const values = [c.name, c.description || null, ...STAT_COLUMNS.map((k) => c[k]), JSON.stringify(c.spells), JSON.stringify(c.items)];
-    const columns = ["name", "description", ...STAT_COLUMNS, "spells", "items"];
+    const values = [c.name, c.description || null, ...STAT_COLUMNS.map((k) => c[k]), JSON.stringify(c.spells), JSON.stringify(c.items), c.look || null, styleText(styleOf(c.look_style)), c.default_subclass ?? null];
+    const columns = ["name", "description", ...STAT_COLUMNS, "spells", "items", "look", "look_style", "default_subclass"];
     let id = c.id ?? null;
     if (id != null) {
       await query(`UPDATE classes SET ${columns.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`, [...values, id]);
@@ -160,16 +137,18 @@ const classes = {
     await query("DELETE FROM classes WHERE id = ?", [id]);
     await classRows.remove((row) => row.id === id);
   },
-  /** The classes that teach the spell `name`, as they are without it, and the statements that write them so. `keep` them once those ran. */
+  /** The classes and subclasses that teach the spell `name`, as they are without it, and the statements that write them so. `keep` them once those ran. */
   async withoutSpell(name: string): Promise<{ statements: TransactionStatement[]; keep(): Promise<void> }> {
     const same = (spell: string) => spell.toLowerCase() === name.toLowerCase();
     const changed = (await classes.list())
       .filter((c) => c.spells.some((e) => same(e.spell)))
       .map((c) => ({ ...c, spells: c.spells.filter((e) => !same(e.spell)) }));
+    const under = await subclasses.withoutSpell(name);
     return {
-      statements: changed.map((c) => ({ sql: "UPDATE classes SET spells = ? WHERE id = ?", values: [JSON.stringify(c.spells), c.id] })),
+      statements: [...changed.map((c) => ({ sql: "UPDATE classes SET spells = ? WHERE id = ?", values: [JSON.stringify(c.spells), c.id] })), ...under.statements],
       async keep() {
         for (const c of changed) await classRows.put(c, (row) => row.id === c.id);
+        await under.keep();
       },
     };
   },
@@ -177,12 +156,15 @@ const classes = {
     if (!ready || characterClass !== null && characterClass !== undefined) return false;
     return (await classes.list()).length > 0;
   },
-  async learnUpTo(username: string, classId: unknown, level: number): Promise<string[]> {
+  /** What a character of a class, and of a subclass of it with its talents, knows at `level` and did not yet: learned, and answered by name. */
+  async learnUpTo(username: string, classId: unknown, level: number, subclassId?: unknown): Promise<string[]> {
     const c = await classes.get(classId);
     if (!c || !username) return [];
+    const under = await subclasses.get(subclassId);
+    const teaches = under && under.class_id === c.id ? [...c.spells, ...under.spells, ...await taughtTo(username, under, level)].sort((a, b) => a.level - b.level) : c.spells;
     const known = new Set((await spells.listLearned(username)).map((s) => s.toLowerCase()));
     const learned: string[] = [];
-    for (const entry of c.spells) {
+    for (const entry of teaches) {
       if (entry.level > level || known.has(entry.spell.toLowerCase())) continue;
       if (!(await spells.find(entry.spell))) continue;
       await spells.learnSpell(username, entry.spell);
@@ -193,20 +175,26 @@ const classes = {
   },
 };
 
-/** A live player is sent their spell book again and told what they learned. */
-async function teach(player: any, learned: string[]): Promise<void> {
-  if (!learned.length || !player?.wt) return;
-  const had = player.learnedSpells ?? {};
-  player.learnedSpells = await spells.learnedDetails(player.username);
+/** Reads a live player's spells again and sends them their spell book. */
+export async function sendSpellBook(player: any): Promise<void> {
+  player.learnedSpells = await spells.learnedDetails(player.username, player);
   const spellBook: Record<string, any> = {};
   for (const [name, spell] of Object.entries(player.learnedSpells || {}) as [string, any][]) {
     spellBook[name] = { ...spell, spriteUrl: getSpriteUrl(spell.icon) };
   }
+  if (player.wt?.readyState !== 1) return;
+  try { for (const p of packetManager.spells(spellBook)) player.wt.send(p); } catch { /* closing */ }
+}
+
+/** A live player is sent their spell book again and told what they learned. */
+export async function teach(player: any, learned: string[]): Promise<void> {
+  if (!learned.length || !player?.wt) return;
+  const had = player.learnedSpells ?? {};
+  await sendSpellBook(player);
   const send = (packets: any[]) => {
     if (player.wt?.readyState !== 1) return;
     try { for (const p of packets) player.wt.send(p); } catch { /* closing */ }
   };
-  send(packetManager.spells(spellBook));
   const names = new Set(await Promise.all(learned.map((name) => spells.shownName(name))));
   for (const name of names) {
     const words = name.replaceAll("_", " ");
@@ -219,7 +207,7 @@ listener.on(Events.PLAYER_LEVEL_UP, async ({ player, level }: any) => {
   try {
     if (player?.characterClass == null) return;
     const reached = Number(level ?? player?.stats?.level) || 1;
-    await teach(player, await classes.learnUpTo(player.username, player.characterClass, reached));
+    await teach(player, await classes.learnUpTo(player.username, player.characterClass, reached, player.subclassId));
   } catch (error) {
     log.error(`[Classes] Spells for ${player?.username} at level ${level} could not be learned: ${error}`);
   }

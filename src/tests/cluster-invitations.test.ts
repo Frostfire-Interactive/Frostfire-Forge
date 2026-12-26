@@ -247,12 +247,12 @@ describe("INVITATION_RESPONSE", () => {
   const friendRequest = () => held.add({ action: "FRIEND_REQUEST", originator: "7", originatorName: "Hero", authorization: "auth-1", target: "Sidekick" });
   const accept = { action: "FRIEND_REQUEST", originator: "7", authorization: "auth-1", response: "ACCEPT" };
 
-  test("an accepted friend request tells both, and a second answer finds nothing", async () => {
+  test("an accepted friend request shows both the new list and tells who sent it, and a second answer finds nothing", async () => {
     connect("7", "Hero");
     const sidekick = connect("8", "Sidekick");
     await friendRequest();
     await answer(sidekick, accept);
-    expect(sentTo("Sidekick")).toEqual([notice("You are now friends with Hero"), { type: "UPDATE_FRIENDS", data: { friends: ["hero"] } }]);
+    expect(sentTo("Sidekick")).toEqual([{ type: "UPDATE_FRIENDS", data: { friends: ["hero"] } }]);
     expect(sentTo("Hero")).toEqual([notice("You are now friends with Sidekick"), { type: "UPDATE_FRIENDS", data: { friends: ["sidekick"] } }]);
 
     sent = [];
@@ -290,7 +290,7 @@ describe("INVITATION_RESPONSE", () => {
     await friendRequest();
     await answer(sidekick, accept);
     expect(sentTo("hero@b")).toEqual([notice("You are now friends with Sidekick"), { type: "UPDATE_FRIENDS", data: { friends: ["sidekick"] } }]);
-    expect(sentTo("Sidekick")[0]).toEqual(notice("You are now friends with Hero"));
+    expect(sentTo("Sidekick")[0]).toEqual({ type: "UPDATE_FRIENDS", data: { friends: ["hero"] } });
   });
 
   test("in a cluster, an invitation whose inviter is offline everywhere says they are gone", async () => {

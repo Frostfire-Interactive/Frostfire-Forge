@@ -3,6 +3,7 @@ const effectManager = {
     _playerBarriers: new Map<string, any[]>(),
     _playerStuns: new Map<string, any[]>(),
     _playerSlows: new Map<string, any[]>(),
+    _playerModifiers: new Map<string, any[]>(),
 
     // --- DoTs / HoTs ---
 
@@ -89,11 +90,29 @@ const effectManager = {
         return active;
     },
 
+    // --- Changed stats, and heals on being hit ---
+
+    saveModifiers(username: string, modifiers: any[]) {
+        if (!modifiers || modifiers.length === 0) {
+            this._playerModifiers.delete(username);
+            return;
+        }
+        this._playerModifiers.set(username, modifiers.map((m) => structuredClone(m)));
+    },
+
+    loadModifiers(username: string): any[] {
+        const now = Date.now();
+        const active = (this._playerModifiers.get(username) ?? []).filter((m) => m.expiresAt > now);
+        if (active.length === 0) this._playerModifiers.delete(username);
+        return active;
+    },
+
     clearAll(username: string) {
         this._playerDots.delete(username);
         this._playerBarriers.delete(username);
         this._playerStuns.delete(username);
         this._playerSlows.delete(username);
+        this._playerModifiers.delete(username);
     },
 };
 

@@ -11,6 +11,7 @@ import permissions from "./permissions";
 import spells from "./spells";
 import { firstRank, ranksDown } from "./spellranks";
 import classes from "./classes";
+import { type EffectTypeRule, EFFECT_TYPES, effectErrors, FLAG_VALUES, isOn, numberError, shapeEffect, toNumber } from "./effectrules";
 import { spellParticleList } from "./spellparticles";
 import { listSprites, type SpriteSheetOption } from "./creatures/editor";
 import { CACHE_KEYS as CREATURES } from "./creatures/repository";
@@ -23,6 +24,8 @@ export const DENIED = "You don't have permission to use the spell editor.";
 export const SEARCH_LIMIT = 200;
 /** The only spell category the game knows; nothing reads the column. */
 export const SPELL_TYPES = ["spell"];
+export { EFFECT_TYPES, type EffectFieldRule, type EffectTypeRule } from "./effectrules";
+
 export const MAX_EFFECTS = 10;
 export const NAME_MAX = 64;
 /** Column sizes of the spells table. */
@@ -84,6 +87,7 @@ export const NUMBER_FIELDS: Record<string, NumberRule> = {
   aoe_radius: { label: "Area radius", min: 0, max: 2000, decimals: 0 },
   ground_duration: { label: "Ground duration", min: 0, max: 600, decimals: 0 },
   charge_distance: { label: "Charge distance", min: 0, max: 2000, decimals: 0 },
+  player_strength: { label: "Strength against players", min: 0, max: 1000, decimals: 0 },
 };
 
 const FLAG_FIELDS: Record<string, string> = {
@@ -93,125 +97,14 @@ const FLAG_FIELDS: Record<string, string> = {
   teleport_behind: "Teleport behind",
 };
 
-export type EffectFieldKey = "value" | "duration" | "interval" | "stackable" | "max_stacks" | "target_particles";
-
-export interface EffectFieldRule {
-  key: EffectFieldKey;
-  label: string;
-  hint: string;
-  /** For numbers: the range allowed and the decimal places kept. */
-  min?: number;
-  max?: number;
-  decimals?: number;
-  /** What a newly added effect starts with. */
-  initial?: number | boolean;
-  /** Only used, and only shown, while the effect's `stackable` is on. */
-  whenStackable?: boolean;
-}
-
-export interface EffectTypeRule {
-  type: string;
-  label: string;
-  summary: string;
-  fields: EffectFieldRule[];
-}
-
-const seconds = (label: string, hint: string, min: number, initial: number): EffectFieldRule =>
-  ({ key: "duration", label, hint, min, max: 3600, decimals: 2, initial });
-const targetParticles: EffectFieldRule = {
-  key: "target_particles", label: "Particles on the target", hint: "Shown on the affected target while the effect lasts.",
-};
-const periodic = (what: string): EffectFieldRule[] => [
-  { key: "value", label: `${what} per tick`, hint: `${what} each tick, per stack. The caster's damage stat adds a share on top.`, min: 1, max: 100000, decimals: 0, initial: 5 },
-  seconds("Duration (seconds)", "How long it lasts. Casting it again restarts the timer.", 0.1, 10),
-  { key: "interval", label: "Tick every (seconds)", hint: "Seconds between ticks.", min: 0.25, max: 3600, decimals: 2, initial: 2 },
-  { key: "stackable", label: "Stacks", hint: "Casting it again adds a stack instead of only restarting the timer.", initial: false },
-  { key: "max_stacks", label: "Most stacks", hint: "Each stack ticks for the full amount.", min: 1, max: 100, decimals: 0, initial: 5, whenStackable: true },
-  targetParticles,
-];
-
-export const EFFECT_TYPES: EffectTypeRule[] = [
-  { type: "damage_over_time", label: "Damage over time", summary: "Hurts the target every tick.", fields: periodic("Damage") },
-  { type: "heal_over_time", label: "Heal over time", summary: "Heals the target every tick.", fields: periodic("Healing") },
-  {
-    type: "absorbtion", label: "Absorb shield", summary: "A shield that soaks up damage before health is touched.",
-    fields: [
-      { key: "value", label: "Absorbs", hint: "Damage soaked up before it breaks. Never more than the target's max health.", min: 1, max: 1000000, decimals: 0, initial: 50 },
-      seconds("Duration (seconds)", "0 lasts until it is used up, and is then not shown on the buff bar.", 0, 8),
-      targetParticles,
-    ],
-  },
-  {
-    type: "stun", label: "Stun", summary: "The target cannot move or cast.",
-    fields: [seconds("Duration (seconds)", "How long the target is stunned.", 0.1, 3), targetParticles],
-  },
-  {
-    type: "slow", label: "Slow", summary: "The target moves slower. The strongest slow on a target wins.",
-    fields: [
-      { key: "value", label: "Slow %", hint: "50 halves movement speed.", min: 1, max: 99, decimals: 0, initial: 50 },
-      seconds("Duration (seconds)", "How long the target is slowed.", 0.1, 5),
-      targetParticles,
-    ],
-  },
-  {
-    type: "vanish", label: "Vanish", summary: "Hides the target from everyone but admins and their party. Damage or a hostile cast breaks it.",
-    fields: [seconds("Duration (seconds)", "0 lasts until it is broken.", 0, 0), targetParticles],
-  },
-  {
-    type: "interrupt", label: "Interrupt", summary: "Stops a cast in progress and locks the target's spells.",
-    fields: [seconds("Lockout (seconds)", "How long their spells stay locked. 0 uses 3 seconds.", 0, 3)],
-  },
-  {
-    type: "visual", label: "Visual only", summary: "Plays particles on the target. No effect on the game.",
-    fields: [seconds("Duration (seconds)", "How long the particles play.", 0.1, 5), targetParticles],
-  },
-  {
-    type: "taunt", label: "Taunt", summary: "Forces a creature to attack the caster. Does nothing to players.",
-    fields: [
-      seconds("Duration (seconds)", "How long the creature is forced onto the caster. 0 uses 3 seconds.", 0, 3),
-      { key: "value", label: "Threat lead %", hint: "How far above everyone else's threat the caster is put, so the creature stays on them afterwards. 0 only matches the highest.", min: 0, max: 1000, decimals: 0, initial: 0 },
-    ],
-  },
-  {
-    type: "feign_death", label: "Feign death", summary: "The caster drops off the threat list of every creature they are fighting. Higher-level creatures can resist.",
-    fields: [],
-  },
-  {
-    type: "threat", label: "Threat change", summary: "Changes the caster's threat: on the creature hit, or on every creature they are fighting when cast on themself.",
-    fields: [{ key: "value", label: "Threat %", hint: "-50 halves the caster's threat, -100 clears it, 100 doubles it.", min: -100, max: 1000, decimals: 0, initial: -50 }],
-  },
-];
-
 /** Damage and healing over time are kept as one timer per spell on a target. */
 const PERIODIC_TYPES = ["damage_over_time", "heal_over_time"];
 
-const effectRule = (type: unknown): EffectTypeRule | undefined => EFFECT_TYPES.find((rule) => rule.type === type);
-
 // ------------------------------------------------------------- normalizing
 
-/** A number a client sent, or NaN for anything that is not one. Blank counts as 0, the column default. */
-function toNumber(value: unknown): number {
-  if (value === null || value === undefined || value === "") return 0;
-  if (typeof value === "number") return value;
-  if (typeof value === "string" && value.trim() !== "") return Number(value);
-  return NaN;
-}
-
-function numberError(value: unknown, rule: { label: string; min?: number; max?: number; decimals?: number }): string | null {
-  const n = toNumber(value);
-  const decimals = rule.decimals ?? 0;
-  if (!Number.isFinite(n)) return `${rule.label} must be a number.`;
-  if (decimals === 0 && !Number.isInteger(n)) return `${rule.label} must be a whole number.`;
-  const scaled = n * 10 ** decimals;
-  if (Math.abs(scaled - Math.round(scaled)) > 1e-9) return `${rule.label} can have at most ${decimals} decimal places.`;
-  const min = rule.min ?? 0;
-  const max = rule.max ?? Number.MAX_SAFE_INTEGER;
-  if (n < min || n > max) return `${rule.label} must be between ${min} and ${max}.`;
-  return null;
-}
-
-const FLAG_VALUES: unknown[] = [true, false, 0, 1, "0", "1", null, undefined];
-const flag = (value: unknown): number => (value === true || value === 1 || value === "1" ? 1 : 0);
+const flag = (value: unknown): number => (isOn(value) ? 1 : 0);
+/** In percent. A spell that says nothing about it is as strong against players as against creatures. */
+const strengthAgainstPlayers = (value: unknown): number => (value === null || value === undefined || value === "" ? 100 : toNumber(value));
 
 /** The names in a comma-separated list (or an array of names), trimmed, without blanks or repeats. */
 export function particleList(value: unknown): string[] {
@@ -232,21 +125,7 @@ function particleColumn(value: unknown, known: string[]): string | null {
 
 /** One effect with only the fields its type uses, in the order the README lists them. */
 export function normalizeEffect(input: any, known: string[] = []): SpellEffect {
-  const rule = effectRule(input?.type);
-  const effect: SpellEffect = { type: String(input?.type ?? ""), value: 0 };
-  if (!rule) return effect;
-  const stackable = input?.stackable === true || input?.stackable === 1 || input?.stackable === "1";
-  for (const field of rule.fields) {
-    if (field.key === "stackable") {
-      if (stackable) effect.stackable = true;
-    } else if (field.key === "target_particles") {
-      const names = particleColumn(input?.target_particles, known);
-      if (names) effect.target_particles = names;
-    } else if (!field.whenStackable || stackable) {
-      effect[field.key] = toNumber(input?.[field.key]);
-    }
-  }
-  return effect;
+  return shapeEffect<SpellEffect>(EFFECT_TYPES, input, (value) => particleColumn(value, known));
 }
 
 export type SpellRow = Omit<SpellData, "id" | "sprite">;
@@ -270,12 +149,13 @@ export function normalizeSpell(input: any, known: string[] = []): SpellRow {
     particles: particleColumn(input?.particles, known),
     aoe_radius: radius > 0 ? radius : null,
     ground_aoe: groundAoe,
-    // Only a ground-targeted spell leaves a zone or is thrown.
-    ground_duration: groundAoe ? toNumber(input?.ground_duration) : 0,
+    // An area can stay: where a ground-targeted spell lands, or where its caster stood.
+    ground_duration: groundAoe || radius > 0 ? toNumber(input?.ground_duration) : 0,
     is_thrown: groundAoe ? flag(input?.is_thrown) : 0,
     charge_distance: toNumber(input?.charge_distance),
     teleport_behind: flag(input?.teleport_behind),
     replaces: String(input?.replaces ?? "").trim() || null,
+    player_strength: strengthAgainstPlayers(input?.player_strength),
   };
 }
 
@@ -298,6 +178,8 @@ export interface ValidationContext {
   icons: string[];
   /** Every spell, for the ranks one can be of another. */
   spells: Array<Pick<SpellData, "id" | "name" | "replaces">>;
+  /** Every creature's name, for a spell that calls some. */
+  creatures?: readonly string[];
   /** The stored spell being edited, so what it already uses stays allowed. */
   stored?: SpellData | null;
 }
@@ -318,34 +200,17 @@ export function validateEffects(input: unknown, ctx: ValidationContext): FieldEr
   const errors: FieldError[] = [];
   if (input.length > MAX_EFFECTS) errors.push({ field: "effects", message: `A spell can have at most ${MAX_EFFECTS} effects.` });
 
-  const seen = new Set<string>();
-  input.forEach((effect: any, index: number) => {
-    const at = `effects.${index}`;
-    const rule = effectRule(effect?.type);
-    if (!rule) {
-      errors.push({ field: `${at}.type`, message: "Effect type is not valid." });
-      return;
-    }
-    // The game keeps one of each effect per spell on a target: a second one replaces the first.
-    if (seen.has(rule.type)) {
-      errors.push({ field: `${at}.type`, message: `Only one ${rule.label} effect per spell: a second one replaces the first.` });
-    } else if (PERIODIC_TYPES.includes(rule.type) && PERIODIC_TYPES.some((t) => seen.has(t))) {
-      errors.push({ field: `${at}.type`, message: "A spell cannot both damage and heal over time: they share one timer and the second replaces the first." });
-    }
-    seen.add(rule.type);
-
-    const stackable = effect?.stackable === true || effect?.stackable === 1 || effect?.stackable === "1";
-    for (const field of rule.fields) {
-      if (field.key === "stackable") {
-        if (!FLAG_VALUES.includes(effect?.stackable)) errors.push({ field: `${at}.stackable`, message: `${field.label} must be on or off.` });
-      } else if (field.key === "target_particles") {
-        errors.push(...particleErrors(effect?.target_particles, `${at}.target_particles`, ctx, PARTICLES_MAX));
-      } else if (!field.whenStackable || stackable) {
-        const message = numberError(effect?.[field.key], field);
-        if (message) errors.push({ field: `${at}.${field.key}`, message });
-      }
-    }
-  });
+  errors.push(...effectErrors(EFFECT_TYPES, input, "effects", {
+    of: "spell",
+    particles: (value, field) => particleErrors(value, field, ctx, PARTICLES_MAX),
+    spellExists: (name) => ctx.spells.some((s) => s.name === name),
+    creatureExists: (name) => !!ctx.creatures?.some((c) => lower(c) === lower(name)),
+  }));
+  // The game keeps one timer per spell on a target.
+  const timed = input.findLastIndex((e: any) => PERIODIC_TYPES.includes(e?.type));
+  if (new Set(input.map((e: any) => e?.type).filter((type: any) => PERIODIC_TYPES.includes(type))).size > 1) {
+    errors.push({ field: `effects.${timed}.type`, message: "A spell cannot both damage and heal over time: they share one timer and the second replaces the first." });
+  }
   return errors;
 }
 
@@ -413,14 +278,14 @@ export function validateSpell(input: any, ctx: ValidationContext): FieldError[] 
 
 const COLUMNS = [
   "name", "damage", "mana", "`range`", "type", "cast_time", "cooldown", "can_move", "description", "icon",
-  "effects", "particles", "aoe_radius", "ground_aoe", "ground_duration", "is_thrown", "charge_distance", "teleport_behind", "replaces",
+  "effects", "particles", "aoe_radius", "ground_aoe", "ground_duration", "is_thrown", "charge_distance", "teleport_behind", "replaces", "player_strength",
 ];
 
 function values(spell: SpellRow): Array<string | number | null> {
   return [
     spell.name, spell.damage, spell.mana, spell.range, spell.type, spell.cast_time, spell.cooldown, spell.can_move,
     spell.description, spell.icon, JSON.stringify(spell.effects), spell.particles, spell.aoe_radius, spell.ground_aoe,
-    spell.ground_duration, spell.is_thrown, spell.charge_distance, spell.teleport_behind, spell.replaces ?? null,
+    spell.ground_duration, spell.is_thrown, spell.charge_distance, spell.teleport_behind, spell.replaces ?? null, spell.player_strength ?? 100,
   ];
 }
 
@@ -497,6 +362,7 @@ function fromRow(row: any): SpellData {
     charge_distance: number(row.charge_distance),
     teleport_behind: number(row.teleport_behind),
     replaces: row.replaces || null,
+    player_strength: strengthAgainstPlayers(row.player_strength),
   };
 }
 
@@ -523,6 +389,7 @@ function toEditorSpell(spell: SpellData, names: Set<string>) {
     charge_distance: Number(spell.charge_distance) || 0,
     teleport_behind: spell.teleport_behind ? 1 : 0,
     replaces: spell.replaces ?? null,
+    player_strength: strengthAgainstPlayers(spell.player_strength),
     plugin: !names.has(lower(spell.name)),
   };
 }
@@ -583,7 +450,7 @@ async function spellBooksHere(name: string, shownAs?: string): Promise<void> {
     const had = shownAs !== undefined && !!live.learnedSpells?.[shownAs];
     if (!had && !known.some((learned) => learned === name || ranksDown(list, learned).some((s) => s.name === name))) continue;
     try {
-      live.learnedSpells = await spells.learnedDetails(live.username);
+      live.learnedSpells = await spells.learnedDetails(live.username, live);
       sendSpellBook(live);
     } catch (error) {
       log.error(`Could not refresh the spell book of ${live.username}: ${error}`);
@@ -605,6 +472,8 @@ export interface SpellEditorData {
   particles: string[];
   /** Every spell, for the spell a new rank replaces. */
   spellNames: { name: string; icon: string | null }[];
+  /** Every creature by name, for a spell that calls some. */
+  creatureNames: string[];
 }
 
 /** Columns added to spells after its first release; a database set up before then gets them when the editor opens. */
@@ -615,6 +484,7 @@ const LATER_COLUMNS = [
   { name: "charge_distance", type: "INT NULL DEFAULT 0" },
   { name: "teleport_behind", type: "INT NULL DEFAULT 0" },
   { name: "replaces", type: "VARCHAR(255) NULL DEFAULT NULL" },
+  { name: "player_strength", type: "INT NULL DEFAULT 100" },
 ];
 
 async function prepareSchema(): Promise<void> {
@@ -670,8 +540,12 @@ export async function buildEditorData(): Promise<SpellEditorData> {
     icons: await listSprites(),
     particles: await particleNames(),
     spellNames: (await cachedSpells()).map((s) => ({ name: s.name, icon: s.icon ?? null })).sort((a, b) => a.name.localeCompare(b.name)),
+    creatureNames: await creatureNames(),
   };
 }
+
+const creatureNames = async (): Promise<string[]> =>
+  [...new Set(((((await assetCache.get(CREATURES.templates)) as { name: string }[] | null) ?? []).map((t) => String(t.name))))].sort((a, b) => a.localeCompare(b));
 
 export interface SpellSearchResult {
   query: string;
@@ -787,6 +661,7 @@ async function saveSpell(admin: any, data: any): Promise<ActionResult> {
   const known = await particleNames();
   const errors = validateSpell(data, {
     existingNames: new Set(list.map((s) => lower(s.name))),
+    creatures: await creatureNames(),
     originalName,
     particles: known,
     icons: (await listSprites()).map((i) => i.name),
@@ -900,7 +775,7 @@ async function learnSpell(admin: any, data: any): Promise<ActionResult> {
   if ((await spells.listLearned(admin.username)).includes(spell.name)) return refuse(`You already know ${spell.name}.`);
 
   await spells.learnSpell(admin.username, spell.name);
-  admin.learnedSpells = await spells.learnedDetails(admin.username);
+  admin.learnedSpells = await spells.learnedDetails(admin.username, admin);
   sendSpellBook(admin);
   return { kind: "result", ok: true, errors: [], name: spell.name };
 }

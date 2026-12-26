@@ -47,7 +47,7 @@ import { followServerOrders, sendServerOrder, serverOrdersKept } from "../../clu
 import { onPeerNews, tellPeers } from "../../cluster/peernews";
 import { settledPick } from "../../systems/weathercycle";
 import { MAX_SPEED_OVERRIDE, MIN_SPEED_OVERRIDE } from "../../systems/speedoverride";
-import { bodySizeOf, MAX_BODY_SIZE, MIN_BODY_SIZE } from "../../systems/bodysize";
+import { bodySizeOf, MAX_BODY_SIZE, MIN_BODY_SIZE, shownSize } from "../../systems/bodysize";
 import { greetContacts, tellContactsOffline } from "../contacts";
 import { copyEntrance } from "../dungeons";
 import { registerWhisperReach, whisperReach } from "../stealthoffline";
@@ -1340,14 +1340,6 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
                   despawnBatchQueue
                 );
 
-                sendPacket(
-                  wt,
-                  packetManager.notify({
-                    message: `Teleported to ${targetPlayer.username.charAt(0).toUpperCase() +
-                      targetPlayer.username.slice(1)
-                      }'s location`,
-                  })
-                );
               } else {
                 const notifyData = {
                   message: "Failed to teleport to player",
@@ -1421,7 +1413,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
                 isGuest: targetPlayer.isGuest,
                 isStealth: targetPlayer.isStealth,
                 isNoclip: targetPlayer.isNoclip,
-                bodySize: targetPlayer.bodySize,
+                bodySize: shownSize(targetPlayer),
                 stats: targetPlayer.stats,
                 animation: null,
                 spriteData: targetSpritesDataTeleport,
@@ -1474,14 +1466,6 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
               broadcastToAOI(currentPlayer, packetManager.moveXY(adminMovementData), true);
               broadcastToAOI(targetPlayer, packetManager.moveXY(targetMovementData), true);
 
-              sendPacket(
-                wt,
-                packetManager.notify({
-                  message: `Teleported to ${targetPlayer.username.charAt(0).toUpperCase() +
-                    targetPlayer.username.slice(1)
-                    }`,
-                })
-              );
             }
             break;
           }
@@ -3270,7 +3254,6 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             };
             sendToWholeMap(spawnedLoot.map, packetManager.lootSpawn(spawnData));
 
-            sendPacket(wt, packetManager.notify({ message: `Dropped ${dropQty}x ${dropDef.name}.` }));
             break;
           }
           case "SPAWNCHEST": {

@@ -323,6 +323,12 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "COOLDOWNS_RESET", data: null })),
     ] as any[];
   },
+  /** What is left of the cooldown of one of the player's spells, in ms: 0 when it is ready. */
+  spellCooldown: (data: { spell: string; remaining: number }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "SPELL_COOLDOWN", data })),
+    ] as any[];
+  },
   /** What a vendor stocks (each item with what it is, and its price there in copper) and what the player can buy back from it. */
   vendorStock: (data: { npcId: number; name: string | null; items: Array<Item & { price: number }>; buyback: Array<Record<string, unknown>> }) => {
     return [
@@ -883,6 +889,14 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "UPDATE_PARTY", data: { members: data.members, leader: data.leader ?? null, raid: !!data.raid } })),
     ] as any[];
   },
+  /** What the subclass window shows (systems/subclasschoice.ts); null for a class without subclasses. */
+  talents: (data: any) => [packet.encode(JSON.stringify({ type: "TALENTS", data }))] as any[],
+  subclass: (data: any) => [packet.encode(JSON.stringify({ type: "SUBCLASS", data }))] as any[],
+  /** The hotbar in use from now on, in place of the one shown. */
+  hotbar: (data: { hotbar: Record<string, unknown> | null }) => [packet.encode(JSON.stringify({ type: "HOTBAR", data }))] as any[],
+  /** What the player has of their subclass's resource; null when it has none. */
+  resource: (data: { name: string; value: number; max: number; color: string } | null) => [packet.encode(JSON.stringify({ type: "RESOURCE", data }))] as any[],
+  partyRoles: (data: Record<string, { className: string; subclass: string | null; role: string | null }>) => [packet.encode(JSON.stringify({ type: "PARTY_ROLES", data }))] as any[],
   updateGuild: (data: any) => {
     return [
       packet.encode(JSON.stringify({ type: "UPDATE_GUILD", data })),

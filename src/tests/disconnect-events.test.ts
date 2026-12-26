@@ -236,7 +236,7 @@ describe("an admin dragging a player", () => {
 // ---------------------------------------------------------------- disconnect
 
 const disconnectNames = [
-  "playerCache", "packetManager", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "saveSicknessOnDisconnect",
+  "playerCache", "packetManager", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "getModifiersForPlayer", "saveSicknessOnDisconnect",
   "loot", "cleanupPlayerState", "releaseDraggedBy", "listener", "Events", "removeFromAuthenticationQueues", "worlds", "log", "player", "console",
   "forgetPlayer", "fencedSaves", "saveLeavingEffects", "saveLeavingState",
 ];
@@ -249,10 +249,11 @@ function onDisconnect(over: Row = {}): (data: Row) => Promise<void> {
   return disconnectHandler(withLeaveSaves({
     playerCache,
     packetManager: { notify: () => [{}], updateOnlineStatus: () => [{}] },
-    effectManager: { saveDots: () => {}, saveBarriers: () => {}, saveStuns: () => {}, saveSlows: () => {} },
+    effectManager: { saveDots: () => {}, saveBarriers: () => {}, saveStuns: () => {}, saveSlows: () => {}, saveModifiers: () => {} },
     dots: { getPlayerDots: () => [] },
     getStunsForPlayer: () => [],
     getSlowsForPlayer: () => [],
+    getModifiersForPlayer: () => [],
     saveSicknessOnDisconnect: () => {},
     loot: { scheduleCleanup: () => {} },
     // As the server's own: the player is out of the cache once this has run.

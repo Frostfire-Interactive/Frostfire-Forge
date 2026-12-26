@@ -12,7 +12,7 @@ function run(sql: string, params: any[] = []): any {
   const text = sql.replace(/\s+/g, " ").trim();
   queries.push(text);
   if (text.startsWith("CREATE TABLE IF NOT EXISTS classes")) return [];
-  if (text.includes("INFORMATION_SCHEMA.COLUMNS") && (params[1] === "class_id" || params[1] === "items")) return [{ count: 1 }];
+  if (text.includes("INFORMATION_SCHEMA.COLUMNS") && ["class_id", "items", "look", "look_style", "default_subclass"].includes(params[1])) return [{ count: 1 }];
   if (text === "SELECT permissions FROM permissions WHERE username = ?") return tables.permissions.filter((r) => r.username === params[0]);
   if (text === "SELECT * FROM classes") return tables.classes.map((r) => ({ ...r }));
   if (text.startsWith("INSERT INTO classes")) {

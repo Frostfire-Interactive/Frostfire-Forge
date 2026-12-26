@@ -25,6 +25,8 @@ import { nearInn } from "./logout_runtime";
 import player, { ensureAmbienceColumn, ensureLoginColumns, SESSION_HEARTBEAT_MS } from "../systems/player.ts";
 import { ensureCloudsColumn } from "../systems/weather.ts";
 import { ensureClassSchema } from "../systems/classes.ts";
+import { ensureSubclassSchema } from "../systems/subclasses";
+import { loadLooks } from "../systems/classlooks";
 import { ensureHealingColumns } from "../systems/healingstat";
 import { ensureMailSchema } from "../systems/mail.ts";
 import auctions, { ensureAuctionPermission, ensureAuctionSchema } from "../systems/auctions.ts";
@@ -102,6 +104,7 @@ const httpRouteHandlers = new Map<string, (req: Request) => Promise<Response>>()
 import * as settings from "../config/settings.json";
 import assetCache from "../services/assetCache.ts";
 import dots, { setRemoteDotCaster } from "../systems/dots.ts";
+import { getModifiersForPlayer } from "../systems/modifiers";
 import spellEffects, { getStunsForPlayer, getSlowsForPlayer } from "../systems/spelleffects.ts";
 import { forgetSickness, sicknessGivenOf } from "../systems/resurrection.ts";
 import { saveLeavingEffects, saveLeavingState } from "./leavesave.ts";
@@ -220,6 +223,9 @@ setInterval(() => {
 }, SESSION_HEARTBEAT_MS).unref();
 // The classes table and accounts.class_id (characters), the same way.
 await ensureClassSchema();
+// The subclass tables and characters.subclass_id, the same way.
+await ensureSubclassSchema();
+await loadLooks();
 // The Healing stat of items, stats and classes, the same way: before anyone can log in.
 await ensureHealingColumns();
 // The mail table, the same way.
@@ -789,7 +795,7 @@ function connectionOpen(id: string): boolean {
 }
 
 export function handoffState(p: any): {
-  dots: any[]; barriers: any[]; stuns: any[]; slows: any[];
+  dots: any[]; barriers: any[]; stuns: any[]; slows: any[]; modifiers: any[];
   cooldowns: Record<string, number>;
   lockoutMs: number;
   sickUntil: number;
@@ -831,6 +837,7 @@ export function handoffState(p: any): {
     barriers: Array.isArray(p.barriers) ? p.barriers : [],
     stuns: getStunsForPlayer(id) || [],
     slows: getSlowsForPlayer(id) || [],
+    modifiers: getModifiersForPlayer(id) || [],
     cooldowns,
     lockoutMs: lockout > now ? Math.round(lockout - now) : 0,
     sickUntil: Number(p.resurrectionSickUntil) || 0,
@@ -886,6 +893,7 @@ function releaseHandedOff(p: any): void {
       effectManager.saveBarriers(lower, []);
       effectManager.saveStuns(lower, []);
       effectManager.saveSlows(lower, []);
+      effectManager.saveModifiers(lower, []);
     }],
     ["forget its sickness", () => forgetSickness(p)],
     // It travels in the snapshot (consumableReadyIn): a hand-back here must not find the old one.
@@ -1011,6 +1019,7 @@ async function settleFencedLeave(p: any, owned: boolean | null, taken: Map<numbe
       effectManager.saveBarriers(lower, []);
       effectManager.saveStuns(lower, []);
       effectManager.saveSlows(lower, []);
+      effectManager.saveModifiers(lower, []);
     }],
     ["sickness", () => forgetSickness(p)],
   ];
@@ -1576,6 +1585,7 @@ function cleanupPlayerState(playerData: any, { despawn = true }: { despawn?: boo
     dots.clearDots(id);
     spellEffects.clearStuns(id);
     spellEffects.clearSlows(id);
+    spellEffects.clearModifiers(id);
     spellEffects.clearVanishes(id);
     playerCache.remove(id);
     forgetNpcStream(id);

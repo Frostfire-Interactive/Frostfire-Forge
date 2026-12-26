@@ -126,7 +126,7 @@ const zoneKind: GhostKind = {
     return {
       id: z.id, spellId: z.spellId, spellName: z.spellName, casterId: z.casterId, casterUsername: z.casterUsername, mapName: z.mapName,
       layerId: z.layerId ?? null, x: z.position.x, y: z.position.y, radius: z.radius, duration: z.duration, damageType: z.damageType,
-      particles: z.particles, createdAt: z.createdAt, expiresAt: z.expiresAt,
+      particles: z.particles, createdAt: z.createdAt, expiresAt: z.expiresAt, ...(z.points ? { points: z.points } : {}),
     };
   },
   spawn: (r) => finite(r.x, r.y) && addRemoteZone(r),

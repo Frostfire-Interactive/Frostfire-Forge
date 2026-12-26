@@ -425,7 +425,7 @@ describe("saveHandedOff", () => {
 describe("the disconnect save", () => {
   const make = withNames(
     [
-      "playerCache", "packetManager", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "saveSicknessOnDisconnect",
+      "playerCache", "packetManager", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "getModifiersForPlayer", "saveSicknessOnDisconnect",
       "loot", "cleanupPlayerState", "releaseDraggedBy", "listener", "Events", "removeFromAuthenticationQueues", "worlds", "log", "player",
       "console", "forgetPlayer", "fencedSaves", "clusterEnabled", "isOnline", "tellContactsOffline", "takeAchievementProgress", "settleFencedLeave",
       "saveLeavingEffects", "saveLeavingState",
@@ -437,10 +437,11 @@ describe("the disconnect save", () => {
   const onDisconnect = make(withLeaveSaves({
     playerCache: { get: (id: string) => online[id], getByUsername: () => undefined },
     packetManager: { notify: () => [{}], updateOnlineStatus: () => [{}] },
-    effectManager: { saveDots: () => {}, saveBarriers: () => {}, saveStuns: () => {}, saveSlows: () => {} },
+    effectManager: { saveDots: () => {}, saveBarriers: () => {}, saveStuns: () => {}, saveSlows: () => {}, saveModifiers: () => {} },
     dots: { getPlayerDots: () => [] },
     getStunsForPlayer: () => [],
     getSlowsForPlayer: () => [],
+    getModifiersForPlayer: () => [],
     saveSicknessOnDisconnect: () => {},
     loot: { scheduleCleanup: () => {} },
     cleanupPlayerState: (live: any) => { delete online[live.id]; },

@@ -1,3 +1,4 @@
+import { shownSize } from "../systems/bodysize";
 import { playerAnimation, poseOf, type Pose } from "../systems/activities/animations";
 import { directionToward, playSteps, type StepHooks } from "./stepcast";
 export { directionToward };
@@ -171,6 +172,7 @@ registerPlayerAction("party-cleared", async (p, { message }) => {
 registerPlayerAction("party-update", async (p, { members, notice, leader, raid }) => {
   sendPacket(p.wt, packetManager.updateParty({ members, leader, raid }));
   if (notice) sendPacket(p.wt, packetManager.notify({ message: notice }));
+  await sendPartyRoles(p, Array.isArray(members) ? members : []);
   await partyViewChanged(p, async () => {
     if (clusterEnabled()) {
       await trackPacket(String(p.id), () => applyPartyMembers(p, Array.isArray(members) ? members : [], (username) => parties.getPartyId(username)));
@@ -188,6 +190,8 @@ registerPlayerAction("party-update", async (p, { members, notice, leader, raid }
     void joinPartyLayer(p, { leader, members }).catch((error) => log.warn(`${p.username} could not join their party's layer: ${error}`));
   }
 });
+/** A member became something else: class, subclass and role of all of them. */
+registerPlayerAction("party-roles", (p) => sendPartyRoles(p, p.party ?? []));
 /** An admin disconnected (/kick) or banned (/ban) the player: their session ends and their connection is closed. */
 registerPlayerAction("admin-kick", (p) => player.kick(p.username, p.wt));
 async function inspectAskerAdmin(asker: unknown): Promise<boolean | null> {
@@ -207,7 +211,7 @@ registerPlayerAction("cells-inspect", async (p, args) => {
   if (admin === null) return;
   // A stealthed admin is not there to anyone but admins.
   if (p.isStealth && !admin) return;
-  await deliverToPlayer(String(asker), packetManager.inspectPlayer(inspectPlayerData(p, !!admin)));
+  await deliverToPlayer(String(asker), packetManager.inspectPlayer(inspectPlayerData(p, !!admin, await roleOfCharacter(p.username))));
 });
 serveItems("LOOT_OPEN", (actor, body) => {
   const opened = creatures.openCorpseFor(actor, Number(body.creatureId));
@@ -339,11 +343,7 @@ registerPlayerAction("cells-summon", guardedAction("cells-summon", (target, args
     else if (target.wt) sendPacket(target.wt, packetManager.notify({ message: heldNote(target, target.username) }));
     return;
   }
-  if (target.wt) {
-    sendPacket(target.wt, packetManager.notify({
-      message: teleport ? `Teleported to ${shownName(by)}'s location` : "You have been summoned by an admin",
-    }));
-  }
+  if (target.wt && !teleport) sendPacket(target.wt, packetManager.notify({ message: "You have been summoned by an admin" }));
   await teleportPlayerWrapper(target, map, x, y);
   if (!teleport) void deliverToPlayer(by, packetManager.notify({ message: `Summoned ${shownName(target.username)} to your location` }));
 })));
@@ -998,19 +998,32 @@ export function startArea(): Record<string, unknown> | null {
   };
 }
 
-/** Whether a player is casting their home item now: its cast is the one they are in. */
-const castingHome = (player: any) => !!player?.casting && player.homeCastId !== undefined && player.homeCastId === player.castId;
+/** Whether a player is in a cast they stand still for now (castStanding). */
+const castingStill = (player: any) => !!player?.casting && player.standingCastId !== undefined && player.standingCastId === player.castId;
 
-export async function castHome(caster: any, itemName: string): Promise<void> {
+/** Shows a player the class, subclass and role of each member of their party. */
+export async function sendPartyRoles(p: any, members: readonly string[]): Promise<void> {
+  if (!p?.wt || members.length === 0) return;
+  sendPacket(p.wt, packetManager.partyRoles(await rolesOf(members)));
+}
+
+/** A player became another subclass or has other talents: their stats are worked out anew, and their party is told. */
+export async function subclassChanged(p: any): Promise<void> {
+  playerCache.set(p.id, p);
+  await effectsChanged(p);
+  spellEffects.broadcastEffectsUpdate(p);
+  for (const member of p.party ?? []) await runOnPlayer(member, "party-roles");
+}
+
+/**
+ * A cast for which the player stands still: with a bar everyone near sees, broken by a step, a hit, a stun or death.
+ * Answers the player as they are once it is over, or null when it did not come to its end.
+ */
+export async function castStanding(caster: any, name: string, ms: number): Promise<any | null> {
   const wt = caster.wt;
-  if (!wt) return;
+  if (!wt) return null;
   // Already casting: nothing happens, and nothing is said.
-  if (caster.casting || playerCache.get(caster.id)?.casting) return;
-  // A step breaks the cast, but a player already walking takes none.
-  if (caster.moving) {
-    sendPacket(wt, packetManager.notify({ message: "You must stand still to use that." }));
-    return;
-  }
+  if (caster.casting || playerCache.get(caster.id)?.casting) return null;
 
   const from = { map: String(caster.location?.map), x: Number(caster.location?.position?.x), y: Number(caster.location?.position?.y) };
   caster.casting = true;
@@ -1019,36 +1032,49 @@ export async function castHome(caster: any, itemName: string): Promise<void> {
   caster.interruptableSpell = true;
   caster.castingSpellId = undefined;
   caster.castId = (caster.castId || 0) + 1;
-  caster.homeCastId = caster.castId;
+  caster.standingCastId = caster.castId;
   caster.mounted = false;
   playerCache.set(caster.id, caster);
   const thisCast = caster.castId;
 
   globalStateRevision++;
   await sendPositionAnimation(wt, caster.location.position?.direction || "down", false, false, caster.mount_type || "unicorn", undefined, globalStateRevision, true);
-  broadcastCastToAOI(caster, packetManager.castSpell({ id: caster.id, spell: itemName, time: HOME_CAST_MS / 1000 }));
-  await new Promise((resolve) => setTimeout(resolve, HOME_CAST_MS));
+  broadcastCastToAOI(caster, packetManager.castSpell({ id: caster.id, spell: name, time: ms / 1000 }));
+  await new Promise((resolve) => setTimeout(resolve, ms));
 
   // Broken (they are no longer in this cast), or they left.
   const after = playerCache.get(caster.id);
-  if (!after || after.castId !== thisCast || !after.casting) return;
+  if (!after || after.castId !== thisCast || !after.casting) return null;
 
   const here = after.location?.position;
   const moved = String(after.location?.map) !== from.map || Number(here?.x) !== from.x || Number(here?.y) !== from.y;
   if (moved || after.isDead || after.isGhost || spellEffects.isStunned(after)) {
     await interruptPlayerCast(after);
-    return;
+    return null;
   }
   for (const held of new Set([caster, after])) {
     held.casting = false;
     held.interruptableSpell = false;
-    held.homeCastId = undefined;
+    held.standingCastId = undefined;
   }
   playerCache.set(after.id, after);
-  const live = after.wt;
-  if (!live) return;
+  if (!after.wt) return null;
   globalStateRevision++;
-  await sendPositionAnimation(live, here?.direction || "down", false, false, after.mount_type || "unicorn", undefined, globalStateRevision, false);
+  await sendPositionAnimation(after.wt, here?.direction || "down", false, false, after.mount_type || "unicorn", undefined, globalStateRevision, false);
+  return after;
+}
+
+export async function castHome(caster: any, itemName: string): Promise<void> {
+  if (!caster.wt || caster.casting || playerCache.get(caster.id)?.casting) return;
+  // A step breaks the cast, but a player already walking takes none.
+  if (caster.moving) {
+    sendPacket(caster.wt, packetManager.notify({ message: "You must stand still to use that." }));
+    return;
+  }
+  const after = await castStanding(caster, itemName, HOME_CAST_MS);
+  if (!after) return;
+  const live = after.wt;
+  const here = after.location?.position;
 
   let to;
   try {
@@ -1139,19 +1165,19 @@ async function triedIt(who: any, { activity, profession, failed, gives }: Attemp
   if (skill || (where === "anywhere" && (failed ? failure : success).wait)) await sendProfessionsOf(who);
 }
 
-/** Breaks a player's cast home, when they are in one. */
-function breakCastHome(target: any): void {
+/** Breaks a cast a player stands still for (castStanding), when they are in one. */
+function breakStandingCast(target: any): void {
   const player = (target?.id && playerCache.get(target.id)) || target;
   // the steps of an activity (castGather, useTile) and a craft (startCraft) are broken the same way
-  if (!castingHome(player) && !castingGather(player) && !castingCraft(player)) return;
+  if (!castingStill(player) && !castingGather(player) && !castingCraft(player)) return;
   interruptPlayerCast(player).catch((error) => log.error(`A cast could not be broken: ${error}`));
 }
 // Any damage breaks it, and so does a stun. A step does too, where steps are read (MOVEXY), and dying where a death is handled.
 listener.on(Events.PLAYER_DAMAGED, (event: { target?: any; damage?: number }) => {
-  if (Number(event?.damage) > 0) breakCastHome(event.target);
+  if (Number(event?.damage) > 0) breakStandingCast(event.target);
 });
 listener.on(Events.PLAYER_DEBUFF_ADDED, (event: { target?: any; effectType?: string }) => {
-  if (event?.effectType === "stun") breakCastHome(event.target);
+  if (event?.effectType === "stun") breakStandingCast(event.target);
 });
 
 /** Sends a player what a station offers them now. */
@@ -1603,8 +1629,18 @@ import worlds from "../systems/worlds";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/npcs";
 import { syncNpcChunks, forgetNpcStream, playersHoldingNpc, readNpcList, readHeldList, forgetMapGeometry } from "../systems/npcStreaming";
-import spellEffects, { registerSpellEffect, cancelEffect, setStunsForPlayer, setSlowsForPlayer } from "../systems/spelleffects";
+import spellEffects, { registerSpellEffect, cancelEffect, isHostileEffect, setStunsForPlayer, setSlowsForPlayer } from "../systems/spelleffects";
 import dots from "../systems/dots";
+import { setHitPartyStats, takeHit } from "../systems/hits";
+import { modifiersOf, setModifiersForPlayer } from "../systems/modifiers";
+import { setOnHeld, setOnModifierStats } from "../systems/modifiereffects";
+import { hasLook, particlesOfLooks } from "../systems/classlooks";
+import { castSecondsAt, effectOf, endedStates, rangeOf, reaches, resourceRefusal } from "../systems/spellpower";
+import { stateOfCreature, stateOfPlayer } from "../systems/targetstate";
+import { afterBlow, blowFrom, closedOff, echoCast, endPlayerStates, hitCreature, holdOn, landAgain, releaseCast, setOffTraps, strikeInTurn, worldRefusal } from "./spellhits";
+import { playerDied, resumeOwed, stopped } from "../systems/aftermath";
+import { channel } from "./channel";
+import { followed } from "./spellthen";
 import { spellManaCost } from "../systems/spellmath";
 import creatures from "../systems/creatures";
 import { logoutFlow } from "./logout_runtime";
@@ -1647,6 +1683,11 @@ import { stationKinds, stationLabel, stationPicture } from "../systems/stationki
 import { castCraft, castingCraft, stopCraft, type CraftHooks } from "./craftcast";
 import type * as professionEditor from "../systems/professioneditor";
 import classes from "../systems/classes";
+import { roleOfCharacter, rolesOf, sendSubclass, subclassFor, type CharacterRole } from "../systems/subclasschoice";
+import subclasses from "../systems/subclasses";
+import { settleTalentSpells } from "../systems/talentchoice";
+import { buildOf } from "../systems/talents";
+import type { TalentPicks } from "../systems/talenttree";
 import * as weatherApi from "../systems/weatherapi";
 import * as gameClock from "../systems/gameclock";
 import * as tornadoes from "../systems/tornadoes";
@@ -1657,12 +1698,12 @@ import * as controlPanel from "../systems/controlpanel";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/playerpick";
 import { areaSpellHarms, PVP_BODY, type PvpAllowed } from "../systems/pvpzone";
+import { forgetTabTurns } from "../systems/tabtargets";
 import { heldNote, isHeld, refusedWhileHeld } from "../systems/cutsceneheld";
 import { adopt as adoptCutscene, adoptChain as adoptCutsceneChain, setCutsceneBridge } from "../systems/cutsceneplayer";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import { listIcons, listSprites } from "../systems/creatures/editor";
 import { setCreatureEngineBridge } from "../systems/creatures/bridge";
-import { spellMissChance } from "../systems/creatures/combat";
 import { setPlayerDeathHandler, setMirrorZoneHitHandler, setPartyStatsSender, resyncZonesFor } from "../systems/groundaoe";
 import bags from "../systems/bags";
 import currencySystem from "../systems/currency";
@@ -1687,7 +1728,7 @@ import spatialGrid from "../services/spatialgrid";
 import { randomBytes } from "../modules/hash";
 import { equipmentSheetsToken, getPlayerSpriteSheetData, isSpriteSheetSystemAvailable, getIconUrl, getSpriteUrl, getMountSpriteUrl, getNpcSpriteLayers } from "../modules/spriteSheetManager";
 import { notePoseCall, notePoseSelf } from "./posestats";
-import { setLayerSetHandler, setRemotePartySync, movePlayerToLayerHere, setLayerChangeHandler, initializePlayerAOI, updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastPoseToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastToAOIBestEffortAtPosition, broadcastCastToAOI, clearGroundPreviewForAOI, getPlayersNearPoint, handleMapChangeAOI, syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate, broadcastCombatState, sendLoadPlayersChunked, cleanupKickedSession, findPlayersWithTargetInAOI, aoiProf, updateMirrorViewers, relayToMirrorViewers, canSee } from "./aoi";
+import { setLayerSetHandler, setRemotePartySync, movePlayerToLayerHere, setLayerChangeHandler, initializePlayerAOI, updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastPoseToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastToAOIBestEffortAtPosition, broadcastCastToAOI, clearGroundPreviewForAOI, getPlayersNearPoint, handleMapChangeAOI, syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate, broadcastBodySize, broadcastCombatState, sendLoadPlayersChunked, cleanupKickedSession, findPlayersWithTargetInAOI, aoiProf, updateMirrorViewers, relayToMirrorViewers, canSee } from "./aoi";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import { handoffState, leaveKickedPlayer, saveKickedPlayer } from "./server.ts";
 import { realmWhitelist, isWhitelistEnabled } from "../services/whitelist";
@@ -3083,7 +3124,7 @@ export async function transitionPlayerToMap(
       isGuest: p.isGuest,
       isStealth: p.isStealth,
       isNoclip: p.isNoclip,
-      bodySize: p.bodySize,
+      bodySize: shownSize(p),
       // A ghost changing map (out of a cave, or back to its body) stays one there, and keeps its body's marker.
       isDead: p.isDead || false,
       isGhost: p.isGhost || false,
@@ -3154,6 +3195,18 @@ export function clearBatchQueuesForPlayer(playerId: string) {
 
 export function clearPlayerTarget(playerId: string) {
   currentTargetMap.delete(playerId);
+  forgetTabTurns(playerId);
+}
+
+/** The players who have one as their target lose it. `of`: only these. */
+export function loseTarget(playerId: string, of: (observer: any) => boolean): void {
+  for (const [observerId, targetedId] of currentTargetMap.entries()) {
+    const observer = targetedId === playerId ? playerCache.get(observerId) : null;
+    if (!observer || observerId === playerId || !of(observer)) continue;
+    currentTargetMap.delete(observerId);
+    observer.selectedPlayerId = null;
+    if (observer.wt?.readyState === 1) sendPacket(observer.wt, packetManager.selectPlayer({ id: observerId, data: null }));
+  }
 }
 
 export function clearTargetOnMapChange(playerId: string) {
@@ -3784,10 +3837,14 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     reloadWhenSettled(playerData.username);
     if (arrival) playerHandoff.landed(String(wt.data?.ticketToken ?? ""), "rows_done");
 
+    const subclassId = await subclassFor(playerData.username, playerData.characterClass);
+    let talents: TalentPicks = {};
     if (playerData.characterClass != null) {
       try {
-        const learned = await classes.learnUpTo(playerData.username, playerData.characterClass, Number(playerData.stats?.level) || 1);
-        if (learned.length) playerData.learnedSpells = await spells.learnedDetails(playerData.username) as any;
+        const level = Number(playerData.stats?.level) || 1;
+        talents = await buildOf(playerData.username, await subclasses.get(subclassId), level);
+        await settleTalentSpells(playerData.username, playerData.characterClass, level, subclassId);
+        playerData.learnedSpells = await spells.learnedDetails(playerData.username, { subclassId, talents }) as any;
       } catch (error) {
         log.error(`[Classes] The class spells of ${playerData.username} could not be learned at login: ${error}`);
       }
@@ -3848,6 +3905,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       isGuest: playerData.isGuest,
       isSubscribed: playerData.isSubscribed,
       characterClass: playerData.characterClass ?? null,
+      subclassId,
+      talents,
       created: performance.now(),
       lastUpdated: performance.now(),
       mounted: mount.mounted,
@@ -4063,7 +4122,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
         isGuest: playerData.isGuest,
         isStealth: playerData.isStealth,
         isNoclip: playerData.isNoclip,
-        bodySize: currentPlayer.bodySize,
+        bodySize: shownSize(currentPlayer),
         isDead: currentPlayer.isDead || false,
         isGhost: currentPlayer.isGhost || false,
         mounted: currentPlayer.mounted === true,
@@ -4149,7 +4208,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       isStealth: p.isStealth,
       isVanished: p.isVanished,
           isNoclip: p.isNoclip,
-          bodySize: p.bodySize,
+          bodySize: shownSize(p),
           isDead: p.isDead || false,
           isGhost: p.isGhost || false,
           ghostTeleportPending: p.ghostTeleportPending || false,
@@ -4249,6 +4308,13 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
           currentPlayer.slowMultiplier = 1 - currentPlayer.slowPercent / 100;
         }
 
+        const savedModifiers = effectManager.loadModifiers(effectUsername);
+        if (savedModifiers.length > 0) {
+          setModifiersForPlayer(String(currentPlayer.id), savedModifiers);
+          resumeOwed(currentPlayer);
+          await effectsChanged(currentPlayer);
+        }
+
         if (resurrection.restoreOnLogin(currentPlayer)) {
           sendPacket(
             wt,
@@ -4259,7 +4325,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
             })
           );
           spellEffects.broadcastEffectsUpdate(currentPlayer);
-        } else if (affected) {
+        } else if (affected || savedModifiers.length > 0 || hasLook(currentPlayer)) {
           spellEffects.broadcastEffectsUpdate(currentPlayer);
         }
 
@@ -4363,6 +4429,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
           charge_distance: (spellData as any).charge_distance ?? null,
           teleport_behind: (spellData as any).teleport_behind ?? null,
           can_move: (spellData as any).can_move ? 1 : 0,
+          walk_during: (spellData as any).walk_during ?? null,
         };
       }
     }
@@ -4387,7 +4454,10 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     sendPacket(wt, packetManager.bags(playerBags));
     sendPacket(wt, packetManager.collectables(collectablesWithIconUrls));
     sendPacket(wt, packetManager.spells(spellsWithSpriteUrls));
-    sendPacket(wt, packetManager.spellParticles(await spellParticleList()));
+    void sendSubclass(playerCache.get(wt.data.id))
+      .then(() => sendPartyRoles(playerCache.get(wt.data.id), playerData.party ?? []))
+      .catch((error) => log.error(`The subclass of ${playerData.username} could not be sent: ${error}`));
+    sendPacket(wt, packetManager.spellParticles([...new Set([...await spellParticleList(), ...particlesOfLooks()])]));
     void sendProfessionsOf({ wt, username: playerData.username })
       .catch((error) => log.error(`The professions of ${playerData.username} could not be sent: ${error}`));
     // Quest log + definitions so the client needs no second fetch, then markers.
@@ -4858,6 +4928,7 @@ export async function handlePlayerDeath(target: any, killer: any, info: { damage
   // Leave a skeleton marker where the player died.
   skeletons.spawn(deathMap, deathX, deathY, target.username, layerManager.getPlayerLayer(target.id));
 
+  playerDied(target, killer);
   target.stats.health = 0;
   target.stats.stamina = 0;
   target.mounted = false;
@@ -4869,6 +4940,7 @@ export async function handlePlayerDeath(target: any, killer: any, info: { damage
   dots.clearDots(target.id);
   spellEffects.clearStuns(target.id);
   spellEffects.clearSlows(target.id);
+  spellEffects.clearModifiers(target.id);
   spellEffects.clearVanishes(target.id);
   target.slowPercent = 0;
   target.slowMultiplier = 1;
@@ -4932,38 +5004,6 @@ export async function handlePlayerDeath(target: any, killer: any, info: { damage
   listener.emit(Events.PLAYER_DEATH, { player: target, killer });
 }
 
-export function splashCreatures(caster: any, spell: SpellData, x: number, y: number, radius: number, excludeCreatureId: number | null) {
-  const base = Number(spell.damage) || 0;
-  if (base < 0 || !radius || radius <= 0) return;
-  const level = caster.stats?.level || 1;
-  const now = Date.now();
-  for (const creature of creatures.creaturesInRadius(caster, x, y, radius)) {
-    if (creature.id === excludeCreatureId) continue;
-    if (creature.state === "evading") {
-      // Immune while evading: this shows "Evading" and does nothing else.
-      creatures.combat.damageCreature(creature, caster.id, 0, now);
-      continue;
-    }
-    const text = { creatureId: creature.id, targetId: `creature:${creature.id}`, sourceId: caster.id };
-    if (Math.random() * 100 < spellMissChance(level, creature.level)) {
-      creatures.combat.damageCreature(creature, caster.id, 0, now);
-      creatures.combat.emitCombatText({ ...text, kind: "resist", amount: 0 });
-      continue;
-    }
-    if (base > 0) {
-      const min = base + (level - 1) * 2;
-      const max = base + (level - 1) * 5;
-      const amount = Math.floor(Math.random() * (max - min + 1)) + min + (caster.stats?.stat_damage || 0);
-      // A mirrored creature's text is shown by its owner, which needs the kind (emitCombatText does nothing for a mirror).
-      const dealt = creatures.combat.damageCreature(creature, caster.id, amount, now, 1, creature.remote ? "spell" : null);
-      creatures.combat.emitCombatText({ ...text, kind: "spell", amount: dealt });
-    } else {
-      creatures.combat.damageCreature(creature, caster.id, 0, now);
-    }
-    creatures.combat.applySpellToCreature(creature, caster.id, spell, now);
-  }
-}
-
 /** 8-way facing from one point toward another (the sprite directions). */
 export function faceToward(caster: any, x: number, y: number): void {
   const pos = caster?.location?.position;
@@ -5019,7 +5059,7 @@ export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: Sp
   const inRangeWithSight = (creature: any): string | null => {
     if (!creatures.isTargetableBy(currentPlayer, creature)) return "invalid_target";
     const pos = currentPlayer.location.position;
-    if (Math.hypot(pos.x - creature.x, pos.y - creature.y) > (spell.range || 100)) return "range";
+    if (Math.hypot(pos.x - creature.x, pos.y - creature.y) > rangeOf(currentPlayer, spell)) return "range";
     if (!creatures.hasLineOfSight(currentPlayer, creature)) return "path_blocked";
     return null;
   };
@@ -5029,9 +5069,7 @@ export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: Sp
   if (creature?.state === "dead") return fail("invalid_target", "Your target is dead.");
   if (!creature || !creatures.isTargetableBy(currentPlayer, creature)) return fail("invalid_target", "Target not found.");
   const spellDamage = Number(spell.damage) || 0;
-  const creatureEffects = new Set(["damage_over_time", "stun", "slow", "interrupt", "taunt", "threat"]);
-  const hasCreatureEffects = Array.isArray(spell.effects) && spell.effects.some((e) => creatureEffects.has(e?.type));
-  const showsOnCreature = Array.isArray(spell.effects) && spell.effects.some((e) => e?.type === "visual");
+  const hasCreatureEffects = Array.isArray(spell.effects) && spell.effects.some((e) => e?.type === "threat" || isHostileEffect(e));
   if (spellDamage < 0 || (spellDamage === 0 && !hasCreatureEffects)) return fail("invalid_target", "You can't cast that on this target.");
   if ((spell.aoe_radius && spell.aoe_radius > 0) || spell.ground_aoe) return fail("invalid_target", "That spell can't be used on this target yet.");
 
@@ -5044,21 +5082,28 @@ export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: Sp
 
   const manaCost = spellManaCost(spell.mana || 0, currentPlayer.stats);
   if ((currentPlayer.stats.stamina || 0) < manaCost) return fail("mana");
+  const short = resourceRefusal(currentPlayer, spell) ?? worldRefusal(currentPlayer, spell);
+  if (short) return fail("resource", short);
+  if (!reaches(spell, stateOfCreature(creature, String(currentPlayer.id)))) return fail("invalid_target", "That does nothing to your target now.");
+  const castSeconds = castSecondsAt(currentPlayer, spell, stateOfCreature(creature, String(currentPlayer.id)), `c:${creature.id}`);
 
   const preflight = inRangeWithSight(creature);
   if (preflight === "range") return fail("range", "Target is out of range");
   if (preflight === "path_blocked") return fail("path_blocked", "Target is not in line of sight");
   if (preflight) return fail(preflight, "Target not found.");
+  if (await closedOff(currentPlayer, creature)) return fail("path_blocked", "You cannot target anyone outside of this area.");
 
   const cooldownEnd = performance.now() + (spell.cooldown || 0) * 1000;
   currentPlayer.spellCooldowns[spellId] = cooldownEnd;
   cooldownManager.setCooldown(currentPlayer.username, spellId, cooldownEnd);
   currentPlayer.lastCastTime = performance.now();
   currentPlayer.castingSpellId = spellId;
+  currentPlayer.castingSpell = spell.name;
   currentPlayer.casting = true;
   currentPlayer.castOnSelf = false;
   currentPlayer.castId = (currentPlayer.castId || 0) + 1;
   currentPlayer.mounted = false;
+  if (spell.can_move) currentPlayer.walkingCastId = currentPlayer.castId;
   const thisCastId = currentPlayer.castId;
   const castStart = performance.now();
   playerCache.set(currentPlayer.id, currentPlayer);
@@ -5068,9 +5113,9 @@ export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: Sp
   const direction = currentPlayer.location.position?.direction || "down";
   globalStateRevision++;
   await sendPositionAnimation(wt, direction, currentPlayer.moving || false, false, currentPlayer.mount_type || "unicorn", undefined, globalStateRevision, true);
-  broadcastCastToAOI(currentPlayer, packetManager.castSpell({ id: currentPlayer.id, spell: spell.name, time: spell.cast_time }));
+  broadcastCastToAOI(currentPlayer, packetManager.castSpell({ id: currentPlayer.id, spell: spell.name, time: castSeconds }));
 
-  await new Promise((resolve) => setTimeout(resolve, (spell.cast_time || 0) * 1000));
+  await new Promise((resolve) => setTimeout(resolve, castSeconds * 1000));
 
   const after = playerCache.get(currentPlayer.id);
   if (!after || after.castId !== thisCastId) return;
@@ -5135,33 +5180,22 @@ export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: Sp
     if (!stillThere || stillThere.state === "dead") return;
   }
 
-  // Evading creatures are immune: the hit lands as "Evading", nothing else.
-  if (target.state === "evading") {
-    creatures.combat.damageCreature(target, after.id, 0, Date.now());
-    return;
+  // What it needs may be gone by now: a minion, a corpse.
+  const lacks = worldRefusal(after, spell);
+  if (lacks) {
+    resetCooldown();
+    return fail("resource", lacks);
   }
-
-  const now = Date.now();
-  const playerLevel = after.stats.level || 1;
-  const textBase = { creatureId: target.id, targetId: `creature:${target.id}`, sourceId: after.id };
-  if (Math.random() * 100 < spellMissChance(playerLevel, target.level)) {
-    // A resisted spell still pulls the creature.
-    creatures.combat.damageCreature(target, after.id, 0, now);
-    creatures.combat.emitCombatText({ ...textBase, kind: "resist", amount: 0 });
-  } else if (spellDamage === 0) {
-    creatures.combat.damageCreature(target, after.id, 0, now);
-    creatures.combat.applySpellToCreature(target, after.id, spell, now);
+  const release = await releaseCast(after, spell, { creature: target });
+  if (spellDamage > 0 && effectOf(spell, "strikes")) {
+    await strikeInTurn(after, release, { creature: target });
   } else {
-    const minDamage = spellDamage + (playerLevel - 1) * 2;
-    const maxDamage = spellDamage + (playerLevel - 1) * 5;
-    const rolled = Math.floor(Math.random() * (maxDamage - minDamage + 1)) + minDamage + (after.stats.stat_damage || 0);
-    const isCrit = Math.random() * 100 < (after.stats.stat_critical_chance || 0);
-    const amount = Math.round(isCrit ? rolled * (1.5 + (after.stats.stat_critical_damage || 0) / 100) : rolled);
-    // A mirrored creature's text is shown by its owner, which needs the kind (emitCombatText does nothing for a mirror).
-    const dealt = creatures.combat.damageCreature(target, after.id, amount, now, 1, target.remote ? (isCrit ? "crit" : "spell") : null);
-    creatures.combat.emitCombatText({ ...textBase, kind: isCrit ? "crit" : "spell", amount: dealt });
-    if (hasCreatureEffects || showsOnCreature) creatures.combat.applySpellToCreature(target, after.id, spell, now);
+    const blow = hitCreature(after, release, target, { main: true, alone: true });
+    if (blow) await afterBlow(after, release, { creature: target }, blow);
   }
+  await echoCast(after, release);
+  await setOffTraps(after, spell, target, 0);
+  void channel(after, spell, () => landAgain(after, release, { creature: target }), holdOn(after, spell, { creature: target }));
 
   playerCache.set(after.id, after);
   broadcastToAOIBestEffort(after, packetManager.updateStats({ id: after.id, target: after.id, stats: after.stats }));
@@ -5175,20 +5209,19 @@ dots.setPlayerDeathHandler(handlePlayerDeath);
 setCreatureEngineBridge({
   damagePlayer: async (target, amount, info) => {
     if (target.isDead || target.isGhost || !target.stats || isHeld(target)) return;
-    const absorbed = spellEffects.consumeBarrier(target, amount);
-    if (absorbed > 0) spellEffects.broadcastEffectsUpdate(target);
-    target.stats.health = Math.max(0, Math.round(target.stats.health - (amount - absorbed)));
+    const { damage, absorbed, toHealth } = takeHit(target, amount, { id: `creature:${info.creatureId}`, at: creatures.getCreature(info.creatureId) ?? null, crit: !!info.isCrit });
+    target.stats.health = Math.max(0, Math.round(target.stats.health - toHealth));
     const attacker = { id: `creature:${info.creatureId}`, username: info.creatureName, isCreature: true };
-    listener.emit(Events.PLAYER_DAMAGED, { attacker, target, damage: amount, isCrit: info.isCrit });
+    listener.emit(Events.PLAYER_DAMAGED, { attacker, target, damage, isCrit: info.isCrit });
     playerCache.set(target.id, target);
     if (target.stats.health <= 0) {
-      await handlePlayerDeath(target, null, { damage: amount, isCrit: info.isCrit });
+      await handlePlayerDeath(target, null, { damage, isCrit: info.isCrit });
       return;
     }
     broadcastStatsUpdateToAOI(
       target,
       target,
-      packetManager.updateStats({ id: target.id, target: target.id, stats: target.stats, isCrit: info.isCrit, damage: amount, absorb: absorbed })
+      packetManager.updateStats({ id: target.id, target: target.id, stats: target.stats, isCrit: info.isCrit, damage, absorb: absorbed })
     );
     sendStatsToPartyMembers(target.username, target.id, target.stats);
   },
@@ -5393,10 +5426,10 @@ spellEffects.setVanishRemovedHandler(async (player) => {
 
 const DEFAULT_INTERRUPT_LOCKOUT_SECONDS = 3;
 
-registerSpellEffect("interrupt", ({ target, effect }) => {
+registerSpellEffect("interrupt", ({ caster, target, spell, effect }) => {
   if (!target?.stats) return; // players only - entities do not cast
   const fresh = playerCache.get(target.id) || target;
-  if (!fresh.casting || !fresh.interruptableSpell) return;
+  if (!spellEffects.canInterrupt(fresh)) return;
 
   interruptPlayerCast(fresh).catch((e) => log.error(`Failed to interrupt cast: ${e}`));
 
@@ -5409,10 +5442,24 @@ registerSpellEffect("interrupt", ({ target, effect }) => {
     sendPacket(fresh.wt, packetManager.spellLockout({ duration: lockoutSec }));
   }
   listener.emit(Events.SPELL_INTERRUPTED, { player: fresh });
+  followed(caster?.stats && !caster.isCreature ? playerCache.get(caster.id) : null, spell.name, "interrupts", undefined, undefined, { target: String(fresh.id) });
+  stopped(fresh, caster?.id);
+});
+
+// Held to the spot, or kept from casting.
+setOnHeld(async (target, stat) => {
+  const live = playerCache.get(target.id) || target;
+  if (stat === "no_move") await forceStopPlayerMovement(live);
+  else {
+    if (spellEffects.canInterrupt(live)) await interruptPlayerCast(live);
+    // (the hotbar is grey for that long, as after an interrupt)
+    const now = Date.now(), ends = Math.max(now, ...modifiersOf(live, now).flatMap((m) => m.changes.filter((c) => c.stat === "no_cast").map((c) => c.expiresAt)));
+    if (live.wt && ends > now) sendPacket(live.wt, packetManager.spellLockout({ duration: (ends - now) / 1000 }));
+  }
 });
 
 listener.on(Events.SPELL_INTERRUPTED, async ({ player }) => {
-  if (!player?.casting || !player?.interruptableSpell) return;
+  if (!spellEffects.canInterrupt(player)) return;
   await interruptPlayerCast(player);
 });
 
@@ -5636,13 +5683,14 @@ export function playersAndMirrorsNear(x: number, y: number, map: string, radius:
   return players;
 }
 
-/** What the inspect window is sent of `target`: their whole inventory when `whole`, else only the rows of what they wear. */
-export function inspectPlayerData(target: any, whole: boolean) {
+/** What the inspect window is sent of `target`: their whole inventory when `whole`, else only the rows of what they wear. `role`: their class and subclass. */
+export function inspectPlayerData(target: any, whole: boolean, role: CharacterRole | null) {
   const worn = new Set(Object.values(target.equipment || {}).filter(Boolean).map((name: any) => String(name)));
   return {
     id: target.id,
     stats: target.stats,
     username: target.username,
+    role,
     equipment: target.equipment || {},
     inventory: whole ? (target.inventory || []) : (target.inventory || []).filter((row: any) => worn.has(String(row?.name))),
   };
@@ -5717,13 +5765,8 @@ async function applyRemotePlayerHit(targetId: string, hit: PlayerHit, caster: an
   const harmAllowed = !target?.location || !hit.harmful ? true : await areaSpellHarms(hit.casterLocation?.position, target.location.position, allowed);
   const refused = refusalOf(target, hit, harmAllowed);
   if (refused) return { outcome: refused === "missing" ? "missing" : "refused", reason: refused };
-  const damage = Number(hit.damage) || 0;
-  let toHealth = damage;
-  if (damage > 0) {
-    const absorbed = spellEffects.consumeBarrier(target, damage);
-    toHealth = damage - absorbed;
-    if (absorbed > 0) spellEffects.broadcastEffectsUpdate(target);
-  }
+  if (hit.spell && !hit.skipEffects) endPlayerStates(target, caster.id, endedStates(hit.spell, stateOfPlayer(target, caster.id)));
+  const { damage, toHealth } = takeHit(target, Number(hit.damage) || 0, blowFrom(caster));
   target.stats.health = Math.round(target.stats.health - toHealth);
   if (target.stats.health > target.stats.total_max_health) target.stats.health = target.stats.total_max_health;
   if (damage < 0) listener.emit(Events.PLAYER_HEALED, { caster, target, amount: Math.abs(damage), source: hit.spell?.name } as any);
@@ -5942,12 +5985,15 @@ export async function effectsChanged(p: any): Promise<void> {
     sendPacket(v.wt, statsPacket);
   });
   relayToMirrorViewers(p, statsPacket, false);
+  if (p.shownSize !== shownSize(p)) broadcastBodySize(p);
   spellEffects.broadcastEffectsUpdate(p);
   sendStatsToPartyMembers(p.username, p.id, p.stats);
 }
 
 resurrection.setOnSicknessExpiry(effectsChanged);
 setOnItemEffectsChange(effectsChanged);
+setOnModifierStats(effectsChanged);
+setHitPartyStats((p) => { void sendStatsToPartyMembers(p.username, p.id, p.stats); });
 listener.on(Events.PLAYER_DEATH, (payload: { player?: any }) => {
   const dead = payload?.player;
   if (!dead?.username || setting("itemEffectsEndOnDeath") < 1) return;
@@ -6335,20 +6381,19 @@ tornadoes.setTornadoBridge({
   // As a creature's blow is taken (setCreatureEngineBridge's damagePlayer).
   hurt: async (target, amount) => {
     if (target.isDead || target.isGhost || !target.stats || isHeld(target)) return;
-    const absorbed = spellEffects.consumeBarrier(target, amount);
-    if (absorbed > 0) spellEffects.broadcastEffectsUpdate(target);
-    target.stats.health = Math.max(0, Math.round(target.stats.health - (amount - absorbed)));
+    const { damage, absorbed, toHealth } = takeHit(target, amount);
+    target.stats.health = Math.max(0, Math.round(target.stats.health - toHealth));
     const attacker = { id: "tornado", username: "Tornado", isCreature: true };
-    listener.emit(Events.PLAYER_DAMAGED, { attacker, target, damage: amount, isCrit: false });
+    listener.emit(Events.PLAYER_DAMAGED, { attacker, target, damage, isCrit: false });
     playerCache.set(target.id, target);
     if (target.stats.health <= 0) {
-      await handlePlayerDeath(target, null, { damage: amount, isCrit: false });
+      await handlePlayerDeath(target, null, { damage, isCrit: false });
       return;
     }
     broadcastStatsUpdateToAOI(
       target,
       target,
-      packetManager.updateStats({ id: target.id, target: target.id, stats: target.stats, isCrit: false, damage: amount, absorb: absorbed })
+      packetManager.updateStats({ id: target.id, target: target.id, stats: target.stats, isCrit: false, damage, absorb: absorbed })
     );
     sendStatsToPartyMembers(target.username, target.id, target.stats);
   },

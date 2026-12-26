@@ -40,6 +40,14 @@ export function imageOf(v: unknown): string | null {
   return name && name.length <= 255 && !/[\\/]|\.\./.test(name) && !name.includes("\0") ? name : null;
 }
 
+/** How far a particle floats up and down from its place, in pixels: 0 keeps it still. */
+export const hoverOf = (v: unknown): number => Math.max(0, Number(v) || 0);
+/** The seconds one float up and down takes. */
+export const hoverTimeOf = (v: unknown): number => (Number(v) > 0 ? Number(v) : 4);
+
+/** What a particle without an image is drawn as: a soft round dot (the default), a glint with four points, or a whole ring. */
+export const shapeOf = (v: unknown): "round" | "star" | "ring" => (v === "star" || v === "ring" ? v : "round");
+
 /** How a particle is drawn over what is behind it: "light" (the default, and rows saved before the column existed) adds
  *  its light, "normal" lays its colour over it. */
 export function blendOf(v: unknown): "light" | "normal" {
@@ -51,6 +59,24 @@ export function colorOf(v: unknown): string | null {
   const color = typeof v === "string" ? v.trim() : "";
   return color && color.length <= 32 ? color : null;
 }
+
+/** Where it sits when the character it is on faces each way; null leaves it out that way. Null when it does not turn with them. */
+export function directionsOf(v: unknown): ParticleDirections | null {
+  let given: any = v;
+  if (typeof v === "string") {
+    try { given = JSON.parse(v); } catch { return null; }
+  }
+  if (!given || typeof given !== "object") return null;
+  const px = (n: unknown) => Math.max(-FACING_REACH, Math.min(FACING_REACH, Math.round(Number(n) || 0)));
+  const out: ParticleDirections = {};
+  for (const way of ["up", "down", "left", "right"] as const) {
+    if (given[way] === undefined) continue;
+    out[way] = given[way] && typeof given[way] === "object" ? { x: px(given[way].x), y: px(given[way].y) } : null;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+/** The furthest from the character a particle sits, in px. */
+const FACING_REACH = 1000;
 
 /** A share, 0 to 1. */
 function shareOf(v: unknown): number {
@@ -111,7 +137,12 @@ function fromRow(particle: any): Particle {
     size_end: Math.max(0, Math.round(Number(particle?.size_end) || 0)),
     flicker: shareOf(particle?.flicker),
     ground_light: shareOf(particle?.ground_light),
-    fade_in: fadeInOf(particle?.fade_in)
+    fade_in: fadeInOf(particle?.fade_in),
+    directions: directionsOf(particle?.directions),
+    ring: particle?.ring === 1 || particle?.ring === true,
+    shape: shapeOf(particle?.shape),
+    hover: hoverOf(particle?.hover),
+    hover_time: hoverTimeOf(particle?.hover_time),
   };
 }
 
@@ -119,15 +150,20 @@ function fromRow(particle: any): Particle {
 const COLUMNS = [
   "size", "color", "velocity", "lifetime", "opacity", "visible", "gravity", "name", "localposition", "interval", "amount", "staggertime", "spread",
   "affected_by_weather", "zIndex", "glow_intensity", "glow_radius", "static_light", "brightness", "affected_by_time", "time_on", "time_off", "image", "blend",
-  "color_end", "size_end", "flicker", "ground_light", "fade_in",
+  "color_end", "size_end", "flicker", "ground_light", "fade_in", "directions", "ring", "shape", "hover", "hover_time",
 ] as const;
 /** The columns that keep a whole number, and those that keep any number: the rest keep text. */
-const WHOLE = new Set<string>(["size", "lifetime", "visible", "interval", "amount", "affected_by_weather", "zIndex", "static_light", "affected_by_time", "size_end"]);
-const FRACTION = new Set<string>(["opacity", "staggertime", "glow_intensity", "glow_radius", "brightness", "flicker", "ground_light", "fade_in"]);
+const WHOLE = new Set<string>(["size", "lifetime", "visible", "interval", "amount", "affected_by_weather", "zIndex", "static_light", "affected_by_time", "size_end", "ring"]);
+const FRACTION = new Set<string>(["opacity", "staggertime", "glow_intensity", "glow_radius", "brightness", "flicker", "ground_light", "fade_in", "hover", "hover_time"]);
+
+const directionsText = (v: unknown): string | null => {
+  const directions = directionsOf(v);
+  return directions ? JSON.stringify(directions) : null;
+};
 
 /** What add() and update() write for a particle, in the order of COLUMNS. */
 function values(particle: Particle): unknown[] {
-  return [particle.size, particle.color, particle.velocity, particle.lifetime, particle.opacity, particle.visible ? 1 : 0, particle.gravity, particle.name, particle.localposition, particle.interval, particle.amount, particle.staggertime, particle.spread, particle.affected_by_weather ? 1 : 0, particle.zIndex || 0, particle.glow_intensity || 0, particle.glow_radius || 0, particle.static_light ? 1 : 0, brightnessOf(particle.brightness), particle.affected_by_time ? 1 : 0, particle.time_on || null, particle.time_off || null, imageOf(particle.image), blendOf(particle.blend), colorOf(particle.color_end), Math.max(0, Math.round(Number(particle.size_end) || 0)), shareOf(particle.flicker), shareOf(particle.ground_light), fadeInOf(particle.fade_in)];
+  return [particle.size, particle.color, particle.velocity, particle.lifetime, particle.opacity, particle.visible ? 1 : 0, particle.gravity, particle.name, particle.localposition, particle.interval, particle.amount, particle.staggertime, particle.spread, particle.affected_by_weather ? 1 : 0, particle.zIndex || 0, particle.glow_intensity || 0, particle.glow_radius || 0, particle.static_light ? 1 : 0, brightnessOf(particle.brightness), particle.affected_by_time ? 1 : 0, particle.time_on || null, particle.time_off || null, imageOf(particle.image), blendOf(particle.blend), colorOf(particle.color_end), Math.max(0, Math.round(Number(particle.size_end) || 0)), shareOf(particle.flicker), shareOf(particle.ground_light), fadeInOf(particle.fade_in), directionsText(particle.directions), particle.ring ? 1 : 0, shapeOf(particle.shape), hoverOf(particle.hover), hoverTimeOf(particle.hover_time)];
 }
 
 function asWritten(written: unknown[]): Particle {
@@ -186,7 +222,7 @@ const particles = {
   async add(particle: Particle) {
     const written = values(particle);
     return await write(
-      "INSERT INTO particles (size, color, velocity, lifetime, opacity, visible, gravity, name, localposition, `interval`, amount, staggertime, spread, affected_by_weather, zIndex, glow_intensity, glow_radius, static_light, brightness, affected_by_time, time_on, time_off, image, blend, color_end, size_end, flicker, ground_light, fade_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO particles (size, color, velocity, lifetime, opacity, visible, gravity, name, localposition, `interval`, amount, staggertime, spread, affected_by_weather, zIndex, glow_intensity, glow_radius, static_light, brightness, affected_by_time, time_on, time_off, image, blend, color_end, size_end, flicker, ground_light, fade_in, directions, ring, shape, hover, hover_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       written,
       // The name is the table's key: a row of it that was held would have refused the statement.
       (list) => [...list.filter((p) => !sameName(p.name, particle.name)), asWritten(written)]
@@ -200,7 +236,7 @@ const particles = {
   async update(particle: Particle) {
     const written = values(particle);
     return await write(
-      "UPDATE particles SET size = ?, color = ?, velocity = ?, lifetime = ?, opacity = ?, visible = ?, gravity = ?, name = ?, localposition = ?, `interval` = ?, amount = ?, staggertime = ?, spread = ?, affected_by_weather = ?, zIndex = ?, glow_intensity = ?, glow_radius = ?, static_light = ?, brightness = ?, affected_by_time = ?, time_on = ?, time_off = ?, image = ?, blend = ?, color_end = ?, size_end = ?, flicker = ?, ground_light = ?, fade_in = ? WHERE name = ?",
+      "UPDATE particles SET size = ?, color = ?, velocity = ?, lifetime = ?, opacity = ?, visible = ?, gravity = ?, name = ?, localposition = ?, `interval` = ?, amount = ?, staggertime = ?, spread = ?, affected_by_weather = ?, zIndex = ?, glow_intensity = ?, glow_radius = ?, static_light = ?, brightness = ?, affected_by_time = ?, time_on = ?, time_off = ?, image = ?, blend = ?, color_end = ?, size_end = ?, flicker = ?, ground_light = ?, fade_in = ?, directions = ?, ring = ?, shape = ?, hover = ?, hover_time = ? WHERE name = ?",
       [...written, particle.name],
       // The statement changes the row of that name and adds none.
       (list) => list.map((p) => (sameName(p.name, particle.name) ? asWritten(written) : p))
@@ -289,6 +325,11 @@ for (const col of [
   { name: "flicker", type: "FLOAT NOT NULL DEFAULT 0" },
   { name: "ground_light", type: "FLOAT NOT NULL DEFAULT 0" },
   { name: "fade_in", type: "FLOAT NOT NULL DEFAULT 0.4" },
+  { name: "directions", type: "TEXT DEFAULT NULL" },
+  { name: "ring", type: "INT NOT NULL DEFAULT 0" },
+  { name: "shape", type: "VARCHAR(16) NOT NULL DEFAULT 'round'" },
+  { name: "hover", type: "FLOAT NOT NULL DEFAULT 0" },
+  { name: "hover_time", type: "FLOAT NOT NULL DEFAULT 4" },
 ]) {
   try {
     await query(`SELECT ${col.name} FROM particles LIMIT 1`);

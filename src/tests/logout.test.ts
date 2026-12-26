@@ -97,6 +97,7 @@ describe("logout countdown", () => {
     expect(w.p.stopped).toBe(true);
     expect(w.flow.blocked(w.p, "MOVEXY")).toBe(true);
     expect(w.flow.blocked(w.p, "CHAT")).toBe(false);
+    expect(w.flow.blocked({ finishedLogout: true }, "CHAT")).toBe(true);
     w.state.now = 20_999;
     await w.flow.tick();
     expect(w.finished).toEqual([]);

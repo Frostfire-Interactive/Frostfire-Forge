@@ -62,7 +62,8 @@ export function createLogoutFlow(deps: LogoutDeps) {
 
     /** Whether a packet is refused because its player is logging out. */
     blocked(p: any, type: string): boolean {
-      return !!p?.loggingOut && BLOCKED_WHILE_LOGGING_OUT.has(type);
+      // (once it happened, all is: the connection only waits for the client to read that it did)
+      return !!p?.finishedLogout || (!!p?.loggingOut && BLOCKED_WHILE_LOGGING_OUT.has(type));
     },
 
     /** The server tick: a countdown ends, or combat cancels it. */

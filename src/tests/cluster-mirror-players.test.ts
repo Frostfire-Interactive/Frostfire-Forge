@@ -656,11 +656,11 @@ describe("the receiver's cluster wiring (read from its source: receiver.ts canno
     expect(runTyping(stopTyping)).toEqual([[talker, [{ stopTyping: { id: "77" } }], { bestEffort: true }]]);
   });
 
-  test("typing is not forwarded from a guest, a corpse or a ghost", () => {
-    expect(runTyping(typing, { ...talker, isGuest: true })).toEqual([]);
+  test("typing is not forwarded from a corpse or a ghost, and is from a guest", () => {
     expect(runTyping(typing, { ...talker, isDead: true })).toEqual([]);
     expect(runTyping(typing, { ...talker, isGhost: true })).toEqual([]);
-    expect(runTyping(stopTyping, { ...talker, isGuest: true })).toEqual([]);
+    expect(runTyping(typing, { ...talker, isGuest: true })).toHaveLength(1);
+    expect(runTyping(stopTyping, { ...talker, isGuest: true })).toHaveLength(1);
   });
 
   test("the chat forward comes after the mute check and before the no-listener return", () => {

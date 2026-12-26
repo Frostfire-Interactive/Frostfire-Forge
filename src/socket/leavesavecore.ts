@@ -5,10 +5,12 @@ export interface LeaveSaveDeps {
     saveBarriers(username: string, barriers: any[]): unknown;
     saveStuns(username: string, stuns: any[]): unknown;
     saveSlows(username: string, slows: any[]): unknown;
+    saveModifiers(username: string, modifiers: any[]): unknown;
   };
   dots: { getPlayerDots(playerId: string): any[] | undefined | null };
   getStunsForPlayer(playerId: string): any[] | undefined | null;
   getSlowsForPlayer(playerId: string): any[] | undefined | null;
+  getModifiersForPlayer(playerId: string): any[] | undefined | null;
   saveSicknessOnDisconnect(p: any): unknown;
   player: {
     setStats(who: any, stats: any): Promise<unknown>;
@@ -33,6 +35,7 @@ export function leaveSaves(deps: LeaveSaveDeps): LeaveSaves {
       deps.effectManager.saveBarriers(username, p.barriers || []);
       deps.effectManager.saveStuns(username, deps.getStunsForPlayer(String(p.id)) || []);
       deps.effectManager.saveSlows(username, deps.getSlowsForPlayer(String(p.id)) || []);
+      deps.effectManager.saveModifiers(username, deps.getModifiersForPlayer(String(p.id)) || []);
       deps.saveSicknessOnDisconnect(p);
     },
     async saveLeavingState(p: any, bySession: boolean): Promise<void> {

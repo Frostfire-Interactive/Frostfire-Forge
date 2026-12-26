@@ -18,6 +18,7 @@ import * as npcs from "./npcs";
 import * as professions from "./professions";
 import * as session from "./session";
 import * as social from "./social";
+import * as subclasses from "./subclasses";
 import * as targeting from "./targeting";
 import * as trade from "./trade";
 
@@ -28,7 +29,7 @@ export interface PacketModule {
   handle(ctx: PacketContext): Promise<unknown>;
 }
 
-const modules: PacketModule[] = [session, movement, chat, targeting, combat, editors, npcs, commands, social, trade, death, items, gathering, mail, cutscenes, dungeons, auctions, crafting, professions, maps];
+const modules: PacketModule[] = [session, movement, chat, targeting, combat, editors, npcs, commands, social, trade, death, items, gathering, mail, cutscenes, dungeons, auctions, crafting, professions, maps, subclasses];
 const byType = new Map<string, PacketModule>();
 for (const module of modules) {
   for (const type of module.handles) {

@@ -43,6 +43,7 @@ const NAMES = [
   "sendPlayerHit", "setPlayerCombat", "broadcastStatsUpdateToAOI", "findPlayersWithTargetInAOI", "sendPacketBestEffort",
   "packetManager", "listener", "Events", "player", "PVP_BODY", "areaSpellHarms", "refusalOf", "spellEffects",
   "handlePlayerDeath", "recordAttack", "sendStatsToPartyMembers", "cancelEffect", "hasName",
+  "takeHit", "blowFrom", "endPlayerStates", "endedStates", "stateOfPlayer",
 ];
 const compiled: (given: Row) => any = new Function(`"use strict";\n${transpiler.transformSync(
   `function make({ ${NAMES.join(", ")} }: any) { ${helperCode()}\nreturn { withMirrors, remoteHit, hitRemotePlayer, applyRemotePlayerHit }; }`,
@@ -109,7 +110,6 @@ const helpers = () => compiled({
   areaSpellHarms: async () => harmAllowed,
   refusalOf,
   spellEffects: {
-    consumeBarrier: (_target: any, damage: number) => Math.min(barrier, damage),
     broadcastEffectsUpdate: () => {},
     getVanishedEffectId: () => null,
     applySpellEffects: async (...args: any[]) => { effectCalls.push(args); return { absorb: 2 }; },
@@ -124,6 +124,14 @@ const helpers = () => compiled({
   sendStatsToPartyMembers: () => {},
   cancelEffect: () => {},
   hasName,
+  blowFrom: (caster: any) => ({ id: String(caster.id), at: null }),
+  takeHit: (_target: any, amount: number) => {
+    const absorbed = amount > 0 ? Math.min(barrier, amount) : 0;
+    return { damage: amount, absorbed, toHealth: amount - absorbed };
+  },
+  endPlayerStates: () => {},
+  endedStates: () => ({ slow: false, stun: false, dots: false }),
+  stateOfPlayer: () => ({}),
 });
 
 beforeEach(() => {

@@ -218,6 +218,10 @@ export class GameLoop {
     };
   }
 
+  movingIds(): IterableIterator<string> {
+    return this.movingPlayers.keys();
+  }
+
   isPlayerMoving(playerId: string): boolean {
     return this.movingPlayers.has(playerId);
   }
