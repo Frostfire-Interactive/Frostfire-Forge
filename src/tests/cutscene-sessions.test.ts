@@ -921,9 +921,12 @@ describe("the harm a held player is kept from", () => {
 
   test("every area spell and ground zone asks before it hurts", async () => {
     const source = (file: string) => Bun.file(new URL(file, import.meta.url)).text();
-    const combat = await source("../socket/handlers/combat.ts");
-    expect(combat.match(/isHeld\(p\)\) continue;/g)?.length).toBe(3);
-    expect(await source("../systems/groundaoe.ts")).toContain("if (isHeld(player)) continue;");
+    const hits = await source("../socket/spellhits.ts");
+    // One place picks the players any area of a spell reaches.
+    expect(hits.match(/of playersAndMirrorsNear\(/g)).toHaveLength(1);
+    expect(hits.match(/playersAndMirrorsNear\(/g)).toHaveLength(2); // (the other looks for corpses)
+    expect(hits).toContain("if (!helps && (isHeld(p) || !(await areaSpellHarms(");
+    expect(await source("../systems/groundaoe.ts")).toContain("if (isHeld(player) || modifierFlag(player, \"no_ground\")) continue;");
   });
 });
 

@@ -1,7 +1,7 @@
 // This file is used to create the database and tables if they don't exist
 import query, { transaction } from "../controllers/sqldatabase";
 import log from "../modules/logger";
-import { CLASSES_TABLE } from "../systems/classtable";
+import { CHARACTER_TALENTS_TABLE, CLASSES_TABLE, SUBCLASSES_TABLE, SUBCLASS_HOTBARS_TABLE } from "../systems/classtable";
 import { DEFAULT_SOUNDS, soundsText } from "../systems/weathersounds";
 import { migrateGuildRanks } from "./guild_ranks_migration";
 import { CHARACTER_TABLES } from "./charactertables";
@@ -48,7 +48,8 @@ const createAccountsTable = async () => {
         session_server TEXT DEFAULT NULL,
         session_seen INTEGER DEFAULT NULL,
         owner_epoch INTEGER NOT NULL DEFAULT 0,
-        saved_at INTEGER NOT NULL DEFAULT 0
+        saved_at INTEGER NOT NULL DEFAULT 0,
+        client_settings TEXT DEFAULT NULL
       );
   `;
   await query(sql);
@@ -73,6 +74,7 @@ const addDeathColumns = async () => {
     // Cluster mode: which node may save the player, and when it last did.
     { name: "owner_epoch", type: "INTEGER NOT NULL DEFAULT 0" },
     { name: "saved_at", type: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "client_settings", type: "TEXT DEFAULT NULL" },
   ];
   for (const col of columns) {
     if (!ddl.includes(col.name)) {
@@ -305,7 +307,8 @@ const createSpellsTable = async () => {
         is_thrown INTEGER DEFAULT 0,
         charge_distance INTEGER DEFAULT 0,
         teleport_behind INTEGER DEFAULT 0,
-        replaces TEXT DEFAULT NULL
+        replaces TEXT DEFAULT NULL,
+        player_strength INTEGER DEFAULT 100
     );
   `;
   await query(sql);
@@ -655,7 +658,12 @@ const createParticleTable = async () => {
         size_end INTEGER NOT NULL DEFAULT 0,
         flicker FLOAT NOT NULL DEFAULT 0,
         ground_light FLOAT NOT NULL DEFAULT 0,
-        fade_in FLOAT NOT NULL DEFAULT 0.4
+        fade_in FLOAT NOT NULL DEFAULT 0.4,
+        directions TEXT DEFAULT NULL,
+        ring INTEGER NOT NULL DEFAULT 0,
+        shape TEXT NOT NULL DEFAULT 'round',
+        hover FLOAT NOT NULL DEFAULT 0,
+        hover_time FLOAT NOT NULL DEFAULT 4
     );
   `;
   await query(sql);
@@ -1069,6 +1077,7 @@ const addSpellColumns = async () => {
     { name: "charge_distance", type: "INTEGER DEFAULT 0" },
     { name: "teleport_behind", type: "INTEGER DEFAULT 0" },
     { name: "replaces", type: "TEXT DEFAULT NULL" },
+    { name: "player_strength", type: "INTEGER DEFAULT 100" },
   ]);
 };
 
@@ -1593,6 +1602,9 @@ export const setupDatabase = async () => {
   await fillDefaultWeatherSounds();
   // Character classes (systems/classes.ts), and accounts.class_id on a database made before it
   await query(CLASSES_TABLE.sqlite);
+  await query(SUBCLASSES_TABLE.sqlite);
+  await query(SUBCLASS_HOTBARS_TABLE.sqlite);
+  await query(CHARACTER_TALENTS_TABLE.sqlite);
   {
     const rows = (await query(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'accounts'`)) as any[];
     if (!/\bclass_id\b/.test(String(rows?.[0]?.sql || ""))) await query(`ALTER TABLE accounts ADD COLUMN class_id INTEGER DEFAULT NULL`);

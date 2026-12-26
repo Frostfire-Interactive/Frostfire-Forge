@@ -1,3 +1,4 @@
+import { sendsOldHotbar } from "../../systems/subclasschoice";
 import { poseOf } from "../../systems/activities/animations";
 import achievements from "../../systems/achievements";
 import assetCache from "../../services/assetCache";
@@ -31,6 +32,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
       case "SAVE_HOTBAR": {
         if (!currentPlayer) return;
+        if (sendsOldHotbar(currentPlayer.username)) return;
         await player.saveHotBarConfig(currentPlayer.username, data as any);
         break;
       }

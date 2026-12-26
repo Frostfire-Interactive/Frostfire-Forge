@@ -632,7 +632,7 @@ test("the owner's handler serves a neighbour's request on this node's service, o
 
 const receiverSource = readReceiverSource();
 const castStart = receiverSource.indexOf("async function castGather(");
-const castEnd = receiverSource.indexOf("/** Breaks a player's cast home", castStart);
+const castEnd = receiverSource.indexOf("/** Breaks a cast a player stands still for", castStart);
 if (castStart < 0 || castEnd < 0) throw new Error("castGather was not found in socket/receiver.ts");
 const castGatherOf = new Function(
   `"use strict";\n${new Bun.Transpiler({ loader: "ts" }).transformSync(

@@ -17,6 +17,7 @@ import spells from "./spells";
 import { firstRank, highestRanks, ranksDown } from "./spellranks";
 import friends from "./friends";
 import guilds from "./guild";
+import { rolesOf } from "./subclasschoice";
 import parties from "./parties";
 import { newLeaderNotice } from "./partyrules";
 import bags from "./bags";
@@ -751,7 +752,7 @@ async function removeCollectable({ username, data }: ActionContext): Promise<str
 async function pushSpells(username: string): Promise<void> {
   const live = findOnline(username);
   if (!live) return;
-  live.learnedSpells = await spells.learnedDetails(username);
+  live.learnedSpells = await spells.learnedDetails(username, live);
   bridge?.sendSpells(live);
 }
 
@@ -931,6 +932,7 @@ function pushParty(usernames: string[], partyId: number | null, members: string[
     live.party_id = partyId;
     live.party = members;
     send(live.wt, packetManager.updateParty({ members, ...view }));
+    void rolesOf(members).then((roles) => send(live.wt, packetManager.partyRoles(roles))).catch((error) => log.error(`The party's roles could not be sent to ${member}: ${error}`));
     if (message) send(live.wt, packetManager.notify({ message }));
   }
 }

@@ -238,7 +238,7 @@ test("a walk replaced by a newer input goes on stepping while that input is hand
 test("an input that is not walked ends the walk it replaced itself", () => {
   const invalid = turnSource.slice(turnSource.indexOf("if (!VALID_DIRECTIONS.has(direction)) {"));
   expect(invalid.slice(0, invalid.indexOf("return;"))).toContain("await forceStopPlayerMovement(currentPlayer);");
-  const stunned = turnSource.slice(turnSource.indexOf("if (currentPlayer.stunnedUntil && currentPlayer.stunnedUntil > Date.now()) {"));
+  const stunned = turnSource.slice(turnSource.indexOf("if ((currentPlayer.stunnedUntil && currentPlayer.stunnedUntil > Date.now()) || modifierFlag(currentPlayer, \"no_move\")) {"));
   expect(stunned.slice(0, stunned.indexOf("return;"))).toContain("await forceStopPlayerMovement(currentPlayer);");
 });
 

@@ -69,6 +69,7 @@ describe("news from another node", () => {
     const given = {
       onPeerNews: (name: string, run: any) => { news[name] = run; },
       particleSavedHere: (particle: any) => shown.push(["saved", particle.name]),
+      looksChangedHere: async () => {},
       particleRenamedHere: (from: string, to: string) => shown.push(["renamed", from, to]),
       testParticleHere: (map: string, event: any) => shown.push(["test", map, event]),
     };

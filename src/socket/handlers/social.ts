@@ -56,7 +56,6 @@ async function offerRaidConvert(joiner: any, leaderUsername: string, partyId: nu
 /** The joiner is in the party (at the leader's word): everyone is shown the new list, and the layers and vanished members are brought in sync. */
 async function announceJoin(joinerName: string, leaderName: string, partyId: number, members: string[], joinerHere?: any): Promise<void> {
   const view = { leader: await parties.getPartyLeader(partyId), raid: await parties.isRaid(partyId) };
-  await deliverToPlayer(joinerName, packetManager.notify({ message: `You have joined ${capital(leaderName)}'s party` }));
   await deliverToPlayer(leaderName, packetManager.notify({ message: `${capital(joinerName)} has joined your party` }));
   for (const member of members) {
     await runOnPlayer(member, "party-update", { members, notice: null, ...view });
@@ -258,10 +257,6 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
 
         if (type === "object" && (result as string[]).length > 0) {
-          sendPacket(
-            wt,
-            packetManager.notify({ message: "You have left the party" })
-          );
           // and the hidden members of another node in view are no longer shown (cluster mode)
           await partyViewChanged(currentPlayer, () => {
             clearParty(currentPlayer);
@@ -983,14 +978,6 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
               sendPacket(
                 wt,
-                packetManager.notify({
-                  message: `You are now friends with ${inviterName.charAt(0).toUpperCase() +
-                    inviterName.slice(1)
-                    }`,
-                })
-              );
-              sendPacket(
-                wt,
                 packetManager.updateFriends({
                   friends: updatedCurrentPlayersFriendsList,
                 })
@@ -1142,9 +1129,6 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
               const guildName = await guilds.getGuildName(guildId);
 
-              sendPacket(wt, packetManager.notify({
-                message: `You have joined "${guildName}"`,
-              }));
               await deliverToPlayer(inviterName, packetManager.notify({
                 message: `${currentPlayer.username} has joined your guild`,
               }));
@@ -1208,14 +1192,6 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         sendPacket(
           wt,
           packetManager.updateFriends({ friends: updatedFriendsList })
-        );
-        sendPacket(
-          wt,
-          packetManager.notify({
-            message: `You have removed ${get_friend.username.charAt(0).toUpperCase() +
-              get_friend.username.slice(1)
-              } from your friends list`,
-          })
         );
         listener.emit(Events.FRIEND_REMOVED, { type: "remove", playerUsername: currentPlayer.username, friendUsername: get_friend.username });
         break;

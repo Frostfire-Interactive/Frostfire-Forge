@@ -78,4 +78,5 @@ export const CreatureFlags = {
   CAN_SWIM: 1 << 6,
   DETECT_STEALTH: 1 << 7,
   NO_SOCIAL_AGGRO: 1 << 8,
+  IMMUNE_PUSH: 1 << 9,
 } as const;

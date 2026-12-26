@@ -1,4 +1,9 @@
 import * as classEditor from "../../systems/classeditor";
+import { sendSpellBook as sendBook, teach } from "../../systems/classes";
+import { sendTalents, settleTalentSpells } from "../../systems/talentchoice";
+import { buildOf, talentRules } from "../../systems/talents";
+import subclasses from "../../systems/subclasses";
+import { sendSubclass, subclassFor } from "../../systems/subclasschoice";
 import * as dungeonEditor from "../../systems/dungeoneditor";
 import * as portalEditor from "../../systems/portaleditor";
 import * as stoneEditor from "../../systems/stoneeditor";
@@ -43,6 +48,8 @@ import log from "../../modules/logger";
 import { clientSettings, onSettingsChanged, readAgain } from "../../systems/gamesettings/store";
 import lootTable from "../../systems/lootTable";
 import npcSystem from "../../systems/npcs";
+import { hasLook, loadLooks, particlesOfLooks, renameInLooks } from "../../systems/classlooks";
+import { broadcastEffectsUpdate } from "../../systems/spelleffects";
 import particles, { renameInList } from "../../systems/particles";
 import permissions from "../../systems/permissions";
 import player, { clearMapCache } from "../../systems/player.ts";
@@ -56,7 +63,7 @@ import { packetManager } from "../packet_manager";
 import { respawnMapChests } from "../../systems/placedchestsglue";
 import { saveMapChunks, saveMapProperties, applyChunksWithRebase, reloadMap, syncMapFromAssetServer } from "../../modules/assetloader";
 import { serverFetch } from "../../modules/https_servers.ts";
-import { activeEditorsByMap, despawnBatchQueue, editorEditHistory, filterPlayersByMap, professionEditorWorld, mailboxEditorWorld, worldMapEditorWorld, sendWorldMap, mapPropertiesCache, maps, placePlayer, runForControlPanel, sendCraftStations, sendMailboxes, sendPacket, spawnBatchQueue, spiritHealerFor, spiritHealerSprite, transitionPlayerToMap, resendMapMarkers } from "../receiver";
+import { activeEditorsByMap, despawnBatchQueue, editorEditHistory, filterPlayersByMap, professionEditorWorld, mailboxEditorWorld, worldMapEditorWorld, sendWorldMap, mapPropertiesCache, maps, placePlayer, runForControlPanel, sendCraftStations, sendMailboxes, sendPacket, spawnBatchQueue, spiritHealerFor, spiritHealerSprite, subclassChanged, transitionPlayerToMap, resendMapMarkers } from "../receiver";
 import type { PacketContext } from "./context";
 import { COPY_EDITOR_NOTICE, editorRefusedInCopy } from "../../systems/dungeons/rules";
 import { applyZones, sizeAfterSave, zonesForSave, type MapZone } from "../../modules/zones";
@@ -126,7 +133,10 @@ function testParticleHere(map: string, event: Record<string, unknown>): void {
 /** Cluster mode: a particle saved or renamed in the particle editor on another node of the region. The list is shared. */
 onPeerNews("particle", (news) => {
   const saved = news?.saved;
-  if (saved && typeof saved === "object" && typeof saved.name === "string" && saved.name) return particleSavedHere(saved);
+  if (saved && typeof saved === "object" && typeof saved.name === "string" && saved.name) {
+    void looksChangedHere();
+    return particleSavedHere(saved);
+  }
   const from = news?.renamed?.from, to = news?.renamed?.to;
   if (typeof from === "string" && typeof to === "string" && from && to) particleRenamedHere(from, to);
 });
@@ -205,6 +215,40 @@ function editorsUpdated(kind: EditorKind, admin: any): void {
   void tellPeers("editor-updated", { kind, by: admin.username });
 }
 
+/** What looks are made of has changed: everyone who had one, or has one now, is shown as they are. */
+async function looksChangedHere(): Promise<void> {
+  const local = (Object.values(playerCache.list()) as any[]).filter((p) => p?.wt && !p.remote);
+  const had = new Set(local.filter(hasLook));
+  await loadLooks();
+  const particles = packetManager.spellParticles(particlesOfLooks());
+  for (const p of local) sendPacket(p.wt, particles);
+  for (const p of local) if (had.has(p) || hasLook(p)) broadcastEffectsUpdate(p);
+}
+
+/** A class or subclass was saved or deleted: every player here sees their subclass window as it is now, and one without a subclass has the default of the class. */
+async function subclassesChangedHere(): Promise<void> {
+  await subclasses.list();
+  // (a tree may have changed under everyone)
+  for (const other of Object.values(playerCache.list()) as any[]) {
+    if (!other?.wt || other.characterClass == null) continue;
+    if (!subclasses.held(other)) {
+      other.subclassId = await subclassFor(other.username, other.characterClass);
+      if (other.subclassId !== null) await subclassChanged(other);
+    }
+    const level = Number(other.stats?.level) || 1;
+    const talents = await buildOf(other.username, subclasses.held(other), level);
+    const had = talentRules(other);
+    other.talents = talents;
+    const { learned, forgot } = await settleTalentSpells(other.username, other.characterClass, level, other.subclassId);
+    if (JSON.stringify(had) !== JSON.stringify(talentRules(other))) await subclassChanged(other);
+    if (learned.length) await teach(other, learned);
+    else if (forgot || had.length || talentRules(other).length) await sendBook(other);
+    await sendSubclass(other);
+    await sendTalents(other);
+  }
+  await looksChangedHere();
+}
+
 /** Cluster mode: a save in an editor on another node of the region. */
 onPeerNews("editor-updated", async (news) => {
   const kind = news?.kind;
@@ -212,6 +256,7 @@ onPeerNews("editor-updated", async (news) => {
   // The open game settings editors ask for the list at once: read the saved settings first, so they get the new
   // values even if the cache's change news has not arrived yet (the later reload it brings is harmless).
   if (kind === "gamesettings") await readAgain();
+  if (kind === "class") await subclassesChangedHere();
   editorsUpdatedHere(kind as EditorKind, typeof news?.by === "string" ? news.by : "");
 });
 
@@ -658,7 +703,7 @@ onPeerNews("editor-layer-lock", (news) => {
   layerLockHere(map, { mapName: news.mapName ?? map, layerName: news.layerName, locked: news.locked });
 });
 
-export const handles: ReadonlySet<string> = new Set(["EDITOR_TILE_EDIT", "EDITOR_LAYER_LOCK", "EDITOR_OPEN", "EDITOR_CLOSE", "CREATURE_EDITOR_LIST", "CREATURE_EDITOR_CLOSE", "CREATURE_EDITOR_SAVE_TEMPLATE", "CREATURE_EDITOR_DELETE_TEMPLATE", "CREATURE_EDITOR_SAVE_ABILITY", "CREATURE_EDITOR_DELETE_ABILITY", "CREATURE_EDITOR_SAVE_ABILITIES", "CREATURE_EDITOR_SAVE_SPAWN", "CREATURE_EDITOR_DELETE_SPAWN", "CREATURE_EDITOR_SAVE_PATH", "CREATURE_EDITOR_DELETE_PATH", "CREATURE_EDITOR_SAVE_LINKGROUP", "CREATURE_EDITOR_DELETE_LINKGROUP", "CREATURE_EDITOR_SAVE_POOL", "CREATURE_EDITOR_DELETE_POOL", "CREATURE_EDITOR_ACTION", "ITEM_EDITOR_LIST", "ITEM_EDITOR_SEARCH", "ITEM_EDITOR_SAVE", "ITEM_EDITOR_DELETE", "MOUNT_EDITOR_LIST", "MOUNT_EDITOR_SAVE", "MOUNT_EDITOR_DELETE", "GAME_SETTINGS_EDITOR_LIST", "GAME_SETTINGS_EDITOR_SAVE", "GAME_SETTINGS_EDITOR_RESET", "GAME_SETTINGS_EDITOR_PREVIEW", "CUTSCENE_EDITOR_LIST", "CUTSCENE_EDITOR_SAVE", "CUTSCENE_EDITOR_DELETE", "CUTSCENE_EDITOR_RESOLVE", "CUTSCENE_EDITOR_PLAY", "CUTSCENE_EDITOR_GOTO", "SPELL_EDITOR_LIST", "SPELL_EDITOR_SEARCH", "SPELL_EDITOR_SAVE", "SPELL_EDITOR_DELETE", "SPELL_EDITOR_LEARN", "WEATHER_EDITOR_LIST", "WEATHER_EDITOR_SAVE", "WEATHER_EDITOR_DELETE", "CLASS_EDITOR_LIST", "CLASS_EDITOR_SAVE", "CLASS_EDITOR_DELETE", "DUNGEON_EDITOR_LIST", "DUNGEON_EDITOR_SAVE", "DUNGEON_EDITOR_DELETE", "PORTAL_EDITOR_LIST", "PORTAL_EDITOR_SAVE", "PORTAL_EDITOR_DELETE", "SUMMON_STONE_EDITOR_LIST", "SUMMON_STONE_EDITOR_SAVE", "SUMMON_STONE_EDITOR_DELETE", "LOOT_EDITOR_CREATE_TABLE", "LOOT_EDITOR_DELETE_TABLE", "LOOT_EDITOR_ADD_ITEM", "LOOT_EDITOR_REMOVE_ITEM", "LOOT_EDITOR_UPDATE_ITEM", "LOOT_EDITOR_SET_GEAR", "PLAYER_EDITOR_LOAD", "PLAYER_EDITOR_SEARCH", "PLAYER_EDITOR_ACTION", "CONTROL_PANEL_LOAD", "CONTROL_PANEL_QUERY", "CONTROL_PANEL_ACTION", "CREATURE_DEBUG_SUBSCRIBE", "TOGGLE_QUEST_EDITOR", "QUEST_EDITOR_DATA", "QUEST_EDITOR_SEARCH", "QUEST_EDITOR_SAVE", "QUEST_EDITOR_DELETE", "QUEST_EDITOR_CLOSE", "CREATE_MAP", "SAVE_TILE_SOUNDS", "SAVE_TILE_FOOTPRINTS", "SAVE_TILE_WAVES", "SAVE_TILE_SNOW", "SAVE_TILE_REFLECT", "SAVE_MAP", "SAVE_PARTICLE", "DELETE_PARTICLE", "RENAME_PARTICLE", "LIST_PARTICLES", "TEST_PARTICLE", "TILE_ACTIVITY_LIST", "TILE_ACTIVITY_SAVE", "MAILBOX_EDITOR_LIST", "MAILBOX_EDITOR_SAVE", "MAILBOX_EDITOR_DELETE", "WORLD_MAP_EDITOR_LIST", "WORLD_MAP_EDITOR_SAVE", "PROFESSION_EDITOR_LIST", "PROFESSION_EDITOR_SAVE_RECIPE", "PROFESSION_EDITOR_DELETE_RECIPE", "PROFESSION_EDITOR_SAVE_STATIONS", "PROFESSION_EDITOR_SAVE_PROFESSION", "PROFESSION_EDITOR_DELETE_PROFESSION", "PROFESSION_EDITOR_SAVE_STATION_KIND", "PROFESSION_EDITOR_DELETE_STATION_KIND", "PROFESSION_EDITOR_SAVE_ACTIVITY", "PROFESSION_EDITOR_RESET_ACTIVITY", "PROFESSION_EDITOR_DELETE_ACTIVITY", "PROFESSION_EDITOR_ADD_ACTIVITY", "PROFESSION_EDITOR_REMOVE_ACTIVITY", "PROFESSION_EDITOR_SPLIT_ACTIVITY", "PROFESSION_EDITOR_SAVE_RULE", "PROFESSION_EDITOR_DELETE_RULE", "PROFESSION_EDITOR_SAVE_AREA", "PROFESSION_EDITOR_DELETE_AREA", "PROFESSION_EDITOR_PREVIEW_AREA", "ACHIEVEMENT_EDITOR_LIST", "ACHIEVEMENT_EDITOR_SAVE", "ACHIEVEMENT_EDITOR_DELETE", "LIST_LOOT_TABLES", "MAP_OBJECT_OPTIONS"]);
+export const handles: ReadonlySet<string> = new Set(["EDITOR_TILE_EDIT", "EDITOR_LAYER_LOCK", "EDITOR_OPEN", "EDITOR_CLOSE", "CREATURE_EDITOR_LIST", "CREATURE_EDITOR_CLOSE", "CREATURE_EDITOR_SAVE_TEMPLATE", "CREATURE_EDITOR_DELETE_TEMPLATE", "CREATURE_EDITOR_SAVE_ABILITY", "CREATURE_EDITOR_DELETE_ABILITY", "CREATURE_EDITOR_SAVE_ABILITIES", "CREATURE_EDITOR_SAVE_SPAWN", "CREATURE_EDITOR_DELETE_SPAWN", "CREATURE_EDITOR_SAVE_PATH", "CREATURE_EDITOR_DELETE_PATH", "CREATURE_EDITOR_SAVE_LINKGROUP", "CREATURE_EDITOR_DELETE_LINKGROUP", "CREATURE_EDITOR_SAVE_POOL", "CREATURE_EDITOR_DELETE_POOL", "CREATURE_EDITOR_ACTION", "ITEM_EDITOR_LIST", "ITEM_EDITOR_SEARCH", "ITEM_EDITOR_SAVE", "ITEM_EDITOR_DELETE", "MOUNT_EDITOR_LIST", "MOUNT_EDITOR_SAVE", "MOUNT_EDITOR_DELETE", "GAME_SETTINGS_EDITOR_LIST", "GAME_SETTINGS_EDITOR_SAVE", "GAME_SETTINGS_EDITOR_RESET", "GAME_SETTINGS_EDITOR_PREVIEW", "CUTSCENE_EDITOR_LIST", "CUTSCENE_EDITOR_SAVE", "CUTSCENE_EDITOR_DELETE", "CUTSCENE_EDITOR_RESOLVE", "CUTSCENE_EDITOR_PLAY", "CUTSCENE_EDITOR_GOTO", "SPELL_EDITOR_LIST", "SPELL_EDITOR_SEARCH", "SPELL_EDITOR_SAVE", "SPELL_EDITOR_DELETE", "SPELL_EDITOR_LEARN", "WEATHER_EDITOR_LIST", "WEATHER_EDITOR_SAVE", "WEATHER_EDITOR_DELETE", "CLASS_EDITOR_LIST", "CLASS_EDITOR_SAVE", "CLASS_EDITOR_DELETE", "CLASS_EDITOR_SAVE_SUBCLASS", "CLASS_EDITOR_DELETE_SUBCLASS", "DUNGEON_EDITOR_LIST", "DUNGEON_EDITOR_SAVE", "DUNGEON_EDITOR_DELETE", "PORTAL_EDITOR_LIST", "PORTAL_EDITOR_SAVE", "PORTAL_EDITOR_DELETE", "SUMMON_STONE_EDITOR_LIST", "SUMMON_STONE_EDITOR_SAVE", "SUMMON_STONE_EDITOR_DELETE", "LOOT_EDITOR_CREATE_TABLE", "LOOT_EDITOR_DELETE_TABLE", "LOOT_EDITOR_ADD_ITEM", "LOOT_EDITOR_REMOVE_ITEM", "LOOT_EDITOR_UPDATE_ITEM", "LOOT_EDITOR_SET_GEAR", "PLAYER_EDITOR_LOAD", "PLAYER_EDITOR_SEARCH", "PLAYER_EDITOR_ACTION", "CONTROL_PANEL_LOAD", "CONTROL_PANEL_QUERY", "CONTROL_PANEL_ACTION", "CREATURE_DEBUG_SUBSCRIBE", "TOGGLE_QUEST_EDITOR", "QUEST_EDITOR_DATA", "QUEST_EDITOR_SEARCH", "QUEST_EDITOR_SAVE", "QUEST_EDITOR_DELETE", "QUEST_EDITOR_CLOSE", "CREATE_MAP", "SAVE_TILE_SOUNDS", "SAVE_TILE_FOOTPRINTS", "SAVE_TILE_WAVES", "SAVE_TILE_SNOW", "SAVE_TILE_REFLECT", "SAVE_MAP", "SAVE_PARTICLE", "DELETE_PARTICLE", "RENAME_PARTICLE", "LIST_PARTICLES", "TEST_PARTICLE", "TILE_ACTIVITY_LIST", "TILE_ACTIVITY_SAVE", "MAILBOX_EDITOR_LIST", "MAILBOX_EDITOR_SAVE", "MAILBOX_EDITOR_DELETE", "WORLD_MAP_EDITOR_LIST", "WORLD_MAP_EDITOR_SAVE", "PROFESSION_EDITOR_LIST", "PROFESSION_EDITOR_SAVE_RECIPE", "PROFESSION_EDITOR_DELETE_RECIPE", "PROFESSION_EDITOR_SAVE_STATIONS", "PROFESSION_EDITOR_SAVE_PROFESSION", "PROFESSION_EDITOR_DELETE_PROFESSION", "PROFESSION_EDITOR_SAVE_STATION_KIND", "PROFESSION_EDITOR_DELETE_STATION_KIND", "PROFESSION_EDITOR_SAVE_ACTIVITY", "PROFESSION_EDITOR_RESET_ACTIVITY", "PROFESSION_EDITOR_DELETE_ACTIVITY", "PROFESSION_EDITOR_ADD_ACTIVITY", "PROFESSION_EDITOR_REMOVE_ACTIVITY", "PROFESSION_EDITOR_SPLIT_ACTIVITY", "PROFESSION_EDITOR_SAVE_RULE", "PROFESSION_EDITOR_DELETE_RULE", "PROFESSION_EDITOR_SAVE_AREA", "PROFESSION_EDITOR_DELETE_AREA", "PROFESSION_EDITOR_PREVIEW_AREA", "ACHIEVEMENT_EDITOR_LIST", "ACHIEVEMENT_EDITOR_SAVE", "ACHIEVEMENT_EDITOR_DELETE", "LIST_LOOT_TABLES", "MAP_OBJECT_OPTIONS"]);
 
 export async function handle(ctx: PacketContext): Promise<unknown> {
   const { currentPlayer, data, type, wt } = ctx;
@@ -963,7 +1008,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
       case "CLASS_EDITOR_LIST":
       case "CLASS_EDITOR_SAVE":
-      case "CLASS_EDITOR_DELETE": {
+      case "CLASS_EDITOR_DELETE":
+      case "CLASS_EDITOR_SAVE_SUBCLASS":
+      case "CLASS_EDITOR_DELETE_SUBCLASS": {
         if (!currentPlayer) return;
         // The handler checks permission first, on every one of these; its answer carries the classes as they stand.
         const result = await classEditor.handleEditorPacket(currentPlayer, type, data);
@@ -978,6 +1025,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (result.changed) {
           // Tell every other open editor to ask for the classes again.
           editorsUpdated("class", currentPlayer);
+          await subclassesChangedHere();
         }
         break;
       }
@@ -1704,6 +1752,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           // Broadcast particle update to all connected players, on every node of the region
           if (updatedParticleData) {
             particleSavedHere(updatedParticleData);
+            await looksChangedHere();
             void tellPeers("particle", { saved: updatedParticleData });
           }
 
@@ -1737,6 +1786,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const { name } = data as unknown as { name: string };
           await particles.remove({ name } as any);
           log.info(`Particle deleted by ${currentPlayer.username}: ${name}`);
+          await looksChangedHere();
 
           sendPacket(wt, packetManager.notify({
             message: 'Particle deleted successfully'
@@ -1780,6 +1830,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
           const counts = await particles.rename(oldName, newName);
           const mapRefs = particleRenamedHere(oldName, newName);
+          const looks = await renameInLooks(oldName, newName);
+          await looksChangedHere();
           await assetCache.set("npcs", await npcSystem.list());
           for (const key of ["spells", "mounts"]) {
             const list = (await assetCache.get(key)) as any[] | null;
@@ -1788,11 +1840,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             await assetCache.set(key, list);
           }
           void tellPeers("particle", { renamed: { from: oldName, to: newName } });
-          log.info(`Particle renamed by ${currentPlayer.username}: ${oldName} -> ${newName} (npcs ${counts.npcs}, spells ${counts.spells}, mounts ${counts.mounts}, map objects ${mapRefs})`);
+          log.info(`Particle renamed by ${currentPlayer.username}: ${oldName} -> ${newName} (npcs ${counts.npcs}, spells ${counts.spells}, mounts ${counts.mounts}, looks ${looks}, map objects ${mapRefs})`);
 
           const parts = [`Renamed ${oldName} to ${newName}`];
           const refs = counts.npcs + counts.spells + counts.mounts;
           if (refs) parts.push(`updated ${refs} NPC/spell/mount reference(s)`);
+          if (looks) parts.push(`updated the look of ${looks} class(es) or subclass(es)`);
           if (mapRefs) parts.push(`${mapRefs} map object(s) still say ${oldName} in their map file: rename it there too`);
           sendPacket(wt, packetManager.notify({ message: parts.join("; ") }));
         } catch (error: any) {

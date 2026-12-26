@@ -17,9 +17,9 @@ const cut = (start: string, until: RegExp): string => {
 };
 const code = `${cut("const baseSpeed", /\r?\n\r?\n/)}\n${cut("function walkSpeedOf(", /\r?\n}\r?\n/)}\n}`;
 const walkSpeedOf: (player: any) => number = new Function(
-  "setting", "overriddenSpeed",
+  "setting", "overriddenSpeed", "speedFactor",
   `"use strict";\n${new Bun.Transpiler({ loader: "ts" }).transformSync(code)}\nreturn walkSpeedOf;`,
-)(setting, overriddenSpeed);
+)(setting, overriddenSpeed, () => 1);
 
 const row = (setting_key: string, value: string) => ({ setting_key, value, updated_by: "tester", updated_at: 1 });
 

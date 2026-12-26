@@ -193,6 +193,7 @@ type QuestEligibility =
   | "daily_not_reset"
   | "unknown_quest";
 
+declare type ParticleDirections = Partial<Record<"up" | "down" | "left" | "right", { x: number; y: number } | null>>;
 declare interface Particle {
   name: string | null;
   size: number;
@@ -233,6 +234,8 @@ declare interface Particle {
   glow_radius?: number;
   /** One steady light at the particle's position instead of an emitted stream (no lifetime, movement or spread). */
   static_light?: boolean;
+  /** Where it sits when the character it is on faces each way, in place of localposition: null leaves it out, a missing way is as usual. */
+  directions?: ParticleDirections | null;
   /** How much light the whole particle (core and glow) gives off, day and night: 1 = as drawn, 0 = none, above 1 brighter. */
   brightness?: number;
   affected_by_time: Nullable<boolean>;
@@ -253,6 +256,13 @@ declare interface Particle {
   ground_light?: number;
   /** The share of its life it takes to appear, 0 to 1; 0 = it is there at once. */
   fade_in?: number;
+  /** Each starts on the edge of the oval its spread makes, not anywhere within it. */
+  ring?: boolean;
+  /** What it is drawn as without an image: a soft round dot, a glint with four points, or a whole ring. */
+  shape?: "round" | "star" | "ring";
+  /** How far it floats up and down from its place (px), and the seconds one float up and down takes. */
+  hover?: number;
+  hover_time?: number;
 }
 
 type NullablePlayer = Player | null;
@@ -481,9 +491,104 @@ declare interface SpellEffect {
   stackable?: boolean;
   max_stacks?: number;
   target_particles?: string;
+  radius?: number;
+  count?: number;
+  threshold?: number;
+  state?: string;
+  stat?: string;
+  spell?: string;
+  required?: boolean;
+  consume?: boolean;
+  /** Which spell another one readies or adds, what is better about it, and what a broken shield does. */
+  cast?: string;
+  gives?: string;
+  does?: string;
+  /** Who gets a changed stat, where a step goes, what a push is away from, what a cleanse is limited to. */
+  who?: string;
+  to?: string;
+  from?: string;
+  only?: string;
+  delay?: number;
+  alone?: number;
+  only_alone?: boolean;
+  same_target?: boolean;
+  carries?: boolean;
+  /** What the target has to be for the effect to happen, and for "my_spell" which spell it has to be under. */
+  when?: string;
+  of?: string;
+  /** Set by a cast, never stored: added by a talent; the spot a push is away from; what damage over time makes of its target. */
+  added?: boolean;
+  at?: { x: number; y: number };
+  brings?: import("./src/systems/modifierstats").BroughtStat[];
+  /** Set by a cast, never stored: how many times its own strength a periodic amount has. */
+  power?: number;
+  /** Set by a cast, never stored: when damage over time is stronger, and what its target's death gives the caster's resource. */
+  later?: import("./src/systems/modifierstats").LaterDot[];
+  pays?: number;
+  /** Set by a cast, never stored: damage over time that stays while its target has less health than this percent. */
+  holds?: number;
+  /** Who else is hit harder, when, and how long a readied slow lasts. */
+  how?: string;
+  moment?: string;
+  seconds?: number;
+  /** Damage over time: the spell it counts as, and how many stacks one cast gives. */
+  as?: string;
+  /** A heal in need: how often it moves on, how far, and what it is worth unused. What comes afterwards: for how long. What a talent adds to a shield. */
+  hops?: number;
+  reach?: number;
+  unused?: number;
+  lasts?: number;
+  more?: number;
+  stacks?: number;
+  /** For a spell whose area stays: only the first time somebody is caught in it. */
+  once?: boolean;
+  /** A cleanse: the healing is stronger by this when it took something off, and what it took is thrown at an enemy this near. */
+  stronger?: number;
+  throws?: number;
+  below?: number;
+  second?: number;
+  every?: number;
+  /** Of damage given back: how much of it a player takes, in percent. */
+  players?: number;
+  /** Of shared healing: only what a share of the caster's own damage heals them by. */
+  drained?: boolean;
+  over?: number;
+  /** How much of the damage put off never comes, in percent. */
+  gone?: number;
+  /** Before the spell of "later" lands, its caster appears behind the target. */
+  behind?: boolean;
+  /** A step: the spell hits those it passes. */
+  passes?: boolean;
+  /** A minion: creatures near attack it (px), and whether it is the body its caster left. */
+  lures?: number;
+  own?: boolean;
+  body?: boolean;
+  /** How far a river carries those in it (px). */
+  pushes?: number;
+  with?: string;
+  /** Minions. */
+  creature?: string;
+  health?: number;
+  most?: number;
+  draws?: boolean;
+  stays?: boolean;
+  copy?: boolean;
+  /** What is extended, for each of the resource used up, and whether it starts over first. */
+  what?: string;
+  each?: boolean;
+  restart?: boolean;
+  /** Set off without ending it; not the target itself; as the spell itself; how much it slows; how near; how long nothing removes it. */
+  keeps?: boolean;
+  skip?: boolean;
+  whole?: boolean;
+  slow?: number;
+  near?: number;
+  sealed?: number;
 }
 
 declare interface SpellData {
+  /** Its damage is what it is: level and Damage add nothing (health_damage). */
+  exact?: boolean;
   id: Nullable<number>;
   name: string;
   damage: number;
@@ -506,6 +611,8 @@ declare interface SpellData {
   teleport_behind: Nullable<number>;
   /** The spell this one is the next rank of, by name (systems/spellranks.ts): a player who knows both has only this one. */
   replaces?: Nullable<string>;
+  /** What its damage to players is worth in percent of that to creatures; 100 when absent. */
+  player_strength?: Nullable<number>;
 }
 
 declare interface LearnedSpell {
@@ -661,6 +768,8 @@ declare interface PlayerData {
   characterId: number;
   /** The character's class id (systems/classes.ts); null while the account has made no character. */
   characterClass?: number | null;
+  /** The id of their subclass (systems/subclasses.ts). */
+  subclassId?: number | null;
   location: {
     map: string;
     position: {

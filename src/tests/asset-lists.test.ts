@@ -14,8 +14,8 @@ let appliedAnyway = false;
 let reportsInsertId = true;
 
 const NUMBERED = ["npcs", "mounts", "items"];
-const WHOLE = ["size", "lifetime", "visible", "amount", "interval", "affected_by_weather", "zIndex", "static_light", "affected_by_time", "hidden", "quest_giver"];
-const FRACTION = ["opacity", "staggertime", "glow_intensity", "glow_radius", "brightness", "flicker", "ground_light", "fade_in"];
+const WHOLE = ["size", "lifetime", "visible", "amount", "interval", "affected_by_weather", "zIndex", "static_light", "affected_by_time", "hidden", "quest_giver", "ring"];
+const FRACTION = ["opacity", "staggertime", "glow_intensity", "glow_radius", "brightness", "flicker", "ground_light", "fade_in", "hover", "hover_time"];
 
 /** A value as a column keeps it. */
 function kept(column: string, value: any): any {
@@ -163,7 +163,7 @@ const SMOKE = {
   name: "smoke", size: 5, color: "grey", lifetime: 2000, opacity: 0.4, visible: true, gravity: { x: 0, y: 0 }, localposition: { x: 0, y: 0 },
   velocity: { x: 0, y: -0.5 }, interval: 300, amount: 2, staggertime: 0.5, spread: { x: 6, y: 1 }, currentLife: null, initialVelocity: null,
   weather: "none", affected_by_weather: false, zIndex: 0, glow_intensity: 0, glow_radius: 0, static_light: false, brightness: 1,
-  affected_by_time: true, time_on: "18:00", time_off: "06:00", image: "puff.png", blend: "normal", color_end: null, size_end: 0, flicker: 0, ground_light: 0, fade_in: 0.4,
+  affected_by_time: true, time_on: "18:00", time_off: "06:00", image: "puff.png", blend: "normal", color_end: null, size_end: 0, flicker: 0, ground_light: 0, fade_in: 0.4, directions: null, ring: false, shape: "round", hover: 0, hover_time: 4,
 };
 /** A particle as the particle editor sends it: pairs as "x,y" text. */
 const sent = (over: Row = {}) => ({
@@ -755,6 +755,21 @@ describe("particles", () => {
     expect(before.at(-1)).toMatchObject({ size: 4, opacity: 0.5, lifetime: 251, velocity: { x: 0, y: 0 }, zIndex: 0, glow_intensity: 0, brightness: 1, image: null });
     await reread("particles");
     expect(copyOf(await particles.list())).toEqual(before);
+  });
+
+  test("a particle's hover is kept, and none of it is below 0", async () => {
+    await particles.add(sent({ name: "floats", hover: 1.5, hover_time: 5 }));
+    await particles.add(sent({ name: "floats2", hover: -2, hover_time: 0 }));
+    const now = await particles.list();
+    expect(["floats", "floats2"].map((name) => now.find((p) => p.name === name)).map((p) => [p?.hover, p?.hover_time])).toEqual([[1.5, 5], [0, 4]]);
+  });
+
+  test("a particle's shape is kept: a star or a ring as sent, anything else (or none) as round", async () => {
+    await particles.add(sent({ name: "glint", shape: "star" }));
+    await particles.add(sent({ name: "halo", shape: "ring" }));
+    await particles.add(sent({ name: "glint2", shape: "bogus" } as any));
+    const now = await particles.list();
+    expect(["glint", "halo", "glint2", "ember"].map((name) => now.find((p) => p.name === name)?.shape)).toEqual(["star", "ring", "round", "round"]);
   });
 
   test("a particle's blend is kept: normal as sent, anything else (or none, a row saved before it) as light", async () => {

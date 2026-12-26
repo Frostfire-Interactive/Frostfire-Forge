@@ -562,7 +562,7 @@ test("the release of a handed-off player does none of a disconnect's leaving", (
   for (const call of [
     "cleanupPlayerState(p, { despawn: false })", "() => cooldownManager.removePlayer(p.username)",
     "effectManager.saveDots(lower, [])", "effectManager.saveBarriers(lower, [])", "effectManager.saveStuns(lower, [])",
-    "effectManager.saveSlows(lower, [])", "() => forgetSickness(p)", "() => setConsumableReadyIn(p.username, 0)",
+    "effectManager.saveSlows(lower, [])", "effectManager.saveModifiers(lower, [])", "() => forgetSickness(p)", "() => setConsumableReadyIn(p.username, 0)",
     "() => creatures.closeEditorFor(id)", "() => creatures.sync.forget(id)", "() => gathering.sync.forget(id)",
     "() => forgetLine(id)", "() => releaseDraggedBy(p.id)",
     "if (p.wt?.data?.connectionToken) removeFromAuthenticationQueues(String(p.wt.data.id || p.id), p.wt.data.connectionToken);",
@@ -782,7 +782,7 @@ test("with CLUSTER=false a hanging gateway unregister still lets the achievement
 
 test("a player who leaves while a warp's handoff runs is counted off the map they were on", async () => {
   const names = [
-    "playerCache", "packetManager", "console", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer",
+    "playerCache", "packetManager", "console", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "getModifiersForPlayer",
     "saveSicknessOnDisconnect", "loot", "cleanupPlayerState", "releaseDraggedBy", "listener", "Events",
     "removeFromAuthenticationQueues", "worlds", "log", "player", "clusterEnabled", "isOnline", "tellContactsOffline", "forgetPlayer",
     "saveLeavingEffects", "saveLeavingState",
@@ -800,6 +800,7 @@ test("a player who leaves while a warp's handoff runs is counted off the map the
       dots: {},
       getStunsForPlayer: () => [],
       getSlowsForPlayer: () => [],
+      getModifiersForPlayer: () => [],
       saveSicknessOnDisconnect() {},
       loot: {},
       cleanupPlayerState() {},

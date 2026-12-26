@@ -197,7 +197,7 @@ describe("takeAchievementProgress and settleFencedLeave", () => {
 
 describe("the disconnect", () => {
   const listenerNames = [
-    "playerCache", "packetManager", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "saveSicknessOnDisconnect",
+    "playerCache", "packetManager", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "getModifiersForPlayer", "saveSicknessOnDisconnect",
     "loot", "cleanupPlayerState", "releaseDraggedBy", "listener", "Events", "removeFromAuthenticationQueues", "worlds", "log", "player",
     "console", "forgetPlayer", "fencedSaves", "clusterEnabled", "isOnline", "tellContactsOffline", "takeAchievementProgress", "settleFencedLeave",
     "saveLeavingEffects", "saveLeavingState",
@@ -216,6 +216,7 @@ describe("the disconnect", () => {
       dots: { getPlayerDots: () => [{ id: "burn", expiresAt: Date.now() + 60_000 }] },
       getStunsForPlayer: () => [{ expiresAt: Date.now() + 60_000 }],
       getSlowsForPlayer: () => [{ expiresAt: Date.now() + 60_000 }],
+      getModifiersForPlayer: () => [],
       saveSicknessOnDisconnect: resurrection.saveOnDisconnect,
       loot: { scheduleCleanup: () => {} },
       cleanupPlayerState: (p: any) => { delete live[p.id]; },
@@ -366,12 +367,12 @@ describe("the handoff save", () => {
 
 describe("the kick save (a newer login of the account)", () => {
   const kickNames = [
-    "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "saveSicknessOnDisconnect", "loot", "fencedSaves",
+    "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "getModifiersForPlayer", "saveSicknessOnDisconnect", "loot", "fencedSaves",
     "takeAchievementProgress", "settleFencedLeave", "player", "log", "achievements", "saveLeavingEffects", "saveLeavingState",
   ];
   const makeKick = withNames(kickNames, `${functionOf("export async function saveKickedPlayer(").replace("export ", "")}\nreturn saveKickedPlayer;`);
   const disconnectNames = [
-    "playerCache", "packetManager", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "saveSicknessOnDisconnect",
+    "playerCache", "packetManager", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "getModifiersForPlayer", "saveSicknessOnDisconnect",
     "loot", "cleanupPlayerState", "releaseDraggedBy", "listener", "Events", "removeFromAuthenticationQueues", "worlds", "log", "player",
     "console", "forgetPlayer", "fencedSaves", "clusterEnabled", "isOnline", "tellContactsOffline", "takeAchievementProgress", "settleFencedLeave",
     "saveLeavingEffects", "saveLeavingState",
@@ -389,10 +390,12 @@ describe("the kick save (a newer login of the account)", () => {
       saveBarriers: (u: string) => { wrote.push(`barriers ${u}`); },
       saveStuns: (u: string) => { wrote.push(`stuns ${u}`); },
       saveSlows: (u: string) => { wrote.push(`slows ${u}`); },
+      saveModifiers: () => {},
     },
     dots: { getPlayerDots: () => [] },
     getStunsForPlayer: () => [],
     getSlowsForPlayer: () => [],
+    getModifiersForPlayer: () => [],
     saveSicknessOnDisconnect: (p: any) => { wrote.push(`sickness ${p.username}`); },
     loot: { scheduleCleanup: (u: string) => { wrote.push(`loot cleanup ${u}`); } },
     fencedSaves,

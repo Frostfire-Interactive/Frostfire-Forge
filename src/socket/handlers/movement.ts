@@ -1,3 +1,4 @@
+import { modifierFlag } from "../../systems/modifiers";
 import { poseOf } from "../../systems/activities/animations";
 import AOI_CONFIG from "../../config/aoi.json";
 import { slideStep } from "../../systems/stepslide";
@@ -21,6 +22,7 @@ import { dungeonPortalStep, dungeonPortalWalk, portalsOn, stonesOn } from "../du
 import { archBlocksStep, archesOf } from "../../systems/portalarch";
 import { preloadNearWays } from "../warppreload";
 import { stoneBlocksStep, stonesAt } from "../../systems/stoneblock";
+import { solidsFor } from "../../systems/solids";
 import lootChest from "../../systems/lootChest";
 import { chestBlocksStep } from "../../systems/chestblock";
 import type { PacketContext } from "./context";
@@ -44,7 +46,7 @@ function blockerFor(currentPlayer: any, direction: string) {
   const bareMap = String(currentPlayer.location.map).replace(".json", "");
   const chestsHere = [...lootChest.getOnMap(bareMap), ...lootChest.getOnMap(`${bareMap}.json`)];
   const archesHere = archesOf(portalsOn(bareMap) ?? []);
-  const stonesHere = stonesAt(stonesOn(bareMap) ?? []);
+  const stonesHere = [...stonesAt(stonesOn(bareMap) ?? []), ...solidsFor(bareMap, layerManager.getPlayerLayer(currentPlayer.id))];
   const checkTiles = (x: number, y: number) => player.checkCollisionSync(
     currentPlayer.location.map,
     {
@@ -57,7 +59,7 @@ function blockerFor(currentPlayer: any, direction: string) {
       height: PLAYER_HEIGHT,
     }
   );
-  // Chests, the arches portals stand in and summoning stones are solid, and block as a wall tile does so the step slides along them.
+  // Chests, the arches portals stand in, summoning stones and what spells leave there are solid, and block as a wall tile does so the step slides along them.
   const checkAt = (x: number, y: number) => {
     const tiles = checkTiles(x, y);
     if (tiles.value || (chestsHere.length === 0 && archesHere.length === 0 && stonesHere.length === 0)) return tiles;
@@ -181,6 +183,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
       case "MOVEXY": {
         if (!currentPlayer) return;
 
+        // Someone who cannot stop walks on.
+        if (currentPlayer.moving && !currentPlayer.isDead && modifierFlag(currentPlayer, "no_stop") && moveInputOf(data).direction === "abort") return;
+
         const moveSeq = ++currentPlayer._moveSeq;
         // When the input came: a turn is counted from here, as the client counts it from when it sent it.
         const arrivedAt = performance.now();
@@ -205,7 +210,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const missed = resumeCatchUp && direction !== resumeCatchUp.walk
           ? resumeCatchUpSteps(resumeCatchUp, resumeCatchUp.walk, Date.now(), TICK_MS) + 1
           : 0;
-        if (missed > 0 && !currentPlayer.isDead && !currentPlayer.ghostTeleportPending && !(currentPlayer.stunnedUntil > Date.now())) {
+        if (missed > 0 && !currentPlayer.isDead && !currentPlayer.ghostTeleportPending && !(currentPlayer.stunnedUntil > Date.now()) && !modifierFlag(currentPlayer, "no_move")) {
           const replay = await replayGapSteps(currentPlayer, Array(missed).fill(resumeCatchUp.walk));
           // A catch-up that walked into a dungeon portal took it: this move is not walked on the old map.
           if (await dungeonPortalWalk(currentPlayer, replay.path)) return;
@@ -259,7 +264,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         // Turning is new input too: a warp may take the player again.
         if (currentPlayer._warpHold && currentPlayer._warpHold !== direction) currentPlayer._warpHold = undefined;
 
-        if (currentPlayer.stunnedUntil && currentPlayer.stunnedUntil > Date.now()) {
+        if ((currentPlayer.stunnedUntil && currentPlayer.stunnedUntil > Date.now()) || modifierFlag(currentPlayer, "no_move")) {
           // Not walked: a predicting client is told so, or it would walk on alone.
           sendStopEcho(wt, currentPlayer, sendPacket, stateRevision);
           await forceStopPlayerMovement(currentPlayer);
@@ -331,7 +336,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             return;
           }
 
-          if (spellEffects.isStunned(currentPlayer) || isDragged(currentPlayer.id)) {
+          if (spellEffects.isStunned(currentPlayer) || modifierFlag(currentPlayer, "no_move") || isDragged(currentPlayer.id)) {
             await forceStopPlayerMovement(currentPlayer);
             return;
           }

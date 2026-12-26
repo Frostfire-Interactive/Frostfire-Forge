@@ -93,6 +93,19 @@ export const SETTINGS: readonly SettingDef[] = [
     help: "Base stamina for a level; applies to each character at their next level-up." },
   { key: "maxLevel", section: "Progression", label: "Level cap", kind: "number", default: 0, min: 0, max: DEFAULT_CURVE_REACH, integer: true,
     help: "The highest level a character can reach (0 for no cap); applies from the next XP gain." },
+  { key: "subclassLevel", section: "Progression", label: "Subclass level", kind: "number", default: 10, min: 1, max: 1000, integer: true,
+    help: "The level at which a character chooses a subclass, when their class has any. Applies at once." },
+  { key: "subclassActivateSeconds", section: "Progression", label: "Time to activate a subclass (seconds)", kind: "number", default: 10, min: 0, max: 60,
+    help: "How long a character casts, standing still and out of combat, to activate a subclass: their first one and every change. Applies from the next one." },
+  { key: "subclassChangeCost", section: "Progression", label: "Price to change subclass (copper)", kind: "number", default: 0, min: 0, max: 10000000, integer: true,
+    help: "What changing to another subclass costs. The first choice is free. Applies from the next change." },
+
+  { key: "talentLevel", section: "Progression", label: "Talent level", kind: "number", default: 10, min: 1, max: 1000, integer: true,
+    help: "The level that brings the first talent points, for subclasses that have a talent tree. A raised one counts from the next login on." },
+  { key: "talentPointsPerLevel", section: "Progression", label: "Talent points per level", kind: "number", default: 1, min: 0, max: 100,
+    help: "How many points each level from the talent level on brings. 0.5 is one every second level. Every subclass has them all for its own tree." },
+  { key: "talentChangeCost", section: "Progression", label: "Price to change talents (copper)", kind: "number", default: 0, min: 0, max: 10000000, integer: true,
+    help: "What applying talents costs when points already spent are taken back. Spending new points is free." },
 
   // Movement
   { key: "walkSpeed", section: "Movement", label: "Walk speed (px/s)", kind: "number", default: 180, min: 30, max: MAX_MOVE_SPEED,
@@ -124,6 +137,24 @@ export const SETTINGS: readonly SettingDef[] = [
     help: "The share of max stamina restored each regen tick; applies from the next tick." },
   { key: "pvpFlagSeconds", section: "Combat and regen", label: "Combat flag (seconds)", kind: "number", default: 5, min: 0, max: 600,
     help: "How long after their last attack a player stays flagged as in combat; applies from the next regen tick." },
+  { key: "tabTargetAngle", section: "Combat and regen", label: "Tab targeting, how far around (degrees)", kind: "number", default: 360, min: 30, max: 360, integer: true,
+    help: "Which enemies the Tab key reaches, about the way the player faces: 360 is every side, 90 only those before them. Applies at once." },
+  { key: "tabTargetForgetSeconds", section: "Combat and regen", label: "Tab targeting starts over after (seconds)", kind: "number", default: 8, min: 1, max: 120,
+    help: "Each press of Tab goes to an enemy that had no turn yet. After so long without a press it starts over with the first. Applies at once." },
+  { key: "stunImmunitySeconds", section: "Combat and regen", label: "Stun immunity after a stun (seconds)", kind: "number", default: 15, min: 0, max: 300,
+    help: "How long a player cannot be stunned again once a stun on them is over, whoever tries. While stunned no other stun counts, "
+      + "so one cannot make another longer. 0: no immunity. Applies from the next stun." },
+  { key: "pvpBurstPercent", section: "Combat and regen", label: "Most damage from one player (% of health)", kind: "number", default: 0, min: 0, max: 100,
+    help: "How much of their max health a player can lose to one other player within the seconds below. What goes beyond it is "
+      + "made smaller, so nobody dies to one enemy at once. Each enemy counts alone. 0: no limit. Applies from the next hit." },
+  { key: "pvpBurstSeconds", section: "Combat and regen", label: "Most damage from one player, within (seconds)", kind: "number", default: 5, min: 1, max: 20,
+    help: "The seconds that limit looks back on; applies from the next hit." },
+  { key: "pvpBurstRestPercent", section: "Combat and regen", label: "Damage beyond that limit (%)", kind: "number", default: 10, min: 0, max: 100,
+    help: "What is left of the damage that goes beyond it; applies from the next hit." },
+  { key: "pvpHealingPercent", section: "Combat and regen", label: "Healing in a fight with players (%)", kind: "number", default: 100, min: 0, max: 100,
+    help: "What heals are worth on a player whom another player hurt a moment ago. Shields are not changed. Applies from the next heal." },
+  { key: "pvpHealingSeconds", section: "Combat and regen", label: "Healing in a fight with players, for (seconds)", kind: "number", default: 10, min: 1, max: 60,
+    help: "How long after damage from a player that lasts; applies from the next heal." },
   { key: "resSicknessMinutes", section: "Combat and regen", label: "Resurrection sickness (minutes)", kind: "number", default: 15, min: 0, max: 240,
     help: "How long resurrection sickness lasts; applies to the next resurrection." },
   { key: "resSicknessHealthMultiplier", section: "Combat and regen", label: "Sickness health multiplier", kind: "number", default: 0.8, min: 0.1, max: 1,
@@ -145,12 +176,17 @@ export const SETTINGS: readonly SettingDef[] = [
       + "or heal. Applies from the next cast." },
   { key: "creatureSpellLevelMax", section: "Combat and regen", label: "Creature spell damage per level (highest)", kind: "number", default: 1.8, min: 0, max: 50,
     help: "The most a creature's spell adds per level above 1 to its own damage or heal (see the lowest). Applies from the next cast." },
+  { key: "creatureArmor", section: "Combat and regen", label: "Armor that effects take from creatures (%)", kind: "number", default: 30, min: 0, max: 75,
+    help: "What reduces a creature's armor works as if armor took this share of the damage it is dealt. At 30, half the armor "
+      + "gone is a little over a fifth more damage. 0: reducing the armor of creatures does nothing. Applies from the next hit." },
   { key: "creatureChaseSpeed", section: "Combat and regen", label: "Creature chase speed, at least (x player walk speed)", kind: "number", default: 1.25, min: 0, max: 5,
     help: "The slowest any creature runs after a player, times the player's walk speed: above 1, one on foot cannot outrun it. "
       + "A creature with a faster run speed of its own keeps it, and slows still work. 0: each creature's own run speed alone. "
       + "Applies at once." },
   { key: "effectParticlesMax", section: "Combat and regen", label: "Spell particles on one target", kind: "number", default: 8, min: 0, max: 40, integer: true,
     help: "The most different particles that spell effects show on one player or creature at once; the newest are shown." },
+  { key: "classLooksMax", section: "Combat and regen", label: "Characters whose class look shows", kind: "number", default: 20, min: 0, max: 200, integer: true,
+    help: "How many characters near a player show the look of their class or subclass, the nearest first. The player's own always shows. Applies at once." },
   { key: "creatureSpacing", section: "Combat and regen", label: "Space between creatures on one player (px)", kind: "number", default: 28, min: 0, max: 200, integer: true,
     help: "Creatures that fight the same player each take a place of their own round them, this far apart, instead of standing "
       + "on one another. More of them than fit round the player stand closer. 0: they may share a place. Applies at once." },

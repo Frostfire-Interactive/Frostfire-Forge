@@ -30,7 +30,7 @@ const answer = (did: Row) => (answers ? Object.assign([], did) : []);
 
 const SPELL_COLUMNS = [
   "name", "damage", "mana", "range", "type", "cast_time", "cooldown", "can_move", "description", "icon",
-  "effects", "particles", "aoe_radius", "ground_aoe", "ground_duration", "is_thrown", "charge_distance", "teleport_behind", "replaces",
+  "effects", "particles", "aoe_radius", "ground_aoe", "ground_duration", "is_thrown", "charge_distance", "teleport_behind", "replaces", "player_strength",
 ];
 
 const sameName = (a: unknown, b: unknown) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -180,7 +180,7 @@ const MODERATOR = { id: "se-3", username: "mod", isGuest: false, permissions: ["
 const spell = (over: Row = {}): Row => ({
   name: "shadow_burst", damage: 12, mana: 15, range: 800, type: "spell", cast_time: 2, cooldown: 20, can_move: 0,
   description: "Unleashes a burst of shadow.", icon: "shadow_burst", effects: [{ type: "slow", value: 25, duration: 4 }],
-  particles: "shadow", aoe_radius: 0, ground_aoe: 0, ground_duration: 0, is_thrown: 0, charge_distance: 0, teleport_behind: 0,
+  particles: "shadow", aoe_radius: 0, ground_aoe: 0, ground_duration: 0, is_thrown: 0, charge_distance: 0, teleport_behind: 0, player_strength: 100,
   ...over,
 });
 
@@ -331,6 +331,13 @@ describe("spell validation", () => {
     expect(messageFor(editor.validateSpell(spell({ name: "Frost_Bolt" }), ctx()), "name")).toBe("A spell with that name already exists.");
   });
 
+  test("a stat can change on the target and on the caster, once each", () => {
+    const change = (value: number, who?: string) => ({ type: "modifier", stat: "health", value, duration: 12, ...(who ? { who } : {}) });
+    expect(editor.validateSpell(spell({ effects: [change(-10), change(10, "caster")] }), ctx())).toEqual([]);
+    expect(fieldsOf(editor.validateSpell(spell({ effects: [change(-10), change(-5)] }), ctx()))).toContain("effects.1.stat");
+    expect(fieldsOf(editor.validateSpell(spell({ effects: [change(10, "caster"), change(5, "caster")] }), ctx()))).toContain("effects.1.stat");
+  });
+
   test("an existing spell keeps its name", () => {
     expect(editor.validateSpell(spell({ name: "frost_bolt" }), ctx({ originalName: "frost_bolt" }))).toEqual([]);
     expect(messageFor(editor.validateSpell(spell({ name: "ice_bolt" }), ctx({ originalName: "frost_bolt" })), "name"))
@@ -398,7 +405,12 @@ describe("effect validation", () => {
 
   test("the editor offers exactly the effect types the engine handles", () => {
     expect(editor.EFFECT_TYPES.map((t) => t.type)).toEqual([
-      "damage_over_time", "heal_over_time", "absorbtion", "stun", "slow", "vanish", "interrupt", "visual", "taunt", "feign_death", "threat",
+      "damage_over_time", "heal_over_time", "absorbtion", "stun", "slow", "vanish", "interrupt", "visual", "taunt", "feign_death", "lose_target", "threat",
+      "gain_resource", "spend_resource", "condition", "drain", "modifier", "splash", "again", "also_cast", "overheal", "ready_spell", "on_break", "chain", "strikes", "spread_dots", "jump_on_death", "detonate",
+      "extend", "dot_holds", "sure_crits", "doll", "burst_area", "joins", "gather", "channel", "holds_on", "bursts", "trail", "wall", "on_cast", "closed_in", "rift", "grows", "returns", "echo",
+      "cleanse", "heal_when_hit", "step", "push", "heal_percent", "heal_from_damage", "health_cost", "health_damage", "crowd", "dot_when", "hasten_dots", "carrier", "mark", "death_resource", "kill_resets",
+      "later", "sooner", "flee", "delay_damage", "debt", "heal_below", "struck", "mirrors", "link", "binds", "takes_over", "keeps_dots", "ticks_sooner", "keeps_going", "hurls", "share_damage", "shorter_next", "dispel", "bottles_dots", "counts_as", "afterwards", "also_lands", "way_back", "corpse", "leaves", "line", "follows", "drifts", "becomes", "trap", "deaths", "sips", "minion", "command_minions", "minions_leap", "promotes", "rides",
+      "refuse_spell", "saves", "shares_healing", "shelters", "strikes_with", "only_casts", "ends_again", "tether", "collects", "river", "blows_up", "pierces", "stores_damage", "solid", "burst_minion",
     ]);
   });
 
@@ -417,6 +429,14 @@ describe("effect validation", () => {
     ];
     expect(withEffects(...valid)).toEqual([]);
     expect(withEffects({ type: "heal_over_time", value: 5, duration: 10, interval: 2 })).toEqual([]);
+  });
+
+  test("a spell that calls minions names a creature there is, and a spell for their attack", () => {
+    const calls = (over: any = {}) => editor.validateSpell(spell({ effects: [{ type: "minion", creature: "bones", cast: "frost_bolt", value: 20, health: 30, count: 1, most: 1, duration: 60, ...over }] }),
+      ctx({ creatures: ["Bones"], spells: [{ id: 1, name: "frost_bolt", replaces: null }] }));
+    expect(calls()).toEqual([]);
+    expect(messageFor(calls({ creature: "Wolf" }), "effects.0.creature")).toBe("Pick a creature.");
+    expect(messageFor(calls({ cast: "" }), "effects.0.cast")).toBe("Pick a spell.");
   });
 
   test("unknown types, a list that is not a list and too many effects are refused", () => {
@@ -475,8 +495,11 @@ describe("spell normalization", () => {
   });
 
   test("ground-only fields are cleared on a spell that is not ground targeted", () => {
+    expect(editor.normalizeSpell({ ground_aoe: 0, ground_duration: 6, is_thrown: 1, aoe_radius: 0 }))
+      .toMatchObject({ ground_aoe: 0, ground_duration: 0, is_thrown: 0, aoe_radius: null });
+    // (an area around the caster can stay as well)
     expect(editor.normalizeSpell({ ground_aoe: 0, ground_duration: 6, is_thrown: 1, aoe_radius: 150 }))
-      .toMatchObject({ ground_aoe: 0, ground_duration: 0, is_thrown: 0, aoe_radius: 150 });
+      .toMatchObject({ ground_aoe: 0, ground_duration: 6, is_thrown: 0, aoe_radius: 150 });
     expect(editor.normalizeSpell({ ground_aoe: 1, ground_duration: 6, is_thrown: 1, aoe_radius: 150 }))
       .toMatchObject({ ground_aoe: 1, ground_duration: 6, is_thrown: 1, aoe_radius: 150 });
   });
@@ -524,10 +547,10 @@ describe("saving", () => {
     expect(result).toMatchObject({ ok: true, errors: [], name: "shadow_burst", changed: true });
 
     const insert = queries.find((q) => q.sql.startsWith("INSERT INTO spells"))!;
-    expect(insert.sql).toContain("(name, damage, mana, `range`, type, cast_time, cooldown, can_move, description, icon, effects, particles, aoe_radius, ground_aoe, ground_duration, is_thrown, charge_distance, teleport_behind, replaces)");
+    expect(insert.sql).toContain("(name, damage, mana, `range`, type, cast_time, cooldown, can_move, description, icon, effects, particles, aoe_radius, ground_aoe, ground_duration, is_thrown, charge_distance, teleport_behind, replaces, player_strength)");
     expect(insert.params).toEqual([
       "shadow_burst", 12, 15, 800, "spell", 1.5, 20, 1, "Unleashes a burst of shadow.", "shadow_burst",
-      '[{"type":"slow","value":25,"duration":4}]', "shadow,Frost Mist", 150, 1, 6, 1, 40, 1, null, "shadow_burst",
+      '[{"type":"slow","value":25,"duration":4}]', "shadow,Frost Mist", 150, 1, 6, 1, 40, 1, null, 100, "shadow_burst",
     ]);
 
     const row = tables.spells.find((r) => r.name === "shadow_burst")!;
@@ -551,7 +574,7 @@ describe("saving", () => {
     expect(update.sql).toBe(`UPDATE spells SET ${SPELL_COLUMNS.slice(1).map((c) => (c === "range" ? "`range` = ?" : `${c} = ?`)).join(", ")} WHERE name = ?`);
     expect(update.params).toEqual([
       30, 12, 900, "spell", 2.5, 4, 1, "Colder.", "frost_bolt", '[{"type":"slow","value":40,"duration":3,"target_particles":"Frost Mist"}]',
-      null, 90, 0, 0, 0, 60, 0, null, "frost_bolt",
+      null, 90, 0, 0, 0, 60, 0, null, 100, "frost_bolt",
     ]);
 
     const cached = (cache.get("spells") as SpellData[]).find((s) => s.name === "frost_bolt")!;
@@ -685,7 +708,7 @@ describe("saving", () => {
 
   test("the statement that inserts refuses a second row by itself", async () => {
     // What a second server process sharing the database would do in the gap between check and write.
-    const params = ["dupe", 1, 0, 0, "spell", 0, 0, 0, "", null, "[]", null, null, 0, 0, 0, 0, 0, null, "dupe"];
+    const params = ["dupe", 1, 0, 0, "spell", 0, 0, 0, "", null, "[]", null, null, 0, 0, 0, 0, 0, null, 100, "dupe"];
     const sql = `INSERT INTO spells (${SPELL_COLUMNS.map((c) => (c === "range" ? "`range`" : c)).join(", ")}) SELECT * FROM (SELECT ${SPELL_COLUMNS.map((_, i) => `? AS c${i}`).join(", ")}) AS incoming WHERE NOT EXISTS (SELECT 1 FROM spells WHERE name = ?)`;
     await run(sql, params);
     await run(sql, params);
@@ -993,7 +1016,7 @@ describe("editor packets", () => {
     expect((result.data as any).spells).toBeUndefined();
     expect(result.data.types).toEqual(["spell"]);
     expect(result.data.effectTypes).toBe(editor.EFFECT_TYPES);
-    expect(Object.keys(result.data.numbers)).toEqual(["damage", "mana", "range", "cast_time", "cooldown", "aoe_radius", "ground_duration", "charge_distance"]);
+    expect(Object.keys(result.data.numbers)).toEqual(["damage", "mana", "range", "cast_time", "cooldown", "aoe_radius", "ground_duration", "charge_distance", "player_strength"]);
     // A particle whose name could not sit in a comma-separated list is not offered.
     expect(result.data.particles).toEqual(["Frost Mist", "shadow"]);
   });
@@ -1002,7 +1025,7 @@ describe("editor packets", () => {
     const result = await editor.handleEditorPacket(ADMIN, "SPELL_EDITOR_LIST", null);
     expect(result.kind).toBe("data");
     expect(reads()).toEqual([]);
-    expect(sqls().filter((sql) => /^SELECT \w+ FROM spells LIMIT 1$/.test(sql))).toHaveLength(6);
+    expect(sqls().filter((sql) => /^SELECT \w+ FROM spells LIMIT 1$/.test(sql))).toHaveLength(7);
   });
 
   test("an empty search lists every spell, and plugin spells are marked", async () => {

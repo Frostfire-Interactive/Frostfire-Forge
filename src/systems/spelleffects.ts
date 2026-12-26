@@ -8,11 +8,16 @@ import { listener } from "../modules/event_bus";
 import { Events, PlayerEffectRemovedEvent, PlayerVanishEvent, PlayerAbsorbtionEvent, PlayerEffectEvent } from "./events";
 import { ghosts } from "../cluster/ghosts";
 import { inParty as inPartyList } from "../socket/partystate.ts";
+import { bodyOfEffect, type Body } from "./bodylook";
+import { modifierHarms } from "./modifierstats";
+import { addModifier, carriedBy, clearModifiers, endModifier, modifierFactor, modifierFlag } from "./modifiers";
+import { setting } from "./gamesettings/store";
 
 type BroadcastStatsFn = (player: any) => void;
 type BroadcastEffectsFn = (player: any) => void;
 
-type SpellEffectResult = { absorb?: number };
+/** `blocked`: the target was immune, so nothing happened to them. */
+type SpellEffectResult = { absorb?: number; blocked?: boolean };
 
 type SpellEffectHandler = (params: {
   caster: any;
@@ -32,10 +37,15 @@ interface BarrierInstance {
   token: number;
   particles: Particle[] | null;
   icon: string | null;
+  /** What happens once damage has used it up ("on_break" effects). */
+  breaks?: SpellEffect[];
+  /** The share of what it takes that goes back to the attacker, in percent. */
+  returns?: number;
 }
 
-// Lightweight visual-only effect (no gameplay impact, just particles)
+// Lightweight visual-only effect (no gameplay impact, just particles and a changed body)
 interface VisualEffectInstance {
+  body: Body | null;
   id: string;
   spell: string;
   duration: number;
@@ -52,7 +62,9 @@ export function registerSpellEffect(type: string, handler: SpellEffectHandler) {
 }
 
 // Effect types that are harmful and may only be cast on hostile targets
-const hostileEffectTypes = new Set<string>(["damage_over_time", "interrupt", "stun", "slow"]);
+const hostileEffectTypes = new Set<string>([
+  "damage_over_time", "interrupt", "stun", "slow", "chain", "strikes", "spread_dots", "detonate", "echo", "push",
+]);
 
 export function registerHostileEffectType(type: string) {
   hostileEffectTypes.add(type);
@@ -60,8 +72,20 @@ export function registerHostileEffectType(type: string) {
 
 export function spellHasHostileEffects(spell: SpellData): boolean {
   if (!spell || !Array.isArray(spell.effects)) return false;
-  return spell.effects.some((e) => e && hostileEffectTypes.has(e.type));
+  // (the strikes of a spell that heals are heals)
+  const heals = Number(spell.damage) < 0;
+  return spell.effects.some((e) => isHostileEffect(e) && !(heals && e.type === "strikes"));
 }
+
+/** Whether an effect harms who it is put on: by its type, and a change of a stat by which way it goes. */
+export const isHostileEffect = (effect: any): boolean =>
+  !!effect && (effect.type === "modifier" ? !effect.who && modifierHarms(effect.stat, effect.value)
+    // (made ready against one target: the spell marks an enemy)
+    : effect.type === "ready_spell" ? effect.same_target === true
+    // (nobody steps behind a friend, or into their place)
+    // (what lasts longer for the good of its target)
+    : effect.type === "extend" ? effect.what !== "hot"
+    : effect.type === "step" ? effect.to === "behind" || effect.to === "swap" : hostileEffectTypes.has(effect.type));
 
 // Additional buff/debuff bar payload sources (e.g. DoTs) merged into getEffectsPayload
 type EffectsPayloadProvider = (player: any) => any[];
@@ -181,7 +205,11 @@ export function broadcastEffectsUpdate(player: any) {
   if (!player.remote && !player.isVanished) ghosts.relay("player", String(player.id), packets, false);
 }
 
-export function consumeBarrier(player: any, damage: number): number {
+/** Told of a shield that damage used up and that something was to come of; set by the socket side. */
+let onBarrierBroken: ((player: any, barrier: { spell: string; breaks: SpellEffect[] }) => void) | null = null;
+export const setOnBarrierBroken = (fn: typeof onBarrierBroken): void => { onBarrierBroken = fn; };
+
+export function consumeBarrier(player: any, damage: number, onReturn?: (amount: number, spell: string) => void): number {
   if (!player?.stats || damage <= 0) return 0;
   const list = getBarriers(player);
   if (list.length === 0) {
@@ -198,8 +226,15 @@ export function consumeBarrier(player: any, damage: number): number {
     b.amount -= take;
     remaining -= take;
     absorbed += take;
+    if (b.returns && take > 0) onReturn?.((take * b.returns) / 100, b.spell);
   }
   player.barriers = list.filter((b) => b.amount > 0);
+  for (const b of list) {
+    if (b.amount > 0 || !b.breaks?.length) continue;
+    // Once the hit that broke it has landed.
+    const { spell, breaks } = b;
+    setImmediate(() => onBarrierBroken?.(player, { spell, breaks }));
+  }
   recomputeAbsorbtion(player);
   return absorbed;
 }
@@ -236,9 +271,11 @@ async function applyVisualEffect(
     existing.expiresAt = expiresAt;
     existing.token = token;
     existing.particles = particles;
+    existing.body = bodyOfEffect(resolveParticles);
     existing.icon = iconUrl;
   } else {
     list.push({
+      body: bodyOfEffect(resolveParticles),
       id: `visual:${spellName}`,
       spell: spellName,
       duration: durationSec,
@@ -282,6 +319,20 @@ export function isStunned(player: any, now: number = Date.now()): boolean {
   return !!player?.stunnedUntil && player.stunnedUntil > now;
 }
 
+/** What a stun leaves on a player, under the changed stats: it is saved, handed over and ended with them. */
+const STUN_IMMUNITY = "stun_immunity";
+/** The buff bar shows it once the stun is over. */
+export const hiddenWhileStunned = (player: any, id: string, now: number): boolean => id === `modifier:${STUN_IMMUNITY}` && isStunned(player, now);
+
+/** "Immune" over a player, for them and for whoever tried. */
+function showImmune(caster: any, target: any): void {
+  const packets = packetManager.creatureCombatText({ creatureId: 0, targetId: target.id, sourceId: caster?.id ?? "", kind: "immune", amount: 0 });
+  for (const who of new Set([caster, target])) {
+    if (who?.wt?.readyState !== 1) continue;
+    try { packets.forEach((pk: any) => who.wt.send(pk)); } catch (e) { log.error(`Failed to show an immunity: ${e}`); }
+  }
+}
+
 type StunMovementHandler = (target: any) => void | Promise<void>;
 let stunMovementHandler: StunMovementHandler | null = null;
 export function setStunMovementHandler(fn: StunMovementHandler) {
@@ -292,6 +343,13 @@ registerSpellEffect("stun", async ({ caster, target, spell, effect, broadcastEff
   if (!target?.stats) return;
   const durationSec = effect.duration && effect.duration > 0 ? effect.duration : 0;
   if (durationSec <= 0) return;
+  if (modifierFlag(target, "no_stun")) {
+    showImmune(caster, target);
+    return { blocked: true };
+  }
+  // From the first moment of a stun on, so that no other one can make it longer or follow at once.
+  const immuneSec = setting("stunImmunitySeconds");
+  if (immuneSec > 0) addModifier(target, STUN_IMMUNITY, { stat: "no_stun", value: 1, seconds: durationSec + immuneSec }, { icon: getSpriteUrl(spell?.icon), particles: null });
 
   const spellName = spell?.name || "stun";
   const id = `stun:${spellName}`;
@@ -328,7 +386,7 @@ registerSpellEffect("stun", async ({ caster, target, spell, effect, broadcastEff
 
   listener.emit(Events.PLAYER_STUNNED, { caster: caster || target, target, spellName, duration: durationSec });
 
-  if (target.casting && target.interruptableSpell) {
+  if (canInterrupt(target)) {
     listener.emit(Events.SPELL_INTERRUPTED, { player: target });
   }
 
@@ -341,23 +399,77 @@ registerSpellEffect("stun", async ({ caster, target, spell, effect, broadcastEff
 
   setTimeout(() => {
     const fresh = playerCache.get(target.id);
-    if (!fresh) return;
-    const arr = getStuns(fresh);
-    const idx = arr.findIndex((s) => s.id === id && s.token === token);
-    if (idx === -1) return;
-    arr.splice(idx, 1);
-    fresh.stunnedUntil = arr.length > 0 ? Math.max(...arr.map((s) => s.expiresAt)) : 0;
-    listener.emit(Events.PLAYER_DEBUFF_REMOVED, { player: fresh, effectId: id, effectType: "stun", spellName } as PlayerEffectRemovedEvent);
-    // Update lockout to match remaining stun time, or clear it
-    if (fresh.wt?.readyState === 1) {
-      try {
-        const remaining = fresh.stunnedUntil ? Math.max(0, Math.ceil((fresh.stunnedUntil - Date.now()) / 1000)) : 0;
-        packetManager.spellLockout({ duration: remaining }).forEach((pk: any) => fresh.wt.send(pk));
-      } catch (e) { /* ignore */ }
-    }
-    broadcastEffects(fresh);
+    if (fresh && dropStun(fresh, id, token)) broadcastEffects(fresh);
   }, durationSec * 1000);
 });
+
+/** Takes a stun off (the one `token` started, when given), and what it held with it. */
+function dropStun(player: any, id: string, token?: number): boolean {
+  const arr = getStuns(player);
+  const idx = arr.findIndex((s) => s.id === id && (token === undefined || s.token === token));
+  if (idx === -1) return false;
+  const [gone] = arr.splice(idx, 1);
+  player.stunnedUntil = arr.length > 0 ? Math.max(...arr.map((s) => s.expiresAt)) : 0;
+  listener.emit(Events.PLAYER_DEBUFF_REMOVED, { player, effectId: id, effectType: "stun", spellName: gone!.spell } as PlayerEffectRemovedEvent);
+  // Update lockout to match remaining stun time, or clear it
+  if (player.wt?.readyState === 1) {
+    try {
+      const remaining = player.stunnedUntil ? Math.max(0, Math.ceil((player.stunnedUntil - Date.now()) / 1000)) : 0;
+      packetManager.spellLockout({ duration: remaining }).forEach((pk: any) => player.wt.send(pk));
+    } catch (e) { /* ignore */ }
+  }
+  return true;
+}
+
+function dropSlow(player: any, id: string, token?: number): boolean {
+  const arr = getSlows(player);
+  const idx = arr.findIndex((s) => s.id === id && (token === undefined || s.token === token));
+  if (idx === -1) return false;
+  const [gone] = arr.splice(idx, 1);
+  const strongest = arr.length > 0 ? Math.max(...arr.map((s) => s.slowPercent)) : 0;
+  player.slowPercent = strongest;
+  player.slowMultiplier = 1 - strongest / 100;
+  listener.emit(Events.PLAYER_DEBUFF_REMOVED, { player, effectId: id, effectType: "slow", spellName: gone!.spell } as PlayerEffectRemovedEvent);
+  return true;
+}
+
+/** Harmful effects taken off before their time. Whoever calls shows the change. */
+export const dropDebuff = {
+  list: (player: any, kind: "stun" | "slow"): { id: string; expiresAt: number }[] => [...(kind === "stun" ? getStuns(player) : getSlows(player))],
+  one: (player: any, kind: "stun" | "slow", id: string): boolean => (kind === "stun" ? dropStun(player, id) : dropSlow(player, id)),
+  all: (player: any, kind: "stun" | "slow"): boolean => dropDebuff.list(player, kind).filter((e) => dropDebuff.one(player, kind, e.id)).length > 0,
+};
+
+/** Slows of these spells on a player last `ms` longer. Whoever calls shows the change. */
+export function extendSlows(player: any, spells: ReadonlySet<string>, ms: number, now: number = Date.now()): boolean {
+  const theirs = getSlows(player).filter((s) => s.expiresAt > now && spells.has(String(s.spell).toLowerCase()));
+  for (const s of theirs) Object.assign(s, { expiresAt: s.expiresAt + ms, token: ++slowToken });
+  endLater(String(player.id), theirs.map((s) => ({ ...s })), dropSlow);
+  return theirs.length > 0;
+}
+
+/** The look a spell gives a player lasts `ms` longer. Whoever calls shows the change. */
+export function extendVisual(player: any, spell: string, ms: number, now: number = Date.now()): void {
+  const look = getVisuals(player).find((v) => v.expiresAt > now && String(v.spell).toLowerCase() === spell.toLowerCase());
+  if (!look) return;
+  look.expiresAt += ms;
+  look.token = ++visualToken;
+  endLater(String(player.id), [{ ...look }], (fresh, id, token) => {
+    const at = getVisuals(fresh).findIndex((v) => v.id === id && v.token === token);
+    if (at !== -1) getVisuals(fresh).splice(at, 1);
+    return at !== -1;
+  });
+}
+
+/** Effects brought back at a login or taken over from another node have no timer of their own: this ends them. */
+function endLater(playerId: string, entries: Array<any>, drop: (player: any, id: string, token?: number) => boolean): void {
+  for (const e of entries) {
+    setTimeout(() => {
+      const fresh = playerCache.get(playerId);
+      if (fresh && drop(fresh, e.id, e.token)) broadcastEffectsUpdate(fresh);
+    }, Math.max(0, e.expiresAt - Date.now()));
+  }
+}
 
 // Stun payload provider: shows active stuns as debuffs in the EFFECTS packet
 registerEffectsPayloadProvider((player: any) => {
@@ -388,7 +500,9 @@ export function setStunsForPlayer(playerId: string, stuns: Array<any>) {
   if (stuns.length === 0) {
     playerStuns.delete(playerId);
   } else {
+    for (const s of stuns) s.token = ++stunToken;
     playerStuns.set(playerId, stuns);
+    endLater(playerId, stuns, dropStun);
   }
 }
 
@@ -402,7 +516,7 @@ function getVanishes(player: any) {
 }
 
 registerSpellEffect("vanish", async ({ target, spell, effect, broadcastEffects }) => {
-  if (!target?.stats) return;
+  if (!target?.stats || modifierFlag(target, "no_hide")) return;
   const durationSec = effect.duration ? Number(effect.duration) : 0;
   const isPermanent = durationSec <= 0;
 
@@ -496,24 +610,7 @@ export function cancelEffect(player: any, effectId: string): boolean {
   const vIdx = visuals.findIndex((v) => v.id === effectId);
   if (vIdx !== -1) { visuals.splice(vIdx, 1); removed = true; }
 
-  // Stuns
-  const stuns = getStuns(player);
-  const sIdx = stuns.findIndex((s) => s.id === effectId);
-  if (sIdx !== -1) {
-    stuns.splice(sIdx, 1);
-    player.stunnedUntil = stuns.length > 0 ? Math.max(...stuns.map((s) => s.expiresAt)) : 0;
-    removed = true;
-  }
-
-  // Slows
-  const slows = getSlows(player);
-  const slIdx = slows.findIndex((s) => s.id === effectId);
-  if (slIdx !== -1) {
-    slows.splice(slIdx, 1);
-    if (slows.length === 0) { player.slowPercent = 0; player.slowMultiplier = 1; }
-    else { const strongest = Math.max(...slows.map((s) => s.slowPercent)); player.slowPercent = strongest; player.slowMultiplier = 1 - strongest / 100; }
-    removed = true;
-  }
+  if (dropStun(player, effectId) || dropSlow(player, effectId) || endModifier(player, effectId)) removed = true;
 
   // Vanishes
   const vanishes = getVanishes(player);
@@ -529,6 +626,11 @@ export function cancelEffect(player: any, effectId: string): boolean {
     removed = true;
   }
 
+  // What the spell only showed goes with what it did.
+  if (removed) {
+    const spell = effectId.slice(effectId.indexOf(":") + 1);
+    player.visualEffects = visuals.filter((v) => v.spell !== spell);
+  }
   return removed;
 }
 
@@ -542,13 +644,16 @@ function getSlows(player: any) {
 }
 
 registerSpellEffect("slow", async ({ target, spell, effect, broadcastEffects }) => {
-  if (!target?.stats) return;
+  if (!target?.stats || modifierFlag(target, "no_slow")) return;
   const durationSec = effect.duration && effect.duration > 0 ? effect.duration : 0;
-  const slowPercent = Math.min(99, Math.max(1, Math.floor(Number(effect.value) || 1)));
+  const slowPercent = Math.min(99, Math.floor((Number(effect.value) || 1) * modifierFactor(target, "slow_taken")));
+  if (slowPercent < 1) return;
   if (durationSec <= 0) return;
 
   const spellName = spell?.name || "slow";
   const id = `slow:${spellName}`;
+  // (one that adds up starts from what is there)
+  const had = Number(effect.most) > 0 ? getSlows(target).find((s) => s.id === id && s.expiresAt > Date.now())?.slowPercent ?? 0 : 0;
   const token = ++slowToken;
   const expiresAt = Date.now() + durationSec * 1000;
   const particles = effect.target_particles ? await resolveParticleNames(effect.target_particles) : null;
@@ -557,7 +662,7 @@ registerSpellEffect("slow", async ({ target, spell, effect, broadcastEffects }) 
   const existing = list.find((s) => s.id === id);
   if (existing) {
     existing.duration = durationSec;
-    existing.slowPercent = slowPercent;
+    existing.slowPercent = had > 0 ? Math.max(had, Math.min(Number(effect.most), had + slowPercent)) : slowPercent;
     existing.expiresAt = expiresAt;
     existing.token = token;
     if (particles) existing.particles = particles;
@@ -575,21 +680,7 @@ registerSpellEffect("slow", async ({ target, spell, effect, broadcastEffects }) 
 
   setTimeout(() => {
     const fresh = playerCache.get(target.id);
-    if (!fresh) return;
-    const arr = getSlows(fresh);
-    const idx = arr.findIndex((s) => s.id === id && s.token === token);
-    if (idx === -1) return;
-    arr.splice(idx, 1);
-    if (arr.length === 0) {
-      fresh.slowPercent = 0;
-      fresh.slowMultiplier = 1;
-    } else {
-      const strongest2 = Math.max(...arr.map((s) => s.slowPercent));
-      fresh.slowPercent = strongest2;
-      fresh.slowMultiplier = 1 - strongest2 / 100;
-    }
-    listener.emit(Events.PLAYER_DEBUFF_REMOVED, { player: fresh, effectId: id, effectType: "slow", spellName } as PlayerEffectRemovedEvent);
-    broadcastEffects(fresh);
+    if (fresh && dropSlow(fresh, id, token)) broadcastEffects(fresh);
   }, durationSec * 1000);
 });
 
@@ -622,7 +713,9 @@ export function setSlowsForPlayer(playerId: string, slows: Array<any>) {
   if (slows.length === 0) {
     playerSlows.delete(playerId);
   } else {
+    for (const s of slows) s.token = ++slowToken;
     playerSlows.set(playerId, slows);
+    endLater(playerId, slows, dropSlow);
   }
 }
 
@@ -637,13 +730,14 @@ registerEffectsPayloadProvider((player: any) => {
       remaining: Math.max(0, Math.ceil((v.expiresAt - now) / 1000)),
       icon: v.icon || null,
       particles: v.particles || null,
+      ...(v.body ? { body: v.body } : {}),
       isVisual: true,
     }));
 });
 
 let barrierToken = 0;
 
-async function applyBarrier(
+export async function applyBarrier(
   player: any,
   spell: SpellData,
   amount: number,
@@ -661,6 +755,9 @@ async function applyBarrier(
     ? spell.effects.find((e: SpellEffect) => e.type === "absorbtion")
     : null;
   const resolvedParticles = await resolveParticleNames(effect?.target_particles);
+  const broken = (Array.isArray(spell?.effects) ? spell.effects : []).filter((e) => e?.type === "on_break");
+  const breaks = broken.length ? broken : undefined;
+  const returns = (Array.isArray(spell?.effects) ? spell.effects : []).reduce((sum, e) => sum + (e?.type === "returns" ? Number(e.value) || 0 : 0), 0) || undefined;
 
   const list = getBarriers(player);
   const token = ++barrierToken;
@@ -675,8 +772,10 @@ async function applyBarrier(
     existing.token = token;
     existing.particles = resolvedParticles;
     existing.icon = getSpriteUrl(spell.icon);
+    existing.breaks = breaks;
+    existing.returns = returns;
   } else {
-    list.push({ id: spellName, spell: spellName, amount: cappedAmount, duration: durationSec, expiresAt, token, particles: resolvedParticles, icon: getSpriteUrl(spell.icon) });
+    list.push({ id: spellName, spell: spellName, amount: cappedAmount, duration: durationSec, expiresAt, token, particles: resolvedParticles, icon: getSpriteUrl(spell.icon), ...(breaks ? { breaks } : {}), ...(returns ? { returns } : {}) });
   }
 
   recomputeAbsorbtion(player);
@@ -703,6 +802,13 @@ async function applyBarrier(
   }
 }
 
+/** Told of a spell whose effects are put on a player; set by spellextras.ts. */
+let onPutOn: ((caster: any, target: any, spell: SpellData) => void) | null = null;
+export const setOnPutOn = (fn: typeof onPutOn): void => { onPutOn = fn; };
+
+/** Whether a stun or an interrupt ends what a player is casting: a spell they walk with as well, though no step ends that one. */
+export const canInterrupt = (player: any): boolean => !!player?.casting && (!!player.interruptableSpell || (player.walkingCastId !== undefined && player.walkingCastId === player.castId));
+
 export async function applySpellEffects(
   spell: SpellData,
   caster: any,
@@ -712,8 +818,16 @@ export async function applySpellEffects(
 ): Promise<SpellEffectResult> {
   const result: SpellEffectResult = {};
   if (!spell || !Array.isArray(spell.effects) || spell.effects.length === 0) return result;
-  for (const effect of spell.effects) {
-    if (!effect || !effect.type) continue;
+  onPutOn?.(caster, target, spell);
+  // The next harm on who is ready for it is shorter: once, whatever the spell leaves.
+  const ready = spellHasHostileEffects(spell) ? carriedBy(target, "shorter_next")[0] : undefined;
+  if (ready) endModifier(target, ready.on.id);
+  const lasts = ready ? Math.max(0, 1 - ready.carried.value / 100) : 1;
+  // (a heal in need may be used up at once, and ends what the spell gives for carrying it: that has to be there)
+  const inTurn = [...spell.effects].sort((a, b) => Number(a?.type === "heal_below") - Number(b?.type === "heal_below"));
+  for (const given of inTurn) {
+    if (!given || !given.type) continue;
+    const effect = lasts !== 1 && Number(given.duration) > 0 && isHostileEffect(given) ? { ...given, duration: Number(given.duration) * lasts } : given;
     const handler = handlers[effect.type];
     if (!handler) continue;
     try {
@@ -721,7 +835,9 @@ export async function applySpellEffects(
       if (r && typeof r.absorb === "number") {
         result.absorb = (result.absorb || 0) + r.absorb;
       }
-      if (hostileEffectTypes.has(effect.type)) {
+      // (what an immune target shrugged off was never put on them)
+      if (r?.blocked) continue;
+      if (isHostileEffect(effect)) {
         listener.emit(Events.PLAYER_DEBUFF_ADDED, { caster: caster || target, target, spellName: spell?.name || "", effectType: effect.type, effect } as PlayerEffectEvent);
       } else {
         listener.emit(Events.PLAYER_BUFF_ADDED, { caster: caster || target, target, spellName: spell?.name || "", effectType: effect.type, effect } as PlayerEffectEvent);
@@ -735,7 +851,7 @@ export async function applySpellEffects(
 
 registerSpellEffect("absorbtion", ({ caster, target, spell, effect, broadcastStats, broadcastEffects }) => {
   if (!target?.stats) return;
-  const value = Number(effect.value) || 0;
+  const value = Math.floor((Number(effect.value) || 0) * (effect.power ?? 1));
   if (value <= 0) return;
 
   const durationSec = effect.duration && effect.duration > 0 ? effect.duration : 0;
@@ -744,4 +860,4 @@ registerSpellEffect("absorbtion", ({ caster, target, spell, effect, broadcastSta
   return { absorb: value };
 });
 
-export default { registerSpellEffect, applySpellEffects, consumeBarrier, clearBarriers, clearStuns, clearSlows, clearVanishes, cancelEffect, setVanishRemovedHandler, getVanishedEffectId, getEffectsPayload, registerEffectsPayloadProvider, registerHostileEffectType, spellHasHostileEffects, broadcastEffectsUpdate, isStunned, setStunMovementHandler };
+export default { canInterrupt, clearModifiers, registerSpellEffect, applySpellEffects, consumeBarrier, clearBarriers, clearStuns, clearSlows, clearVanishes, cancelEffect, setVanishRemovedHandler, getVanishedEffectId, getEffectsPayload, registerEffectsPayloadProvider, registerHostileEffectType, spellHasHostileEffects, broadcastEffectsUpdate, isStunned, setStunMovementHandler };

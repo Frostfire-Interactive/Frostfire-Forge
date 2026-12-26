@@ -20,8 +20,8 @@ const PLAYER_DEPTH = 20;
 const SWEEP_PX = 8;
 
 type Point = { x: number; y: number };
-/** Where a stone stands: its middle, and its foot (the ground line it stands on). */
-export type StoneAt = { x: number; foot: number };
+/** Where a stone stands: its middle, and its foot (the ground line it stands on). `half`, `deep`: the size of one that is not a summoning stone. */
+export type StoneAt = { x: number; foot: number; half?: number; deep?: number };
 
 /** Where a map's stones stand. */
 export function stonesAt(stones: readonly Pick<SummoningStoneObject, "position">[]): StoneAt[] {
@@ -29,8 +29,9 @@ export function stonesAt(stones: readonly Pick<SummoningStoneObject, "position">
 }
 
 function onStone(stone: StoneAt, at: Point): boolean {
-    return at.x + PLAYER_HALF_WIDTH > stone.x - STONE_HALF_WIDTH && at.x - PLAYER_HALF_WIDTH < stone.x + STONE_HALF_WIDTH
-        && at.y + PLAYER_DEPTH > stone.foot - STONE_LIFT - STONE_DEPTH && at.y < stone.foot - STONE_LIFT;
+    const half = stone.half ?? STONE_HALF_WIDTH, deep = stone.deep ?? STONE_DEPTH;
+    return at.x + PLAYER_HALF_WIDTH > stone.x - half && at.x - PLAYER_HALF_WIDTH < stone.x + half
+        && at.y + PLAYER_DEPTH > stone.foot - STONE_LIFT - deep && at.y < stone.foot - STONE_LIFT;
 }
 
 /**

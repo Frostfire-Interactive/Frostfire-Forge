@@ -3,6 +3,7 @@ import layerManager from "../services/layermanager";
 import playerCache from "../services/playermanager";
 import { isHeld } from "../systems/cutsceneheld";
 import { spellHasHostileEffects } from "../systems/spelleffects";
+import { withPowers } from "../systems/spellpower";
 import { onApplyEffect, sendEffect, type EffectResult } from "./effects";
 import { bareMap, mirrorOwner, mirrorPlayers } from "./mirrors";
 
@@ -143,6 +144,7 @@ onApplyEffect("player_hit", async (target, hit: PlayerHit, from): Promise<Effect
   if (hit.spell != null) {
     spell = localSpell(hit.spell) ?? null;
     if (!spell) return { outcome: "refused", reason: "spell" };
+    spell = withPowers(spell, hit.spell);
   }
   const local = playerCache.get(String(target));
   const far = reachRefusal(known, local, hit, spell);

@@ -4,17 +4,28 @@ import { canProximityAggro, MAX_AGGRO_RADIUS_YD } from "./aggro";
 import {
   applyCastLockout,
   applyDot,
+  applyModifier,
   applySlow,
   applyStun,
   applyVisual,
+  auraFactor,
   clearAuras,
   collectDotTicks,
+  copyDot,
   DEFAULT_LOCKOUT_MS,
+  dispel,
+  extendAuras,
+  holdDots,
   hasAuras,
   isCastLockedOut,
+  isRooted,
   isStunned,
+  showTie,
   slowMultiplier,
+  takeDots,
+  type CreatureDot,
 } from "./auras";
+import { hasFlag, modifierHarms, momentOf } from "../modifierstats";
 import { tickCreature } from "./ai";
 import {
   CreatureFlags,
@@ -93,8 +104,19 @@ export type CastTarget = CreatureCast["target"];
 /** Spell crit chance and multiplier for creature casts. */
 const CREATURE_SPELL_CRIT_PCT = 5;
 const SPELL_CRIT_MULTIPLIER = 1.5;
+/** The most of a hit armor takes away, in percent. */
+const MOST_ARMOR = 75;
+/** What a reduced chance to hit adds to a creature's misses, in percent. */
+export const missesMore = (creature: CreatureInstance, now: number): number => Math.max(0, 100 * (1 - auraFactor(creature.auras, "hit_chance", now)));
 /** An ability's strength as a factor of its spell's own; one without a strength uses the spell as it is. */
 const powerOf = (ability: CreatureAbility | undefined): number => Math.max(0, Number(ability?.damage_pct ?? 100) || 0) / 100;
+/** Effects of a spell that make it one that harms (spelleffects.ts knows them for players). */
+const HARMING: ReadonlySet<string> = new Set(["damage_over_time", "stun", "slow", "interrupt", "taunt", "push", "link", "debt", "carrier", "hasten_dots", "dispel", "command_minions", "strikes_with", "later", "flee", "keeps_dots", "bottles_dots", "minions_leap"]);
+/** A push is walked in steps this long, and a pull ends this far from who pulls. */
+const PUSH_STEP_PX = 8;
+const PULL_STOP_PX = 40;
+/** What a creature's damage is multiplied by: its dungeon's difficulty, and what runs on it. */
+export const damageFactor = (creature: CreatureInstance, now: number = Date.now()): number => (creature.damageMult ?? 1) * auraFactor(creature.auras, "damage_dealt", now);
 /** A finishing cast still lands if the target drifted up to this much past range. */
 const CAST_RANGE_TOLERANCE = 1.25;
 
@@ -162,6 +184,16 @@ export interface CombatWorld {
   abilities(templateId: number): CreatureAbility[];
   /** Run engine spell effects (DoT, stun, slow...) from a creature on a player. */
   applySpellEffectsToPlayer(creature: CreatureInstance, playerId: string, spell: SpellData): void;
+  /** Whether something keeps it from targeting a player it could reach. */
+  canTarget?(creature: CreatureInstance, player: PlayerUnit): boolean;
+  /** Whether a player refuses the harmful spell that comes at them now, which uses that up. */
+  refusesSpell?(playerId: string): boolean;
+  /** Whether ground that burns does nothing to a player. */
+  offGround?(playerId: string): boolean;
+  /** A player's spell interrupted its cast. */
+  onInterrupted?(creature: CreatureInstance, sourceId: string, spellName: string): void;
+  /** It begins to cast, or casts at once. */
+  onCasts?(creature: CreatureInstance): void;
   onCastStart(creature: CreatureInstance): void;
   /** Run a callback after a delay (projectile flight). Without it, spells land instantly. */
   later?(ms: number, fn: () => void): void;
@@ -171,6 +203,27 @@ export interface CombatWorld {
   /** Ground that burns, told again at each of its ticks; `over` when it is gone. */
   onBurningGround?(creature: CreatureInstance, ground: BurningGround, over: boolean): void;
   onAurasChanged(creature: CreatureInstance): void;
+  /** What a player's damage over time is multiplied by on this creature now, and that a tick of it landed. */
+  periodicFactor?(creature: CreatureInstance, casterId: string): number;
+  onPeriodic?(creature: CreatureInstance, casterId: string, dealt: number, spellName: string): void;
+  /** A player's damage over time ran its whole time on it. */
+  onDotExpired?(creature: CreatureInstance, casterId: string, spellName: string): void;
+  /** Damage a player did to the creature. `passed`: a part of other damage, passed on (a link, a debt). */
+  onDealt?(creature: CreatureInstance, attackerId: string, dealt: number, passed: boolean): void;
+  /** What the threat of a player's damage is multiplied by. */
+  threatFactor?(attackerId: string): number;
+  /** How many times as fast a player's damage over time ticks on it now. */
+  dotPace?(creature: CreatureInstance, casterId: string): number;
+  /** It is dying with damage over time on it that pays its casters. */
+  onPayingDeath?(creature: CreatureInstance, dots: readonly CreatureDot[]): void;
+  /** It is dying with damage over time on it. */
+  onDottedDeath?(creature: CreatureInstance, dots: readonly CreatureDot[]): void;
+  /** The body a player left is hurt. */
+  onBodyHurt?(creature: CreatureInstance, attackerId: string, amount: number): void;
+  /** A player's minion has no health left. */
+  onMinionDown?(creature: CreatureInstance): void;
+  /** Nothing holds the creature any more: it died, or ran home. */
+  onLetGo?(creature: CreatureInstance): void;
   /** Other live creatures in this creature's link group (same layer). */
   linkedCreatures(creature: CreatureInstance): CreatureInstance[];
   /** Send a hit on a mirror to its owner. Without it (one node), a hit on a mirror is dropped. */
@@ -289,6 +342,10 @@ export class CreatureCombatSystem {
       return;
     }
     this.tryOutOfCombatAbilities(creature, template, now);
+    if (isRooted(creature.auras, now)) {
+      stop(creature);
+      return;
+    }
 
     const spawn = this.world.spawn(creature.spawnId || creature.copySpawnId || 0);
     if (!template.can_move) {
@@ -396,7 +453,7 @@ export class CreatureCombatSystem {
 
     const grid = this.world.grid(creature.map);
     const d = dist(creature.x, creature.y, victim.x, victim.y);
-    const shootFrom = yards(RANGED_ATTACK_YD) * (creature.move ? RANGED_CLOSE_SHARE : 1);
+    const shootFrom = yards(RANGED_ATTACK_YD) * Math.max(0.1, auraFactor(creature.auras, "range", now)) * (creature.move ? RANGED_CLOSE_SHARE : 1);
     const rangedOk = template.ranged && d <= shootFrom && (!grid || grid.lineOfSight(creature, victim));
     const spot = template.ranged || !grid ? victim : this.spotAround(creature, victim, grid, melee * STAND_SHARE, running);
     const inPlace = !running && dist(creature.x, creature.y, spot.x, spot.y) <= 2;
@@ -529,6 +586,13 @@ export class CreatureCombatSystem {
   private chase(creature: CreatureInstance, template: CreatureTemplate, victim: PlayerUnit, goal: Point, now: number, dtMs: number): void {
     const combat = creature.combat;
     const entry = combat.threat.get(victim.id)!;
+    // Held to the spot, it waits: that is not the same as having no way there.
+    if (isRooted(creature.auras, now)) {
+      stop(creature);
+      entry.unreachableSince = null;
+      creature.dir = directionFor(victim.x - creature.x, victim.y - creature.y, creature.dir);
+      return;
+    }
     const grid = this.world.grid(creature.map);
     if (!grid) {
       entry.unreachableSince ??= now;
@@ -601,10 +665,25 @@ export class CreatureCombatSystem {
     if (template.stance !== "passive") this.callForHelp(creature, template, now);
   }
 
+  /** Makes a creature run from somebody for a time, whatever its health. */
+  private scare(creature: CreatureInstance, template: CreatureTemplate, fromId: string, now: number, durationMs: number): void {
+    if (!(durationMs > 0) || creature.owner) return;
+    this.cancelCast(creature, "interrupted");
+    if (creature.state !== AIState.COMBAT && creature.state !== AIState.FLEEING) this.enterCombat(creature, now);
+    creature.state = AIState.FLEEING;
+    creature.combat.fleeUntil = now + durationMs;
+    creature.combat.scaredUntil = now + durationMs;
+    creature.combat.fleeFromId = fromId;
+    this.active.add(creature.id);
+    stop(creature);
+    this.pickFleeDestination(creature, template, 1);
+    this.world.onStateChanged(creature);
+  }
+
   private pickFleeDestination(creature: CreatureInstance, template: CreatureTemplate, speedMult: number): void {
     const grid = this.world.grid(creature.map);
     // A passive creature that is hit stays out of the fight, but runs only once it is low enough to flee.
-    if (!grid || !lowEnoughToFlee(creature, template)) return;
+    if (!grid || (!lowEnoughToFlee(creature, template) && !((creature.combat.scaredUntil ?? 0) > 0))) return;
     const from = creature.combat.fleeFromId ? this.world.getPlayer(creature.combat.fleeFromId) : null;
     const r = this.world.rng;
     const baseAngle = from ? Math.atan2(creature.y - from.y, creature.x - from.x) : r() * Math.PI * 2;
@@ -621,6 +700,7 @@ export class CreatureCombatSystem {
     const grid = this.world.grid(creature.map);
     if (now >= creature.combat.fleeUntil) {
       stop(creature);
+      creature.combat.scaredUntil = 0;
       if (template.stance === "passive" || creature.combat.threat.isEmpty()) {
         this.clearThreat(creature);
         creature.state = AIState.IDLE;
@@ -633,11 +713,11 @@ export class CreatureCombatSystem {
       return;
     }
     if (!grid) return;
-    if (isStunned(creature.auras, now)) {
+    if (isStunned(creature.auras, now) || isRooted(creature.auras, now)) {
       stop(creature);
       return;
     }
-    const speedMult = template.stance === "passive" ? 1 : LOW_HP_FLEE_SPEED_MULT;
+    const speedMult = template.stance === "passive" || (creature.combat.scaredUntil ?? 0) > now ? 1 : LOW_HP_FLEE_SPEED_MULT;
     if (!creature.move) this.pickFleeDestination(creature, template, speedMult);
     if (creature.move) {
       creature.move.speed = speedPxPerSec(template.move_speed_run) * speedMult * slowMultiplier(creature.auras, now);
@@ -653,6 +733,7 @@ export class CreatureCombatSystem {
       clearAuras(creature.auras);
       this.world.onAurasChanged(creature);
     }
+    this.world.onLetGo?.(creature);
     this.fireEventAbilities(creature, "on_evade", null, now);
     if (creature.combat.tapper) {
       creature.combat.tapper = null;
@@ -720,7 +801,7 @@ export class CreatureCombatSystem {
   // ------------------------------------------------------------- threat ops
 
   enterCombat(creature: CreatureInstance, now: number, social = true): void {
-    if (creature.remote) return;
+    if (creature.remote || creature.owner) return;
     if (creature.state === AIState.COMBAT || creature.state === AIState.DEAD || creature.state === AIState.EVADING) return;
     const template = this.world.template(creature.templateId);
     if (!template || template.stance === "passive") return;
@@ -751,7 +832,7 @@ export class CreatureCombatSystem {
 
   /** Whether `other` answers `source`'s call: same kind of creature, idle, same world slice, in sight. */
   canAssist(source: CreatureInstance, sourceTemplate: CreatureTemplate, other: CreatureInstance): boolean {
-    if (other.id === source.id || !this.isIdle(other)) return false;
+    if (other.id === source.id || other.owner || !this.isIdle(other)) return false;
     if (other.map !== source.map || other.layerId !== source.layerId) return false;
     const otherTemplate = this.world.template(other.templateId);
     if (!otherTemplate || otherTemplate.stance === "passive") return false;
@@ -799,7 +880,8 @@ export class CreatureCombatSystem {
   }
 
   addThreat(creature: CreatureInstance, unitId: string, amount: number, now: number): void {
-    if (creature.remote) return;
+    // (a minion attacks what its owner does)
+    if (creature.remote || creature.owner) return;
     if (creature.state === AIState.DEAD || creature.state === AIState.EVADING) return;
     creature.combat.threat.add(unitId, amount, now);
     let set = this.unitIndex.get(unitId);
@@ -849,7 +931,7 @@ export class CreatureCombatSystem {
 
   // ---------------------------------------------------------------- damage
 
-  damageCreature(creature: CreatureInstance, attackerId: string, amount: number, now: number, threatMultiplier = 1, textKind: CombatTextKind | null = null): number {
+  damageCreature(creature: CreatureInstance, attackerId: string, amount: number, now: number, threatMultiplier = 1, textKind: CombatTextKind | null = null, passed = false): number {
     if (creature.remote) {
       this.world.forwardHit?.(creature, { attackerId, amount, threatMultiplier, textKind });
       // The owner cannot mark a mirror in combat; the attacker is a player of this node.
@@ -857,7 +939,7 @@ export class CreatureCombatSystem {
       return 0;
     }
     const landed = creature.state !== AIState.DEAD && creature.state !== AIState.EVADING;
-    const dealt = this.applyDamage(creature, attackerId, amount, now, threatMultiplier);
+    const dealt = this.applyDamage(creature, attackerId, amount, now, threatMultiplier, passed);
     if (landed && textKind && dealt > 0) {
       this.world.onCombatText({ creatureId: creature.id, targetId: creatureUnitId(creature.id), sourceId: attackerId, kind: textKind, amount: dealt });
     }
@@ -871,7 +953,7 @@ export class CreatureCombatSystem {
     return { landed: true, killed: (creature.state as AIState) === AIState.DEAD };
   }
 
-  private applyDamage(creature: CreatureInstance, attackerId: string, amount: number, now: number, threatMultiplier: number): number {
+  private applyDamage(creature: CreatureInstance, attackerId: string, amount: number, now: number, threatMultiplier: number, passed: boolean): number {
     if (creature.state === AIState.DEAD) return 0;
     if (creature.state === AIState.EVADING) {
       this.world.onCombatText({ creatureId: creature.id, targetId: creatureUnitId(creature.id), sourceId: attackerId, kind: "evade", amount: 0 });
@@ -880,12 +962,31 @@ export class CreatureCombatSystem {
     const template = this.world.template(creature.templateId);
     if (!template) return 0;
 
+    amount *= auraFactor(creature.auras, "damage_taken", now);
+    if (creature.minion?.body) {
+      const taken = Math.max(0, Math.round(amount));
+      this.world.markPlayerInCombat(attackerId);
+      if (taken > 0) this.world.onBodyHurt?.(creature, attackerId, taken);
+      return taken;
+    }
+    // A creature's own armor is not counted. What takes some of it away counts as if it had the armor of the setting.
+    const worn = auraFactor(creature.auras, "armor", now);
+    if (worn !== 1) {
+      const armor = Math.min(MOST_ARMOR, setting("creatureArmor")) / 100;
+      amount *= (1 - Math.min(MOST_ARMOR / 100, armor * worn)) / (1 - armor);
+    }
     const dealt = Math.max(0, Math.min(creature.health, Math.round(amount)));
     creature.health -= dealt;
-    this.addThreat(creature, attackerId, Math.max(amount, 0) * threatMultiplier, now);
+    this.addThreat(creature, attackerId, Math.max(amount, 0) * threatMultiplier * (this.world.threatFactor?.(attackerId) ?? 1), now);
     this.tag(creature, attackerId);
     this.world.markPlayerInCombat(attackerId);
     this.world.onHealthChanged(creature);
+    if (dealt > 0) this.world.onDealt?.(creature, attackerId, dealt, passed);
+    if (creature.owner) {
+      this.world.markPlayerInCombat(creature.owner);
+      if (creature.health <= 0) this.world.onMinionDown?.(creature);
+      return dealt;
+    }
 
     if (creature.health <= 0) {
       this.die(creature, attackerId, now);
@@ -903,7 +1004,7 @@ export class CreatureCombatSystem {
 
   /** First hostile action by a player taps the creature. */
   private tag(creature: CreatureInstance, playerId: string): void {
-    if (creature.combat.tapper) return;
+    if (creature.combat.tapper || creature.owner) return;
     const tapper = this.world.getPlayer(playerId);
     if (!tapper) return;
     creature.combat.tapper = { playerId: tapper.id, username: String(tapper.username || "").toLowerCase() };
@@ -919,6 +1020,12 @@ export class CreatureCombatSystem {
     const lastVictim = creature.combat.threat.victimId ?? creature.combat.threat.top();
     creature.state = AIState.DEAD;
     this.fireEventAbilities(creature, "on_death", lastVictim, now);
+    this.passOnDots(creature, now);
+    const paying = creature.auras.dots.filter((d) => d.pays && d.expiresAt > now);
+    if (paying.length) this.world.onPayingDeath?.(creature, paying);
+    const running = creature.auras.dots.filter((d) => d.amountPerTick > 0 && d.expiresAt > now);
+    if (running.length) this.world.onDottedDeath?.(creature, running);
+    this.world.onLetGo?.(creature);
     clearAuras(creature.auras);
     this.clearThreat(creature);
     stop(creature);
@@ -967,26 +1074,166 @@ export class CreatureCombatSystem {
 
   // ------------------------------------------------------- auras and spells
 
+  /** The other creatures in the fight within `radius` of a point, on the layer of `by`, the nearest first. */
+  foesNear(by: CreatureInstance, x: number, y: number, radius: number, except: ReadonlySet<number> = new Set()): CreatureInstance[] {
+    return this.registry.queryRadius(by.map, x, y, radius)
+      .filter((c) => c.id !== by.id && !except.has(c.id) && !c.remote && !c.owner && c.layerId === by.layerId && (c.state === AIState.COMBAT || c.state === AIState.FLEEING))
+      .sort((a, b) => dist(a.x, a.y, x, y) - dist(b.x, b.y, x, y));
+  }
+
+  /** What is left of a jumping damage over time goes from the dead to the nearest in the fight, one without it before one that has it. */
+  private passOnDots(creature: CreatureInstance, now: number): void {
+    for (const dot of creature.auras.dots) {
+      if (!dot.jump || dot.amountPerTick <= 0 || dot.expiresAt <= now) continue;
+      const near = this.foesNear(creature, creature.x, creature.y, dot.jump);
+      const next = near.find((c) => !c.auras.dots.some((d) => d.id === dot.id)) ?? near[0];
+      if (next) this.giveDot(next, dot, now);
+    }
+  }
+
+  /** Takes a caster's damage over time off a creature: all of it, or that of one spell. What it was. */
+  takeDots(creature: CreatureInstance, casterId: string, spell = ""): CreatureDot[] {
+    if (creature.remote) return [];
+    const taken = takeDots(creature.auras, casterId, spell);
+    if (taken.length) this.world.onAurasChanged(creature);
+    return taken;
+  }
+
+  /** Ends what a spell uses up: the slows, the stun, or its caster's damage over time. */
+  endStates(creature: CreatureInstance, casterId: string, ended: { slow: boolean; stun: boolean; dots: boolean }): void {
+    if (creature.remote || !(ended.slow || ended.stun || ended.dots)) return;
+    if (ended.slow) creature.auras.slows.length = 0;
+    if (ended.stun) creature.auras.stunUntil = 0;
+    if (ended.dots) takeDots(creature.auras, casterId);
+    this.world.onAurasChanged(creature);
+  }
+
+  /** What a caster's spells left on a creature lasts longer (auras.ts). */
+  extend(creature: CreatureInstance, casterId: string, what: string, spells: ReadonlySet<string>, ms: number, restart: boolean, now: number, only = ""): void {
+    if (!creature.remote && extendAuras(creature.auras, casterId, what, spells, ms, restart, now, only)) this.world.onAurasChanged(creature);
+  }
+
+  /** A caster's damage over time on a creature has at least so long left. */
+  holdDots(creature: CreatureInstance, casterId: string, ms: number, now: number): void {
+    if (!creature.remote && holdDots(creature.auras, casterId, ms, now)) this.world.onAurasChanged(creature);
+  }
+
+  /** Whether a creature can be moved by a spell. */
+  canBeMoved(creature: CreatureInstance): boolean {
+    return !creature.remote && creature.state !== AIState.DEAD && !hasFlag(creature.auras.modifiers, "no_push", Date.now())
+      && !((this.world.template(creature.templateId)?.flags ?? 0) & CreatureFlags.IMMUNE_PUSH);
+  }
+
+  /** Puts a creature somewhere at once. */
+  place(creature: CreatureInstance, at: Point): void {
+    stop(creature);
+    this.registry.move(creature, at.x, at.y);
+  }
+
+  /** Shows on a creature that a spell holds it. */
+  showTie(creature: CreatureInstance, spellName: string, durationMs: number, now: number): void {
+    if (!creature.remote && showTie(creature.auras, spellName, durationMs, now)) this.world.onAurasChanged(creature);
+  }
+
+  /** Takes helpful effects off a creature. How many went. */
+  dispel(creature: CreatureInstance, count: number, now: number = Date.now()): number {
+    const gone = creature.remote ? 0 : dispel(creature.auras, count, now);
+    if (gone) this.world.onAurasChanged(creature);
+    return gone;
+  }
+
+  /** Puts a copy of a damage over time on a creature. */
+  giveDot(creature: CreatureInstance, dot: CreatureDot, now: number): void {
+    if (creature.remote || creature.state === AIState.DEAD || creature.state === AIState.EVADING) return;
+    copyDot(creature.auras, dot);
+    this.addThreat(creature, dot.casterId, 0, now);
+    this.enterCombat(creature, now);
+    this.world.onAurasChanged(creature);
+  }
+
+  /** Throws a creature `px` away from a point (less than 0: toward it), as far as it can stand. Whether it moved. */
+  push(creature: CreatureInstance, from: Point, px: number): boolean {
+    const grid = this.world.grid(creature.map);
+    if (creature.remote || !grid || !px || hasFlag(creature.auras.modifiers, "no_push", Date.now())) return false;
+    const far = dist(from.x, from.y, creature.x, creature.y);
+    // One that stands on the point is thrown the way it faces away from.
+    const away = far < 1 ? { x: 0, y: 1 } : { x: (creature.x - from.x) / far, y: (creature.y - from.y) / far };
+    // (pulled, it stops beside them)
+    const length = px > 0 ? px : Math.min(-px, Math.max(0, far - PULL_STOP_PX));
+    const sign = Math.sign(px);
+    let at: Point = { x: creature.x, y: creature.y };
+    for (let gone = 0; gone < length;) {
+      const by = Math.min(PUSH_STEP_PX, length - gone);
+      const next = { x: at.x + away.x * by * sign, y: at.y + away.y * by * sign };
+      if (!grid.isWalkable(next.x, next.y)) break;
+      at = next;
+      gone += by;
+    }
+    if (at.x === creature.x && at.y === creature.y) return false;
+    stop(creature);
+    this.registry.move(creature, at.x, at.y);
+    return true;
+  }
+
+  /** What runs on a player's minion: the rest of it is not a creature's (minions.ts). */
+  tickMinionAuras(creature: CreatureInstance, now: number): void {
+    this.tickAuras(creature, now);
+  }
+
+  /** What hit a creature draws it: it has the threat of the hit, and the creature for `heldMs`. */
+  drawnBy(creature: CreatureInstance, unitId: string, threat: number, heldMs: number, now: number): void {
+    if (creature.remote || creature.state !== AIState.COMBAT) return;
+    this.addThreat(creature, unitId, threat, now);
+    if (heldMs <= 0) return;
+    const before = creature.combat.threat.victimId;
+    creature.combat.threat.taunt(unitId, now, heldMs);
+    if (before !== unitId) this.world.onStateChanged(creature);
+  }
+
   private tickAuras(creature: CreatureInstance, now: number): void {
     const auras = creature.auras;
+    this.settleHealth(creature, now);
     if (auras.dots.length === 0) return;
     const before = auras.dots.length;
-    for (const { dot, amount } of collectDotTicks(auras, now)) {
+    const over: CreatureDot[] = [];
+    const due = collectDotTicks(auras, now, (d) => (d.amountPerTick > 0 ? this.world.dotPace?.(creature, d.casterId) ?? 1 : 1), (100 * creature.health) / creature.maxHealth, (d) => over.push(d));
+    for (const { dot, amount } of due) {
       if (creature.state === AIState.DEAD) return;
       if (amount > 0) {
-        const dealt = this.damageCreature(creature, dot.casterId, amount, now);
+        const dealt = this.damageCreature(creature, dot.casterId, amount * (this.world.periodicFactor?.(creature, dot.casterId) ?? 1) * momentOf(dot.later, dot.expiresAt - now, dot.durationMs ?? 0, !!creature.move, (100 * creature.health) / creature.maxHealth, creature.combat.threat.victimId !== null && creature.combat.threat.victimId !== dot.casterId), now);
+        if (dealt > 0) this.world.onPeriodic?.(creature, dot.casterId, dealt, dot.id);
         if (dealt > 0) this.world.onCombatText({ creatureId: creature.id, targetId: creatureUnitId(creature.id), sourceId: dot.casterId, kind: "spell", amount: dealt });
       } else {
         this.healCreature(creature, -amount, dot.casterId);
       }
     }
-    if (creature.state !== AIState.DEAD && auras.dots.length !== before) this.world.onAurasChanged(creature);
+    if (creature.state === AIState.DEAD) return;
+    for (const dot of over) if (dot.amountPerTick > 0) this.world.onDotExpired?.(creature, dot.casterId, dot.id);
+    if (auras.dots.length !== before) this.world.onAurasChanged(creature);
+  }
+
+  /** Its most health as what runs on it makes it. What it has goes with it, so that it is as hurt as before. */
+  private settleHealth(creature: CreatureInstance, now: number): void {
+    const had = creature.healthFactor ?? 1;
+    if (had === 1 && creature.auras.modifiers.length === 0) return;
+    const factor = Math.max(0.1, auraFactor(creature.auras, "health", now));
+    if (factor === had || creature.state === AIState.DEAD) return;
+    const share = creature.health / creature.maxHealth;
+    creature.maxHealth = Math.max(1, Math.round((creature.maxHealth / had) * factor));
+    creature.health = Math.max(1, Math.round(creature.maxHealth * share));
+    creature.healthFactor = factor;
+    this.world.onHealthChanged(creature);
+  }
+
+  /** Heals a minion. */
+  healMinion(minion: CreatureInstance, amount: number, sourceId: string): void {
+    if (minion.owner) this.healCreature(minion, amount, sourceId);
   }
 
   private healCreature(creature: CreatureInstance, amount: number, sourceId: string): void {
     if (creature.remote) return;
     if (creature.state === AIState.DEAD || amount <= 0) return;
-    const healed = Math.min(creature.maxHealth - creature.health, Math.round(amount));
+    const healed = Math.min(creature.maxHealth - creature.health, Math.round(amount * auraFactor(creature.auras, "healing_taken", Date.now())));
     if (healed <= 0) return;
     creature.health += healed;
     this.world.onHealthChanged(creature);
@@ -1034,12 +1281,44 @@ export class CreatureCombatSystem {
     const immune = () => this.world.onCombatText({ creatureId: creature.id, targetId: creatureUnitId(creature.id), sourceId, kind: "immune", amount: 0 });
     const casterStat = casterStatOverride ?? this.world.getPlayer(sourceId)?.statDamage ?? 0;
     let changed = false;
+    // A change for the better that comes with harm is its caster's (spellpower.ts).
+    const harmful = (Number(spell.damage) || 0) > 0 || spell.effects.some((e) => e?.type !== "modifier" ? HARMING.has(e?.type) : !e.who && modifierHarms(e.stat, e.value));
+    const jump = Number(spell.effects.find((e) => e?.type === "jump_on_death")?.radius) || 0;
     for (const rawEffect of spell.effects) {
       const effect = withPeriodicBonus(rawEffect, casterStat);
       const durationMs = (Number(effect?.duration) || 0) * 1000;
       switch (effect?.type) {
         case "damage_over_time":
-          changed = applyDot(creature.auras, spell.name, sourceId, effect, now) || changed;
+          changed = applyDot(creature.auras, spell.name, sourceId, effect, now, jump) || changed;
+          break;
+        case "modifier":
+          if (effect.who || (harmful && !modifierHarms(effect.stat, effect.value))) break;
+          if (effect.stat === "no_move") {
+            if ((template.flags & CreatureFlags.IMMUNE_ROOT) !== 0) {
+              immune();
+              break;
+            }
+            stop(creature);
+          }
+          changed = applyModifier(creature.auras, spell.name, String(effect.stat ?? ""), Number(effect.value) || 0, durationMs, now, Number(effect.most) || 0) || changed;
+          break;
+        case "push": {
+          if ((template.flags & CreatureFlags.IMMUNE_PUSH) !== 0) {
+            immune();
+            break;
+          }
+          // (away from the spell's target: only those the spell reaches from there are moved)
+          const from = effect.from === "target" ? effect.at : this.world.getPlayer(sourceId);
+          if (from && this.push(creature, from, Number(effect.value) || 0)) this.cancelCast(creature, "interrupted");
+          break;
+        }
+        case "flee":
+          // (what cannot be stunned cannot be scared)
+          if ((template.flags & (CreatureFlags.IMMUNE_STUN | CreatureFlags.IMMUNE_ROOT)) !== 0) {
+            immune();
+            break;
+          }
+          this.scare(creature, template, sourceId, now, durationMs);
           break;
         case "heal_over_time":
           changed = applyDot(creature.auras, spell.name, sourceId, { ...effect, value: -Math.abs(Number(effect.value) || 0) }, now) || changed;
@@ -1061,7 +1340,7 @@ export class CreatureCombatSystem {
             immune();
             break;
           }
-          applySlow(creature.auras, `slow:${spell.name}`, Number(effect.value) || 1, durationMs, now);
+          applySlow(creature.auras, `slow:${spell.name}`, (Number(effect.value) || 1) * auraFactor(creature.auras, "slow_taken", now), durationMs, now, Number(effect.most) || 0);
           changed = true;
           break;
         case "visual":
@@ -1070,9 +1349,11 @@ export class CreatureCombatSystem {
         case "interrupt":
           if (this.interruptCreature(creature, durationMs > 0 ? durationMs : DEFAULT_LOCKOUT_MS, now, spell.name)) {
             this.world.onCombatText({ creatureId: creature.id, targetId: creatureUnitId(creature.id), sourceId, kind: "interrupted", amount: 0 });
+            this.world.onInterrupted?.(creature, sourceId, spell.name);
           }
           break;
         case "taunt":
+          if (creature.owner) break;
           if ((template.flags & CreatureFlags.NO_TAUNT) !== 0) {
             immune();
             break;
@@ -1118,7 +1399,7 @@ export class CreatureCombatSystem {
 
   private tryCombatAbilities(creature: CreatureInstance, template: CreatureTemplate, victim: PlayerUnit, now: number): boolean {
     const abilities = this.world.abilities(creature.templateId);
-    if (abilities.length === 0 || isCastLockedOut(creature.auras, now)) return false;
+    if (abilities.length === 0 || isCastLockedOut(creature.auras, now) || hasFlag(creature.auras.modifiers, "no_cast", now)) return false;
     const ready = readyAbilities(abilities, creature.abilityStates, {
       now,
       healthPct: (creature.health / creature.maxHealth) * 100,
@@ -1205,11 +1486,13 @@ export class CreatureCombatSystem {
     spell: SpellData,
     victim: PlayerUnit | null
   ): CastTarget | null {
-    const range = this.abilityRangePx(ability, spell, template);
+    const full = this.abilityRangePx(ability, spell, template), melee = meleeRangePx(template);
+    // (what makes its range shorter leaves it its reach)
+    const range = full > melee ? Math.max(melee, full * auraFactor(creature.auras, "range", Date.now())) : full;
     const grid = this.world.grid(creature.map);
     const reachable = (p: PlayerUnit | null): p is PlayerUnit =>
       !!p && p.alive && p.map === creature.map && sameLayer(creature, p)
-      && dist(creature.x, creature.y, p.x, p.y) <= range && (!grid || grid.lineOfSight(creature, p));
+      && dist(creature.x, creature.y, p.x, p.y) <= range && (!grid || grid.lineOfSight(creature, p)) && this.world.canTarget?.(creature, p) !== false;
     const threatPlayers = () => [...creature.combat.threat.units()].map((id) => this.world.getPlayer(id)).filter(reachable);
     const pick = (list: PlayerUnit[]): CastTarget | null =>
       list.length ? { kind: "player", id: list[Math.floor(this.world.rng() * list.length)].id } : null;
@@ -1229,7 +1512,7 @@ export class CreatureCombatSystem {
         let best: CreatureInstance | null = null;
         let bestPct = 1;
         for (const c of this.registry.queryRadius(creature.map, creature.x, creature.y, range)) {
-          if (c.remote || c.state === AIState.DEAD || c.layerId !== creature.layerId) continue;
+          if (c.remote || c.owner || c.state === AIState.DEAD || c.layerId !== creature.layerId) continue;
           const pct = c.health / c.maxHealth;
           if (pct < bestPct) {
             best = c;
@@ -1244,7 +1527,8 @@ export class CreatureCombatSystem {
   }
 
   private beginCast(creature: CreatureInstance, ability: CreatureAbility, spell: SpellData, target: CastTarget, now: number, allowCastTime: boolean): void {
-    const castMs = allowCastTime ? Math.max(0, (Number(spell.cast_time) || 0) * 1000) : 0;
+    this.world.onCasts?.(creature);
+    const castMs = allowCastTime ? Math.max(0, (Number(spell.cast_time) || 0) * 1000 * auraFactor(creature.auras, "cast_time", now)) : 0;
     const targetPos = this.targetPosition(target);
     if (targetPos) creature.dir = directionFor(targetPos.x - creature.x, targetPos.y - creature.y, creature.dir);
     if (castMs <= 0) {
@@ -1330,7 +1614,8 @@ export class CreatureCombatSystem {
   }
 
   private beginAreaCast(creature: CreatureInstance, ability: CreatureAbility, spell: SpellData, area: AbilityArea, marks: AreaMark[], now: number, allowCastTime: boolean): void {
-    const castMs = allowCastTime ? Math.max(0, (Number(spell.cast_time) || 0) * 1000) : 0;
+    this.world.onCasts?.(creature);
+    const castMs = allowCastTime ? Math.max(0, (Number(spell.cast_time) || 0) * 1000 * auraFactor(creature.auras, "cast_time", now)) : 0;
     if (isAimed(area.shape)) creature.dir = directionFor(Math.cos(marks[0].angle), Math.sin(marks[0].angle), creature.dir);
     if (castMs <= 0) return this.landArea(creature, ability, spell, area, marks, now);
     stop(creature);
@@ -1372,6 +1657,10 @@ export class CreatureCombatSystem {
       for (const p of inside) {
         if (!ability.area_follows && hit.has(p.id)) continue;
         hit.add(p.id);
+        if (this.world.refusesSpell?.(p.id)) {
+          this.hurt(creature, p, 0, now);
+          continue;
+        }
         this.hurt(creature, p, (ability.area_health_pct > 0 ? (p.maxHealth * ability.area_health_pct) / 100 : this.spellDamage(creature, spell) * powerOf(ability)) / share, now);
         if (effects.length) this.world.applySpellEffectsToPlayer(creature, p.id, scaleSpellDamage(spell, powerOf(ability)));
       }
@@ -1396,7 +1685,7 @@ export class CreatureCombatSystem {
       ground.nextTickAt += ground.tickMs;
       for (const p of this.standingIn(creature, ground.area, ground)) {
         // (pools that overlap do not add up)
-        if (hit.has(p.id)) continue;
+        if (hit.has(p.id) || this.world.offGround?.(p.id)) continue;
         hit.add(p.id);
         this.hurt(creature, p, (p.maxHealth * ground.tickPct) / 100, now);
       }
@@ -1430,7 +1719,7 @@ export class CreatureCombatSystem {
 
   private spellDamage(creature: CreatureInstance, spell: SpellData): number {
     const base = Number(spell.damage) || 0;
-    return base > 0 ? (base + this.levelBonus(creature)) * (creature.damageMult ?? 1) : 0;
+    return base > 0 ? (base + this.levelBonus(creature)) * damageFactor(creature) : 0;
   }
 
   /** Apply a creature spell: direct damage/heal (single target or AoE) plus effects, at `power` times its own strength. */
@@ -1473,7 +1762,7 @@ export class CreatureCombatSystem {
         // Anyone the spell lands on, splashed or resisted, is in the fight with the creature.
         this.addThreat(creature, v.id, 0, now);
         this.world.markPlayerInCombat(v.id);
-        if (r() * 100 < spellMissChance(creature.level, v.level)) {
+        if (r() * 100 < spellMissChance(creature.level, v.level) + missesMore(creature, now) || this.world.refusesSpell?.(v.id)) {
           this.world.onCombatText({ creatureId: creature.id, targetId: v.id, sourceId: source, kind: "resist", amount: 0 });
           continue;
         }
@@ -1484,8 +1773,10 @@ export class CreatureCombatSystem {
         }
         if (base > 0) {
           const crit = r() * 100 < CREATURE_SPELL_CRIT_PCT;
-          const amount = Math.max(1, Math.round((base + levelBonus()) * (crit ? SPELL_CRIT_MULTIPLIER : 1) * (creature.damageMult ?? 1) * power * (1 - playerArmorReduction(v.armorPct))));
+          const amount = Math.max(1, Math.round((base + levelBonus()) * (crit ? SPELL_CRIT_MULTIPLIER : 1) * damageFactor(creature) * power * (1 - playerArmorReduction(v.armorPct))));
           this.world.damagePlayer(creature, v.id, amount, crit ? "crit" : "hit");
+          const drain = Number(effects.find((e) => e?.type === "drain")?.value) || 0;
+          if (drain > 0) this.healCreature(creature, (amount * drain) / 100, source);
         }
         if (effects.length) this.world.applySpellEffectsToPlayer(creature, v.id, scaleSpellDamage(spell, power));
       }
@@ -1495,7 +1786,7 @@ export class CreatureCombatSystem {
     const primary = this.registry.get(Number(target.id));
     if (!primary || primary.state === AIState.DEAD) return;
     const allies = radius > 0
-      ? this.registry.queryRadius(primary.map, primary.x, primary.y, radius).filter((c) => c.state !== AIState.DEAD && c.layerId === creature.layerId)
+      ? this.registry.queryRadius(primary.map, primary.x, primary.y, radius).filter((c) => c.state !== AIState.DEAD && !c.owner && c.layerId === creature.layerId)
       : [primary];
     // Friendly effects only (heals over time, and particles); hostile effects are meant for players.
     const friendly = effects.filter((e) => e?.type === "heal_over_time" || e?.type === "visual");

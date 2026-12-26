@@ -554,7 +554,7 @@ function cut(source: string, from: string, until: RegExp): string {
 
 const caseNames = [
   "type", "data", "response", "inviterName", "currentPlayer", "wt", "parties", "player", "playerCache", "sendPacket", "packetManager",
-  "listener", "Events", "syncPartyLayers", "sendAnimationTo", "queueSpawnPlayerPacket", "getAnimationNameForDirection",
+  "listener", "Events", "syncPartyLayers", "sendAnimationTo", "sendPartyRoles", "queueSpawnPlayerPacket", "getAnimationNameForDirection",
   "getPlayerSpriteSheetData", "getMountSpriteUrl", "spellEffects", "queueSpawnForReceivers", "runOnPlayer", "deliverToPlayer", "greetContacts", "clusterEnabled", "partyViewChanged", "joinOutcome", "offerRaidConvert", "announceJoin", "clearParty",
   "invite", "isOnline", "capital", "newLeaderNotice",
 ];
@@ -563,14 +563,14 @@ const caseNames = [
 function receiverAction(name: string): (given: Row) => (member: any, args: any) => void {
   const from = `registerPlayerAction("${name}", `;
   const action = cut(receiver, from, /\r?\n\}\);\r?\n/).slice(from.length);
-  return new Function(`"use strict";\n${transpiler.transformSync(`function make({ sendPacket, packetManager, playerCache, clusterEnabled, clearParty, trackPacket, applyPartyMembers, cacheIfHeld, parties, partyViewChanged }: any) { return ${action}\n}; }`)}\nreturn make;`)();
+  return new Function(`"use strict";\n${transpiler.transformSync(`function make({ sendPacket, packetManager, playerCache, clusterEnabled, clearParty, trackPacket, sendPartyRoles, applyPartyMembers, cacheIfHeld, parties, partyViewChanged }: any) { return ${action}\n}; }`)}\nreturn make;`)();
 }
 
 /** The module's announceJoin, as a function of the names it uses: the one copy of what follows a join. */
 function announceJoinWith(given: Row): (...args: any[]) => Promise<void> {
   const from = "async function announceJoin(";
   const body = cut(receiver, from, /\r?\n\}\r?\n/) + "\n}";
-  const names = "deliverToPlayer, packetManager, parties, runOnPlayer, player, playerCache, greetContacts, syncPartyLayers, sendAnimationTo, queueSpawnPlayerPacket, getAnimationNameForDirection, getPlayerSpriteSheetData, getMountSpriteUrl, spellEffects, queueSpawnForReceivers, capital";
+  const names = "deliverToPlayer, packetManager, parties, runOnPlayer, player, playerCache, greetContacts, syncPartyLayers, sendAnimationTo, sendPartyRoles, queueSpawnPlayerPacket, getAnimationNameForDirection, getPlayerSpriteSheetData, getMountSpriteUrl, spellEffects, queueSpawnForReceivers, capital";
   return new Function(`"use strict";
 ${transpiler.transformSync(`function make({ ${names} }: any) { return ${body}; }`)}
 return make;`)()(given);
@@ -638,6 +638,7 @@ const given = () => ({
   Events: { PARTY_CHANGED: "onPartyChanged" },
   syncPartyLayers: async (leader: string, members: string[]) => { synced.push([leader, members]); },
   sendAnimationTo: async () => {},
+  sendPartyRoles: async () => {},
   queueSpawnPlayerPacket: () => null,
   getAnimationNameForDirection: () => "",
   getPlayerSpriteSheetData: async () => null,
@@ -727,7 +728,7 @@ describe("what the socket layer does with a party's answer", () => {
     await leave(leaver);
 
     expect(partiesTable[1]).toEqual({ id: 2, leader: "user4", members: "user4, user5" });
-    expect(sentTo("user6")).toEqual([notice("You have left the party"), partyNow([])]);
+    expect(sentTo("user6")).toEqual([partyNow([])]);
     expect(leaver.party_id).toBeNull();
     for (const username of ["user4", "user5"]) expect(sentTo(username)).toEqual([partyNow(["user4", "user5"]), notice("User6 has left the party")]);
     expect([leader.party, stays.party, leaver.party]).toEqual([["user4", "user5"], ["user4", "user5"], []]);
@@ -739,7 +740,7 @@ describe("what the socket layer does with a party's answer", () => {
     const three = ["user4", "user5", "user6"].map(connect);
     await leave(three[0]);
     expect(partiesTable[1]).toMatchObject({ leader: "user5", members: "user5, user6" });
-    expect(sentTo("user4")).toEqual([notice("You have left the party"), partyNow([])]);
+    expect(sentTo("user4")).toEqual([partyNow([])]);
     for (const username of ["user5", "user6"]) {
       expect(sentTo(username)).toEqual([partyNow(["user5", "user6"]), notice("User4 has left the party"), notice("User5 is now the party leader.")]);
     }
@@ -784,7 +785,7 @@ describe("what the socket layer does with a party's answer", () => {
     const [leader, member, joins] = ["user1", "user2", "user3"].map(connect);
     await answerInvite(joins, leader);
     expect(partiesTable[0].members).toBe("user1, user2, user3");
-    expect(sentTo("user3")).toEqual([notice("You have joined User1's party"), partyNow(["user1", "user2", "user3"])]);
+    expect(sentTo("user3")).toEqual([partyNow(["user1", "user2", "user3"])]);
     expect(sentTo("user2")).toEqual([partyNow(["user1", "user2", "user3"])]);
     // The inviter is reached by name (on whichever node holds them).
     expect(sentTo("user1")).toEqual([notice("User3 has joined your party"), partyNow(["user1", "user2", "user3"])]);
@@ -798,7 +799,7 @@ describe("what the socket layer does with a party's answer", () => {
     await answerInvite(invited, inviter);
     expect(partiesTable[2]).toEqual({ id: 3, leader: "user7", members: "user7, user8" });
     // Each of the two is sent the new party once.
-    expect(sentTo("user8")).toEqual([notice("You have joined User7's party"), partyNow(["user7", "user8"])]);
+    expect(sentTo("user8")).toEqual([partyNow(["user7", "user8"])]);
     expect(sentTo("user7")).toEqual([notice("User8 has joined your party"), partyNow(["user7", "user8"])]);
     expect(inviter.party).toEqual(["user7", "user8"]);
     expect(invited.party).toEqual(["user7", "user8"]);
@@ -849,8 +850,7 @@ describe("what the socket layer does with a party's answer", () => {
     await answerInvite(joins, connect("user4"));
     expect(converts).toEqual([]);
     expect(partiesTable[1].members).toBe("user4, user5, user6, user8, user9, user3");
-    expect(sentTo("user3")[0]).toEqual(notice("You have joined User4's party"));
-    expect(sentTo("user3")[1]).toEqual(partyNow(["user4", "user5", "user6", "user8", "user9", "user3"], true));
+    expect(sentTo("user3")[0]).toEqual(partyNow(["user4", "user5", "user6", "user8", "user9", "user3"], true));
 
     sent = [];
     partiesTable[1].members = Array.from({ length: 20 }, (_, i) => i === 0 ? "user4" : `m${i}`).join(", ");

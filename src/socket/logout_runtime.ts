@@ -44,12 +44,9 @@ export function finishLogout(p: any, mode: LogoutMode): void {
     releaseDraggedBy(p.id);
   }
   if (wt?.readyState === 1) {
-    sendPacket(wt, packetManager.logoutDone(mode));
-    try {
-      wt.close(1000, mode === "logout" ? "Player logout" : "Change character", { drain: true });
-    } catch (error) {
-      log.error(`The connection of ${p.username} could not be closed after its logout: ${error}`);
-    }
+    // Closed only once the client has read it: a close drops what is still under way, and it would see a lost connection.
+    wt.sendThenClose(packetManager.logoutDone(mode), 1000, mode === "logout" ? "Player logout" : "Change character")
+      .catch((error: unknown) => log.error(`The connection of ${p.username} could not be closed after its logout: ${error}`));
   }
 }
 

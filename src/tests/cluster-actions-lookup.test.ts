@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { ATTACK_MEMORY_MS, forgetVictim, isRecentAttacker, recordAttack, resetAttacks } from "../cluster/attackers";
 import { Ghosts } from "../cluster/ghosts";
@@ -98,10 +100,11 @@ test("an area spell finds the local players and the mirrors the same query finds
 
 test("the inspect window gets the whole inventory when asked, else only what is worn", () => {
   const target = { id: "9", username: "T", stats: { level: 3 }, equipment: { head: "Helm", hand: null }, inventory: [{ name: "Helm" }, { name: "Apple" }] };
-  expect(lookups.inspectPlayerData(target, true).inventory.map((r: any) => r.name)).toEqual(["Helm", "Apple"]);
-  const worn = lookups.inspectPlayerData(target, false);
+  expect(lookups.inspectPlayerData(target, true, null).inventory.map((r: any) => r.name)).toEqual(["Helm", "Apple"]);
+  const role = { className: "Mage", subclass: "Ember", role: "Damage" };
+  const worn = lookups.inspectPlayerData(target, false, role);
   expect(worn.inventory.map((r: any) => r.name)).toEqual(["Helm"]);
-  expect(worn).toMatchObject({ id: "9", username: "T", stats: { level: 3 }, equipment: { head: "Helm", hand: null } });
+  expect(worn).toMatchObject({ role, id: "9", username: "T", stats: { level: 3 }, equipment: { head: "Helm", hand: null } });
 });
 
 // The two helpers of the splash and inspect paths, run with stand-ins for the names they use.
@@ -198,29 +201,28 @@ test("inspecting a player of this node, nobody, or an unknown id is left to the 
   expect(calls).toEqual([]);
 });
 
-test("the splash loops: the area queries, the routing calls and the wait for the owners are as each site needs", () => {
+const hitsSource = readFileSync(join(import.meta.dir, "..", "socket", "spellhits.ts"), "utf8");
+
+test("the areas of a spell: one query asks for the mirrors too, one routes a hit to its owner, and the owners are waited for together", () => {
   expect(receiverSource).not.toContain("phase 5 sends it APPLY_EFFECT");
-  expect(receiverSource.match(/playersAndMirrorsNear\(/g)).toHaveLength(4);
-  const once = (text: string) => expect(receiverSource.split(text).length - 1).toBe(1);
-  // The layer of the caster is what each area query is asked for.
-  once("for (const p of playersAndMirrorsNear(aoeX, aoeY, currentPlayer.location.map, aoeRadius, layerManager.getPlayerLayer(currentPlayer.id))) {");
-  once("for (const p of playersAndMirrorsNear(groundX, groundY, currentPlayer.location.map, groundAoERadius, layerManager.getPlayerLayer(currentPlayer.id))) {");
-  once("for (const p of playersAndMirrorsNear(targetX, targetY, currentPlayer.location.map, aoeRadius, layerManager.getPlayerLayer(currentPlayer.id))) {");
-  // Each victim is routed by one statement that ends in its own continue, with the flags the local block uses.
-  once("if (routeSplashToMirror(remoteHits, currentPlayer, st, spell, splashDmg, { skipEffects: spell_damage > 0 && splashDmg === 0, showsDamage: spell_damage !== 0, harmful: !aoeIsHeal })) continue;");
-  once("if (routeSplashToMirror(remoteHits, currentPlayer, st, spell, splashDmg, { skipEffects: spell_damage > 0 && splashDmg === 0, showsDamage: spell_damage !== 0, harmful: !isHeal })) continue;");
-  once("if (routeSplashToMirror(remoteHits, currentPlayer, splashTarget, spell, splashDmg, { showsDamage: true, harmful: spell_damage > 0 || spellIsHostileEffect })) continue;");
-  expect(receiverSource.match(/routeSplashToMirror\(/g)).toHaveLength(4);
-  // The owners are waited for once per loop, after it.
-  expect(receiverSource.match(/const remoteHits: Promise<boolean>\[\] = \[\];/g)).toHaveLength(3);
-  expect(receiverSource.match(/if \(remoteHits\.length\) await Promise\.allSettled\(remoteHits\);/g)).toHaveLength(3);
+  // The layer of the caster is what the area query is asked for.
+  expect(hitsSource.match(/of playersAndMirrorsNear\(/g)).toHaveLength(1);
+  // The only other one looks for the dead, whom nothing hits.
+  expect(hitsSource.match(/playersAndMirrorsNear\(/g)).toHaveLength(2);
+  expect(hitsSource).toContain("radius, layer).some((p: any) => p.isDead &&");
+  expect(hitsSource).toContain("playersAndMirrorsNear(x, y, caster.location.map, radius, layerManager.getPlayerLayer(caster.id))");
+  expect(hitsSource.match(/routeSplashToMirror\(/g)).toHaveLength(1);
+  expect(hitsSource).toContain("if (routeSplashToMirror(remote, caster, target, spell, amount, { skipEffects: dodged || rules.bare, showsDamage: shows, harmful: !helps })) return");
+  // Whatever gathers hits on mirrors waits for all of them, once.
+  const gathers = hitsSource.match(/const remote: Promise<boolean>\[\] = \[\];/g)!.length;
+  expect(gathers).toBeGreaterThan(0);
+  expect(hitsSource.match(/if \(remote\.length\) await Promise\.allSettled\(remote\);/g)).toHaveLength(gathers);
   // A hit on a mirror is never awaited inside a loop one at a time.
-  expect(receiverSource).not.toMatch(/await hitRemotePlayer\(currentPlayer, (st|splashTarget),/);
+  expect(hitsSource).not.toContain("hitRemotePlayer(");
 });
 
 test("a mirrored creature's spell text is asked of its owner, a local one's is not", () => {
-  expect(receiverSource).toContain('creatures.combat.damageCreature(creature, caster.id, amount, now, 1, creature.remote ? "spell" : null)');
-  expect(receiverSource).toContain('damageCreature(target, after.id, amount, now, 1, target.remote ? (isCrit ? "crit" : "spell") : null)');
+  expect(hitsSource).toContain("combat.damageCreature(creature, casterId, amount, now, rules.threat ?? 1, creature.remote ? kind : null)");
 });
 
 test("targeting, inspect, invites, ignore and report look a mirror up", () => {
@@ -237,5 +239,5 @@ test("SELECTPLAYER offers the mirrors on the map, and the inspected node answers
   expect(receiverSource).toContain("if (bareMap(mirror.location?.map) === bareMap(currentPlayer.location.map)) players.push(mirror);");
   const action = sliceOf('registerPlayerAction("cells-inspect"', "registerPlayerAction(\"displaced-login\"");
   expect(action).toContain("if (p.isStealth && !admin) return;");
-  expect(action).toContain("deliverToPlayer(String(asker), packetManager.inspectPlayer(inspectPlayerData(p, !!admin)))");
+  expect(action).toContain("deliverToPlayer(String(asker), packetManager.inspectPlayer(inspectPlayerData(p, !!admin, await roleOfCharacter(p.username))))");
 });

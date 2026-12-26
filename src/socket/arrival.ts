@@ -12,6 +12,9 @@ import { rememberSicknessGiven, sicknessDurationMs, saveOnDisconnect as saveSick
 import { defOf } from "../systems/gamesettings/registry";
 import { STAT_INT_MAX } from "../systems/creatures/remotereward";
 import { bodySizeOf } from "../systems/bodysize";
+import type { ModifierInstance } from "../systems/modifiers";
+import { DOT_STAT_KEYS, READY_KINDS } from "../systems/effectrules";
+import { modifierStat } from "../systems/modifierstats";
 import { WARP_COOLDOWN_MS, setWarpReadyIn } from "../systems/warpcooldown";
 
 export interface HandoffState {
@@ -19,6 +22,8 @@ export interface HandoffState {
   barriers: any[];
   stuns: any[];
   slows: any[];
+  /** Changed stats and heals on being hit (systems/modifiers.ts); absent when there are none. */
+  modifiers?: ModifierInstance[];
   cooldowns: Record<string, number>;
   lockoutMs: number;
   sickUntil: number;
@@ -234,6 +239,9 @@ export async function arrivalMaps(
 }
 
 /** What this node's spells allow an arrival's effects to be. */
+/** The most percent a spell changes a stat by, as the editor takes it. */
+const MODIFIER_MOST = 1000;
+
 export interface ArrivalLimits {
   /** Date.now() at the arrival. */
   now: number;
@@ -303,6 +311,7 @@ function clampedDot(d: any, now: number, who: string, known: ArrivalKnown): any 
     log.warn(`The tick of one of the effects over time ${who} brought by handoff was every ${out.interval} s: cut to ${MIN_DOT_INTERVAL_S} s`);
     out.interval = MIN_DOT_INTERVAL_S;
   }
+  if (out.brings !== undefined && !(Array.isArray(out.brings) && out.brings.every((b: any) => DOT_STAT_KEYS.has(b?.stat) && finite(b.value) && Math.abs(b.value) <= 100))) delete out.brings;
   const most = Math.max(1, Math.floor(STAT_INT_MAX / out.maxStacks));
   if (Math.abs(out.damagePerTick) > most) {
     log.warn(`One of the effects over time ${who} brought by handoff ticked for ${out.damagePerTick}: cut to ${out.damagePerTick < 0 ? -most : most}`);
@@ -432,6 +441,15 @@ export function handoffStateOf(raw: unknown, limits: ArrivalLimits, who = "an ar
   const stuns = checkedList(who, "stuns", r.stuns, ends);
   const slows = checkedList(who, "slows", r.slows, (s) =>
     !finite(s.slowPercent) || s.slowPercent < 1 || s.slowPercent > 99 ? `a slow of ${s.slowPercent}%` : ends(s));
+  const modifiers = checkedList(who, "changed stats", r.modifiers, (m) => {
+    if (typeof m.id !== "string" || typeof m.spell !== "string") return "no spell";
+    if (!Array.isArray(m.changes) || m.changes.some((c: any) => !modifierStat(c?.stat) || !finite(c.value) || Math.abs(c.value) > MODIFIER_MOST || ends(c))) return "a change of a stat that no spell gives";
+    if (m.guard && (!finite(m.guard.heal) || m.guard.heal <= 0 || !Number.isInteger(m.guard.left) || m.guard.left < 1 || ends(m.guard))) return "a heal on being hit that no spell gives";
+    if (m.ready && (!Array.isArray(m.ready) || m.ready.some((r: any) => typeof r?.spell !== "string" || !READY_KINDS.has(r.gives) || !finite(r.value) || r.value <= 0 || r.value > MODIFIER_MOST
+      || !finite(r.radius) || !finite(r.alone) || !(r.left === null || Number.isInteger(r.left)) || ends(r)))) return "a readied spell that no spell gives";
+    if (m.carried && (!Array.isArray(m.carried) || m.carried.some((c: any) => typeof c?.type !== "string" || typeof c.casterId !== "string" || !finite(c.value) || ends(c)))) return "something carried that no spell gives";
+    return ends(m);
+  }) as ModifierInstance[];
   const checkedDots = checkedList(who, "effects over time", r.dots, (d) => {
     if (!finite(d.damagePerTick) || !Number.isInteger(d.damagePerTick) || d.damagePerTick === 0) return `${d.damagePerTick} a tick`;
     if (!finite(d.interval) || d.interval <= 0) return `a tick every ${d.interval} s`;
@@ -500,6 +518,7 @@ export function handoffStateOf(raw: unknown, limits: ArrivalLimits, who = "an ar
     barriers,
     stuns,
     slows,
+    ...(modifiers.length ? { modifiers } : {}),
     cooldowns,
     lockoutMs: positive(r.lockoutMs),
     sickUntil,
@@ -527,6 +546,7 @@ export function seedArrival(username: string, state: HandoffState, now = perform
   effectManager.saveBarriers(lower, state.barriers);
   effectManager.saveStuns(lower, state.stuns);
   effectManager.saveSlows(lower, state.slows);
+  effectManager.saveModifiers(lower, state.modifiers ?? []);
   cooldownManager.removePlayer(username);
   for (const [spellId, left] of Object.entries(state.cooldowns)) cooldownManager.setCooldown(username, Number(spellId), now + left);
   if (state.lockoutMs > 0) cooldownManager.setLockout(username, now + state.lockoutMs);

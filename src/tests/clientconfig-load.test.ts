@@ -19,7 +19,8 @@ mock.module("../controllers/sqldatabase", () => databaseModule({
 }));
 
 const { clearCaches } = await import("../services/datacache");
-const { default: player } = await import("../systems/player");
+const { default: player, ensureLoginColumns } = await import("../systems/player");
+const { default: playerCache } = await import("../services/playermanager");
 const { packetManager } = await import("../socket/packet_manager");
 
 const ACCOUNTS = `CREATE TABLE accounts (
@@ -90,6 +91,50 @@ describe("a login's settings", () => {
       fps: 90, music_volume: 23, effects_volume: 29, ambience_volume: 50, weather_volume: 60, auto_loot: false,
     });
     expect(Boolean(data.config[0].muted)).toBe(true);
+  });
+});
+
+describe("settings of an account with several characters", () => {
+  const settings = () => JSON.parse(String((db.query("SELECT client_settings FROM accounts WHERE id = 1").get() as any).client_settings));
+
+  function two() {
+    setUp(CLIENTCONFIG);
+    db.run("ALTER TABLE accounts ADD COLUMN client_settings TEXT DEFAULT NULL");
+    db.run("INSERT INTO characters (account_id, name, name_key) VALUES (1, 'other_one', 'other_one')");
+    db.run(`INSERT INTO clientconfig (username, character_id, fps, music_volume, effects_volume, muted, hotbar_config) VALUES
+      ('loot_fan', 1, 90, 23, 29, 0, '{"1":"frost_bolt"}'), ('other_one', 2, 60, 50, 30, 1, '{"1":"smite"}')`);
+  }
+
+  test("are those of its oldest character at first, for every character", async () => {
+    two();
+    const other = (await player.GetPlayerLoginData(1, 2)) as any;
+
+    expect(settings()).toMatchObject({ fps: 90, music_volume: 23, effects_volume: 29, muted: 0 });
+    expect(other.config[0]).toMatchObject({ fps: 90, music_volume: 23, effects_volume: 29, muted: 0, hotbar_config: { "1": "smite" } });
+  });
+
+  test("a change made on one character is there on the other, and the hotbars stay their own", async () => {
+    two();
+    await player.GetPlayerLoginData(1, 1);
+    const engine = process.env.DATABASE_ENGINE;
+    process.env.DATABASE_ENGINE = "sqlite";
+    try {
+      expect(await ensureLoginColumns()).toBe(true);
+    } finally {
+      if (engine === undefined) delete process.env.DATABASE_ENGINE;
+      else process.env.DATABASE_ENGINE = engine;
+    }
+    playerCache.add("s1", { id: "s1", username: "loot_fan", characterId: 1 } as any);
+    try {
+      await player.setConfig("s1", { fps: 144, music_volume: 5, effects_volume: 6, muted: true });
+      expect((await player.getConfig("loot_fan"))?.[0]).toMatchObject({ fps: 144, hotbar_config: { "1": "frost_bolt" } });
+    } finally {
+      playerCache.remove("s1");
+    }
+    const other = (await player.GetPlayerLoginData(1, 2)) as any;
+
+    expect(settings()).toMatchObject({ fps: 144, music_volume: 5, effects_volume: 6, muted: 1, ambience_volume: 50 });
+    expect(other.config[0]).toMatchObject({ fps: 144, music_volume: 5, muted: 1, hotbar_config: { "1": "smite" } });
   });
 });
 

@@ -1,3 +1,4 @@
+import { shownSize } from "../systems/bodysize";
 import { playerAnimation, poseOf } from "../systems/activities/animations";
 import { layerSeats } from "../cluster/seats";
 import AOI_CONFIG from "../config/aoi.json";
@@ -378,7 +379,7 @@ export function queueSpawnPlayerPacket(
       isStealth: spawnedPlayer.isStealth,
       isVanished: spawnedPlayer.isVanished,
       isNoclip: spawnedPlayer.isNoclip,
-      bodySize: spawnedPlayer.bodySize,
+      bodySize: shownSize(spawnedPlayer),
       isDead: spawnedPlayer.isDead || false,
       isGhost: spawnedPlayer.isGhost || false,
       ghostTeleportPending: spawnedPlayer.ghostTeleportPending || false,
@@ -411,10 +412,11 @@ export function broadcastCombatState(player: any): void {
   relayToMirrorViewers(player, frames, false);
 }
 
-/** Tells the player and everyone who sees them (here and on other nodes) the size they are drawn at (/zoom). */
+/** Tells the player and everyone who sees them (here and on other nodes) the size they are drawn at (/zoom, a spell). */
 export function broadcastBodySize(player: any): void {
   if (!player?.id) return;
-  const frames = packetManager.playerSize({ id: String(player.id), size: player.bodySize ?? 1 });
+  player.shownSize = shownSize(player);
+  const frames = packetManager.playerSize({ id: String(player.id), size: player.shownSize ?? 1 });
   for (const viewer of new Set([player, ...findPlayersWithTargetInAOI(player.id)])) {
     if (viewer.wt) sendPacket(viewer.wt, frames);
   }

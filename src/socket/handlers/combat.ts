@@ -2,7 +2,6 @@ import { particleNames } from "../../systems/spellparticles";
 import { ghosts } from "../../cluster/ghosts";
 import { readHeldList } from "../../systems/npcStreaming";
 import cooldownManager from "../../services/cooldownmanager";
-import layerManager from "../../services/layermanager";
 import log from "../../modules/logger";
 import player, { hasLineOfSight } from "../../systems/player.ts";
 import playerCache from "../../services/playermanager.ts";
@@ -10,17 +9,31 @@ import spellEffects, { spellHasHostileEffects, cancelEffect } from "../../system
 import spells from "../../systems/spells";
 import itemEffects from "../../systems/itemeffects";
 import { Events, setPlayerCombat } from "../../systems/events";
-import { areaCastRefusal, areaSpellHarms, PVP_BODY, type PvpAllowed } from "../../systems/pvpzone";
-import { isHeld } from "../../systems/cutsceneheld";
+import { areaCastRefusal, PVP_BODY, type PvpAllowed } from "../../systems/pvpzone";
 import { entityById } from "../../cluster/mirrors";
 import { getIconUrl } from "../../modules/spriteSheetManager";
 import { listener } from "../../modules/event_bus";
 import { packetManager } from "../packet_manager";
+import { asCastBy } from "../../systems/talents";
+import { misses, refuses, takeHit } from "../../systems/hits";
+import { againstPlayers, castSecondsAt, critChanceOn, critStats, effectOf, effectsOf, endedStates, fitted, rangeOf, reaches, resourceRefusal, stateFactor, type SpellCast } from "../../systems/spellpower";
+import { stateOfPlayer } from "../../systems/targetstate";
+import { dotsBy } from "../../systems/dots";
+import { afterBlow, alsoHit, blowFrom, cameToNothing, closedOff, echoCast, echoHeal, endPlayerStates, heldInPlace, hitArea, holdOn, landAgain, leaveArea, onlyCasts, overheal, pastDefenses, releaseCast, rollDamage, runBreaks, setOffDots, setOffTraps, strikeInTurn, throwAll, worldRefusal } from "../spellhits";
+import "../hurtnear";
+import { canMoveArea, endGather, endsEarly, hasWayBack, moveArea, openForMove, readyAgain, takeWayBack } from "../wayback";
+import { stepBack, wayOf } from "../displace";
+import { channel } from "../channel";
+import { followed } from "../spellthen";
+import { takeSure } from "../../systems/ties";
+import { modifierFlag } from "../../systems/modifiers";
+import * as creatures from "../../systems/creatures";
+import { cleanseFirst } from "../../systems/modifiereffects";
+import { noteTarget } from "../../systems/creatures/minions";
 import { rollHeal, spellManaCost } from "../../systems/spellmath";
-import { spawnZone } from "../../systems/groundaoe";
 import { forgetLook } from "../looks";
 import { updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastCastToAOI, broadcastGroundPreviewToAOI, clearGroundPreviewForAOI, findPlayersWithTargetInAOI, relayToMirrorViewers } from "../aoi";
-import { bumpStateRevision, castSpellOnCreature, despawnBatchQueue, directionToward, effectsChanged, faceToward, filterPlayersByMap, handlePlayerDeath, hitRemotePlayer, playersAndMirrorsNear, remoteHit, resolveSpellParticles, resumeWalkingFacing, routeSplashToMirror, sendPacket, sendPositionAnimation, sendStatsToPartyMembers, spawnBatchQueue, splashCreatures, stateRevision, subscriptionLocked, withMirrors } from "../receiver";
+import { bumpStateRevision, castSpellOnCreature, despawnBatchQueue, directionToward, effectsChanged, faceToward, filterPlayersByMap, handlePlayerDeath, hitRemotePlayer, remoteHit, resolveSpellParticles, resumeWalkingFacing, sendPacket, sendPositionAnimation, sendStatsToPartyMembers, spawnBatchQueue, stateRevision, subscriptionLocked, withMirrors } from "../receiver";
 import type { PacketContext } from "./context";
 import { inParty as inPartyList } from "../partystate.ts";
 import { sameName } from "../../modules/names";
@@ -72,6 +85,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (freshPlayerForDelay?.stunnedUntil && freshPlayerForDelay.stunnedUntil > Date.now()) {
           return;
         }
+        if (modifierFlag(freshPlayerForDelay, "no_cast")) return;
 
         const spell_identifier = (data as any).spell;
         let targetId = (data as any).target?.id;
@@ -100,7 +114,48 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           sendPacket(wt, packetManager.notify({ message: "You have not learned this spell." }));
           return;
         }
-        const { spell, cooldownId: spell_id } = cast;
+        const spell = asCastBy(currentPlayer, cast.spell.name, cast.spell), spell_id = cast.cooldownId;
+
+        const kept = onlyCasts(currentPlayer, cast.spell.name);
+        if (kept) {
+          sendPacket(wt, packetManager.notify({ message: kept }));
+          return;
+        }
+
+        // Another cast of a spell whose area can be moved: it goes there, and the cooldown runs on.
+        if (canMoveArea(currentPlayer, spell, spell_id)) {
+          const to = { x: Number((data as any).groundX), y: Number((data as any).groundY) }, from = currentPlayer.location.position;
+          if (!Number.isFinite(to.x) || !Number.isFinite(to.y) || Math.hypot(to.x - from.x, to.y - from.y) > rangeOf(currentPlayer, spell)) return;
+          currentPlayer.lastCastTime = performance.now();
+          moveArea(currentPlayer, spell, to);
+          return;
+        }
+
+        // The second cast of a spell that left a mark: back to it, whatever is left of the cooldown.
+        if (hasWayBack(currentPlayer, spell)) {
+          const held = heldInPlace(currentPlayer);
+          if (held) return sendPacket(wt, packetManager.notify({ message: held }));
+          const to = takeWayBack(currentPlayer, spell, spell_id);
+          currentPlayer.lastCastTime = performance.now();
+          if (to && (await stepBack(currentPlayer, to))) await runBreaks(currentPlayer, spell.name, spell, effectsOf(spell, "on_break"));
+          return;
+        }
+
+        // The second cast of a spell that gathers strikes: they strike now.
+        if (endsEarly(currentPlayer, spell)) {
+          currentPlayer.lastCastTime = performance.now();
+          endGather(currentPlayer, spell, spell_id);
+          return;
+        }
+
+        // Where an area that goes out in a line is aimed: at who they have as a target, or the way they face.
+        const aimedAt = (): { x: number; y: number } => {
+          const from = currentPlayer.location.position, wanted = (data as any).target?.id;
+          const at = (data as any).creature === true ? creatures.getCreature(Number(wanted)) : wanted && wanted !== currentPlayer.id ? entityById(wanted)?.location?.position : null;
+          if (at && Math.hypot(at.x - from.x, at.y - from.y) > 1) return { x: at.x, y: at.y };
+          const way = wayOf(from.direction);
+          return { x: from.x + way.x * 100, y: from.y + way.y * 100 };
+        };
 
         if ((data as any).creature === true) {
           const creatureSpellValue = Number(spell.damage) || 0;
@@ -185,12 +240,11 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           return;
         }
 
-        const spell_range = spell.range || 100;
+        const spell_range = rangeOf(currentPlayer, spell);
         const spell_damage = spell?.damage;
         const spell_mana = spell?.mana || 0;
         const hasEffects = Array.isArray(spell?.effects) && spell.effects.length > 0;
         const spellIsHostileEffect = spellHasHostileEffects(spell);
-        const playerLevel = currentPlayer.stats.level || 1;
 
         if (currentPlayer.isVanished && spell_damage <= 0 && !spellIsHostileEffect) {
           const hasVanishEffect = Array.isArray(spell?.effects) && spell.effects.some((e: SpellEffect) => e.type === "vanish");
@@ -219,6 +273,16 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           return;
         }
 
+        const groundAim = isGroundAoe ? { x: Number((data as any).groundX), y: Number((data as any).groundY) } : undefined;
+        const short = resourceRefusal(freshPlayerForMana, spell) ?? worldRefusal(freshPlayerForMana, spell, groundAim);
+        if (short) {
+          sendPacket(wt, packetManager.notify({ message: short }));
+          listener.emit(Events.SPELL_FAILED, { player: currentPlayer, target, spellName: spell.name, reason: "resource" } as any);
+          return;
+        }
+        const aimed = target && !isAoeSpell && !isGroundAoe ? target : null;
+        const castSeconds = castSecondsAt(currentPlayer, spell, aimed && stateOfPlayer(aimed, String(currentPlayer.id)), aimed ? String(aimed.id) : undefined);
+
         if (!spell_damage && !hasEffects) {
           listener.emit(Events.SPELL_FAILED, { player: currentPlayer, target, spellName: spell.name, reason: "no_effects" } as any);
           return;
@@ -230,6 +294,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         cooldownManager.setCooldown(freshPlayerForMana.username, spell_id, performance.now() + spellCooldownTime);
         freshPlayerForMana.lastCastTime = performance.now();
         freshPlayerForMana.castingSpellId = spell_id;
+        freshPlayerForMana.castingSpell = spell.name;
 
         playerCache.set(freshPlayerForMana.id, freshPlayerForMana);
 
@@ -247,11 +312,47 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         currentPlayer.lastCastTime = freshPlayerForMana.lastCastTime;
         currentPlayer.spellCooldowns = freshPlayerForMana.spellCooldowns;
 
+        // Leaves the area of the spell on the ground. False when it could not: the mana and the cooldown are given back.
+        const leaves = (cast: SpellCast, x: number, y: number): boolean => {
+          try {
+            leaveArea(currentPlayer, cast, x, y, Number(spell.aoe_radius) || 0, Number(spell.ground_duration) || 0);
+            return true;
+          } catch (error) {
+            // No zone was made (the world has no id to give it): the cast did not happen.
+            log.error(`Ground AoE ${spell.name} of ${currentPlayer.username} was not spawned: ${error}`);
+            currentPlayer.stats.stamina = Math.min((currentPlayer.stats.stamina || 0) + actualManaCost, currentPlayer.stats.total_max_stamina ?? Infinity);
+            const failedCaster = playerCache.get(currentPlayer.id);
+            if (failedCaster?.spellCooldowns) {
+              delete failedCaster.spellCooldowns[spell_id];
+              cooldownManager.deleteCooldown(failedCaster.username, spell_id);
+              currentPlayer.spellCooldowns = failedCaster.spellCooldowns;
+            }
+            playerCache.set(currentPlayer.id, currentPlayer);
+            broadcastToAOIBestEffort(currentPlayer, packetManager.updateStats({ id: currentPlayer.id, target: currentPlayer.id, stats: currentPlayer.stats }));
+            sendPacket(wt, packetManager.notify({ message: `${spell.name} failed. Try again.` }));
+            return false;
+          }
+        };
+
+        // What a spell needs of the world may be gone once it is cast: a minion, a corpse. The cooldown is given back.
+        const lacks = (): boolean => {
+          const why = worldRefusal(currentPlayer, spell, groundAim);
+          if (!why) return false;
+          const live = playerCache.get(currentPlayer.id);
+          if (live?.spellCooldowns) {
+            delete live.spellCooldowns[spell_id];
+            cooldownManager.deleteCooldown(live.username, spell_id);
+          }
+          sendPacket(wt, packetManager.notify({ message: why }));
+          return true;
+        };
+
         // --- AoE branch: cast on self, hit everything around the caster ---
         if (isAoeSpell && !isGroundAoe) {
           currentPlayer.casting = true;
           currentPlayer.castOnSelf = true;
           currentPlayer.castId = (currentPlayer.castId || 0) + 1;
+          if (spell.can_move) currentPlayer.walkingCastId = currentPlayer.castId;
           playerCache.set(currentPlayer.id, currentPlayer);
           const thisAoeCastId = currentPlayer.castId;
           const aoeSpellStartTime = performance.now();
@@ -266,10 +367,10 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
           broadcastCastToAOI(
             currentPlayer,
-            packetManager.castSpell({ id: currentPlayer.id, spell: spell.name, time: spell.cast_time })
+            packetManager.castSpell({ id: currentPlayer.id, spell: spell.name, time: castSeconds })
           );
 
-          await new Promise((resolve) => setTimeout(resolve, spell.cast_time * 1000));
+          await new Promise((resolve) => setTimeout(resolve, castSeconds * 1000));
 
           const aoeCheckPlayer = playerCache.get(currentPlayer.id);
           if (aoeCheckPlayer && aoeCheckPlayer.castId !== thisAoeCastId) return;
@@ -315,13 +416,15 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             }
             return;
           }
+          if (lacks()) return;
           currentPlayer.stats.stamina = aoeManaCheck.stats.stamina;
           currentPlayer.stats.stamina -= actualManaCost;
           if (currentPlayer.stats.stamina < 0) currentPlayer.stats.stamina = 0;
 
+          const cast = await releaseCast(currentPlayer, spell);
           // AoE splash from caster position
-          const aoeX = currentPlayer.location.position.x;
-          const aoeY = currentPlayer.location.position.y;
+          const aoeX = cast.at?.x ?? currentPlayer.location.position.x;
+          const aoeY = cast.at?.y ?? currentPlayer.location.position.y;
           const aoeRadius = spell.aoe_radius!;
 
           // Send a projectile packet from caster to self as a visual indicator
@@ -330,107 +433,16 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             spell: spell.name, icon: getIconUrl(spell.icon), entity: false, particles: particleNames(spell.particles)
           }));
 
-          const splashTargets: Array<{ target: any }> = [];
-          const aoeIsHeal = spell_damage < 0;
-          for (const p of playersAndMirrorsNear(aoeX, aoeY, currentPlayer.location.map, aoeRadius, layerManager.getPlayerLayer(currentPlayer.id))) {
-            // A mirror (another node's player) passes the same checks; its hit goes to its owner below.
-            if (p.id === currentPlayer.id && !aoeIsHeal) continue;
-            if (p.isGuest) continue;
-            // Ghosts cannot be damaged or healed.
-            if (p.isGhost) continue;
-            if (p.isStealth) continue;
-            const inParty = inPartyList(currentPlayer, p?.username);
-            if (aoeIsHeal) {
-              // Healing AoE: only hit self and party members
-              if (p.id !== currentPlayer.id && !inParty) continue;
-            } else {
-              // Damage AoE: skip self and party members
-              if (p.id === currentPlayer.id || inParty) continue;
-            }
-            const pPos = p.location?.position;
-            if (!pPos) continue;
-            const dist = Math.sqrt((pPos.x - aoeX) ** 2 + (pPos.y - aoeY) ** 2);
-            if (dist > aoeRadius) continue;
-            // A player held in a cutscene is out of harm's way.
-            if (!aoeIsHeal && isHeld(p)) continue;
-            // Nobody in a no-PvP zone is harmed, nor anyone when the caster walked into one during the cast.
-            if (!aoeIsHeal && !(await areaSpellHarms(currentPlayer.location.position, pPos, pvpAllowed))) continue;
-            splashTargets.push({ target: p });
-          }
-
-          // Creatures don't receive healing AoE
-          if (!aoeIsHeal) splashCreatures(currentPlayer, spell, aoeX, aoeY, aoeRadius, null);
-
-          const attackerDamageBonus = currentPlayer.stats.stat_damage || 0;
-          // Hits on mirrors, sent to their owners after the local victims are done.
-          const remoteHits: Promise<boolean>[] = [];
-          for (const splash of splashTargets) {
-            const st = splash.target;
-            // Heals: WoW-style roll (negative = healing); damage: level roll + damage stat.
-            let splashDmg = spell_damage < 0
-              ? -rollHeal(spell_damage, currentPlayer.stats, spell.cast_time).amount
-              : Math.floor(Math.random() * ((playerLevel - 1) * 3 + 1)) + spell_damage + (playerLevel - 1) * 2 + attackerDamageBonus;
-            if (spell_damage === 0) splashDmg = 0;
-
-            if (splashDmg > 0) {
-              const av = st.stats?.stat_avoidance || 0;
-              if (Math.random() * 100 < av) splashDmg = 0;
-              if (splashDmg > 0) {
-                const ar = st.stats?.stat_armor || 0;
-                splashDmg = Math.floor(splashDmg * (1 - Math.min(ar, 75) / 100));
-              }
-            }
-
-            // A player of a neighbouring node: its owner checks no-PvP and immunity, and applies the hit (spec §4).
-            if (routeSplashToMirror(remoteHits, currentPlayer, st, spell, splashDmg, { skipEffects: spell_damage > 0 && splashDmg === 0, showsDamage: spell_damage !== 0, harmful: !aoeIsHeal })) continue;
-
-            {
-              let toHealth = splashDmg;
-              if (splashDmg > 0) {
-                const ab = spellEffects.consumeBarrier(st, splashDmg);
-                toHealth = splashDmg - ab;
-                if (ab > 0) spellEffects.broadcastEffectsUpdate(st);
-              }
-              st.stats.health = Math.round(st.stats.health - toHealth);
-              if (st.stats.health > st.stats.total_max_health) {
-                st.stats.health = st.stats.total_max_health;
-              }
-              listener.emit(Events.PLAYER_DAMAGED, { attacker: currentPlayer, target: st, damage: splashDmg, isCrit: false });
-
-              if (st.stats.health <= 0) {
-                await handlePlayerDeath(st, currentPlayer, { damage: splashDmg, isCrit: false });
-              } else {
-                if (!(spell_damage > 0 && splashDmg === 0)) {
-                await spellEffects.applySpellEffects(spell, currentPlayer, st,
-                  (pp: any) => broadcastStatsUpdateToAOI(pp, currentPlayer, packetManager.updateStats({ id: pp.id, target: pp.id, stats: pp.stats })),
-                  (pp: any) => spellEffects.broadcastEffectsUpdate(pp)
-                );
-                }
-                if (spell_damage !== 0) {
-                broadcastStatsUpdateToAOI(
-                  st,
-                  currentPlayer,
-                  packetManager.updateStats({ id: wt.data.id, target: st.id, stats: st.stats, isCrit: false, damage: splashDmg })
-                );
-                }
-              }
-
-              setPlayerCombat(currentPlayer, true);
-              setPlayerCombat(st, true);
-              st.last_attack = performance.now();
-
-              if (spell_damage > 0 && st.isVanished) {
-                const vId = spellEffects.getVanishedEffectId(st);
-                if (vId) {
-                  cancelEffect(st, vId);
-                  spellEffects.broadcastEffectsUpdate(st);
-                }
-              }
-            }
-          }
-
-          // The hits on mirrors go to their owners together, so one dead link delays none of the others.
-          if (remoteHits.length) await Promise.allSettled(remoteHits);
+          if ((spell.ground_duration || 0) > 0) {
+            if (!leaves(cast, aoeX, aoeY)) break;
+          } else await hitArea(currentPlayer, cast, aoeX, aoeY, aoeRadius, { toward: cast.toward ?? aimedAt() });
+          await echoCast(currentPlayer, cast);
+          await setOffTraps(currentPlayer, spell, { x: aoeX, y: aoeY }, aoeRadius);
+          void channel(currentPlayer, spell, async () => {
+            const { x, y } = currentPlayer.location.position;
+            await hitArea(currentPlayer, cast, x, y, aoeRadius, { toward: cast.toward ?? aimedAt() });
+            return true;
+          });
 
           if (currentPlayer.isVanished) {
             const cvId = spellEffects.getVanishedEffectId(currentPlayer);
@@ -461,7 +473,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const casterX = typeof casterPos === 'string' ? Number(casterPos.split(',')[0]) : casterPos.x;
           const casterY = typeof casterPos === 'string' ? Number(casterPos.split(',')[1]) : casterPos.y;
           const distToTarget = Math.sqrt((groundX - casterX) ** 2 + (groundY - casterY) ** 2);
-          const maxRange = spell.range || 100;
+          const maxRange = spell_range;
           if (distToTarget > maxRange) {
             if (freshPlayerForMana.spellCooldowns) {
               delete freshPlayerForMana.spellCooldowns[spell_id];
@@ -475,6 +487,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           currentPlayer.casting = true;
           currentPlayer.castOnSelf = false;
           currentPlayer.castId = (currentPlayer.castId || 0) + 1;
+          if (spell.can_move) currentPlayer.walkingCastId = currentPlayer.castId;
           playerCache.set(currentPlayer.id, currentPlayer);
           const thisGroundCastId = currentPlayer.castId;
           const groundCastStartTime = performance.now();
@@ -492,15 +505,15 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
           broadcastCastToAOI(
             currentPlayer,
-            packetManager.castSpell({ id: currentPlayer.id, spell: spell.name, time: spell.cast_time, groundX, groundY, groundRadius: groundAoERadius })
+            packetManager.castSpell({ id: currentPlayer.id, spell: spell.name, time: castSeconds, groundX, groundY, groundRadius: groundAoERadius })
           );
           // The preview's despawn reaches the same viewers, so none keeps a stale one.
           broadcastGroundPreviewToAOI(
             currentPlayer,
-            packetManager.groundAoeCasting({ id: currentPlayer.id, spell: spell.name, casterId: currentPlayer.id, x: groundX, y: groundY, radius: groundAoERadius, castTime: spell.cast_time })
+            packetManager.groundAoeCasting({ id: currentPlayer.id, spell: spell.name, casterId: currentPlayer.id, x: groundX, y: groundY, radius: groundAoERadius, castTime: castSeconds })
           );
 
-          await new Promise((resolve) => setTimeout(resolve, spell.cast_time * 1000));
+          await new Promise((resolve) => setTimeout(resolve, castSeconds * 1000));
 
           const groundCheckPlayer = playerCache.get(currentPlayer.id);
           if (groundCheckPlayer && groundCheckPlayer.castId !== thisGroundCastId) return;
@@ -552,11 +565,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             }
             return;
           }
+          if (lacks()) return;
           currentPlayer.stats.stamina = groundManaCheck.stats.stamina;
           currentPlayer.stats.stamina -= actualManaCost;
           if (currentPlayer.stats.stamina < 0) currentPlayer.stats.stamina = 0;
 
-          const isHeal = spell_damage < 0;
+          const cast = await releaseCast(currentPlayer, spell, undefined, groundAim);
           const isThrown = spell?.is_thrown === 1;
           const resolvedParticles = particleNames(spell.particles);
 
@@ -589,136 +603,17 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
           if (groundDuration > 0) {
             // Lingering zone
-            try {
-              spawnZone({
-                spellId: spell.id as number,
-                spellName: spell.name,
-                casterId: currentPlayer.id,
-                casterUsername: currentPlayer.username,
-                mapName: currentPlayer.location.map,
-                position: { x: groundX, y: groundY },
-                radius: groundAoERadius,
-                duration: groundDuration,
-                tickInterval: 1,
-                damagePerTick: spell_damage,
-                damageType: isHeal ? "heal" : "damage",
-                particles: resolvedParticles.length > 0 ? resolvedParticles : null,
-                effects: Array.isArray(spell.effects) ? spell.effects : null,
-                spell,
-              });
-            } catch (error) {
-              // No zone was made (the world has no id to give it): the cast did not happen, so the mana and cooldown are given back.
-              log.error(`Ground AoE ${spell.name} of ${currentPlayer.username} was not spawned: ${error}`);
-              currentPlayer.stats.stamina = Math.min((currentPlayer.stats.stamina || 0) + actualManaCost, currentPlayer.stats.total_max_stamina ?? Infinity);
-              const failedCaster = playerCache.get(currentPlayer.id);
-              if (failedCaster?.spellCooldowns) {
-                delete failedCaster.spellCooldowns[spell_id];
-                cooldownManager.deleteCooldown(failedCaster.username, spell_id);
-                currentPlayer.spellCooldowns = failedCaster.spellCooldowns;
-              }
-              playerCache.set(currentPlayer.id, currentPlayer);
-              broadcastToAOIBestEffort(currentPlayer, packetManager.updateStats({ id: currentPlayer.id, target: currentPlayer.id, stats: currentPlayer.stats }));
-              sendPacket(wt, packetManager.notify({ message: `${spell.name} failed. Try again.` }));
-              break;
-            }
+            if (!leaves(cast, groundX, groundY)) break;
+            await openForMove(currentPlayer, spell);
           } else {
             // Instant burst at ground position (no lingering)
-            const splashTargets: Array<{ target: any }> = [];
-            // Only this layer's players within the radius can be hit.
-            for (const p of playersAndMirrorsNear(groundX, groundY, currentPlayer.location.map, groundAoERadius, layerManager.getPlayerLayer(currentPlayer.id))) {
-              // A mirror (another node's player) passes the same checks; its hit goes to its owner below.
-              if (p.isGuest) continue;
-              // An admin in stealth is out of the game for everyone else: no spell touches them.
-              if (p.isStealth) continue;
-              const inParty = inPartyList(currentPlayer, p.username);
-              if (isHeal) {
-                if (p.id !== currentPlayer.id && !inParty) continue;
-              } else {
-                if (p.id === currentPlayer.id || inParty) continue;
-              }
-              const pPos = p.location?.position;
-              if (!pPos) continue;
-              const dist = Math.sqrt((pPos.x - groundX) ** 2 + (pPos.y - groundY) ** 2);
-              if (dist > groundAoERadius) continue;
-              // A player held in a cutscene is out of harm's way.
-              if (!isHeal && isHeld(p)) continue;
-              // Nobody in a no-PvP zone is harmed, nor anyone when the caster walked into one during the cast.
-              if (!isHeal && !(await areaSpellHarms(currentPlayer.location.position, pPos, pvpAllowed))) continue;
-              splashTargets.push({ target: p });
-            }
-
-            if (!isHeal) splashCreatures(currentPlayer, spell, groundX, groundY, groundAoERadius, null);
-
-            const attackerDamageBonus = currentPlayer.stats.stat_damage || 0;
-            // Hits on mirrors, sent to their owners after the local victims are done.
-            const remoteHits: Promise<boolean>[] = [];
-            for (const splash of splashTargets) {
-              const st = splash.target;
-              // Heals: WoW-style roll (negative = healing); damage: level roll + damage stat.
-              let splashDmg = spell_damage < 0
-                ? -rollHeal(spell_damage, currentPlayer.stats, spell.cast_time).amount
-                : Math.floor(Math.random() * ((playerLevel - 1) * 3 + 1)) + spell_damage + (playerLevel - 1) * 2 + attackerDamageBonus;
-              if (spell_damage === 0) splashDmg = 0;
-
-              if (splashDmg > 0) {
-                const av = st.stats?.stat_avoidance || 0;
-                if (Math.random() * 100 < av) splashDmg = 0;
-                if (splashDmg > 0) {
-                  const ar = st.stats?.stat_armor || 0;
-                  splashDmg = Math.floor(splashDmg * (1 - Math.min(ar, 75) / 100));
-                }
-              }
-
-              // A player of a neighbouring node: its owner checks no-PvP and immunity, and applies the hit (spec §4).
-              if (routeSplashToMirror(remoteHits, currentPlayer, st, spell, splashDmg, { skipEffects: spell_damage > 0 && splashDmg === 0, showsDamage: spell_damage !== 0, harmful: !isHeal })) continue;
-
-              {
-                let toHealth = splashDmg;
-                if (splashDmg > 0) {
-                  const ab = spellEffects.consumeBarrier(st, splashDmg);
-                  toHealth = splashDmg - ab;
-                  if (ab > 0) spellEffects.broadcastEffectsUpdate(st);
-                }
-                st.stats.health = Math.round(st.stats.health - toHealth);
-                if (st.stats.health > st.stats.total_max_health) {
-                  st.stats.health = st.stats.total_max_health;
-                }
-                listener.emit(Events.PLAYER_DAMAGED, { attacker: currentPlayer, target: st, damage: splashDmg, isCrit: false });
-
-                if (st.stats.health <= 0) {
-                  await handlePlayerDeath(st, currentPlayer, { damage: splashDmg, isCrit: false });
-                } else {
-                  if (!(spell_damage > 0 && splashDmg === 0)) {
-                    await spellEffects.applySpellEffects(spell, currentPlayer, st,
-                      (pp: any) => broadcastStatsUpdateToAOI(pp, currentPlayer, packetManager.updateStats({ id: pp.id, target: pp.id, stats: pp.stats })),
-                      (pp: any) => spellEffects.broadcastEffectsUpdate(pp)
-                    );
-                  }
-                  if (spell_damage !== 0) {
-                    broadcastStatsUpdateToAOI(
-                      st,
-                      currentPlayer,
-                      packetManager.updateStats({ id: wt.data.id, target: st.id, stats: st.stats, isCrit: false, damage: splashDmg })
-                    );
-                  }
-                }
-
-                setPlayerCombat(currentPlayer, true);
-                setPlayerCombat(st, true);
-                st.last_attack = performance.now();
-
-                if (splashDmg > 0 && st.isVanished) {
-                  const vId = spellEffects.getVanishedEffectId(st);
-                  if (vId) {
-                    cancelEffect(st, vId);
-                    spellEffects.broadcastEffectsUpdate(st);
-                  }
-                }
-              }
-            }
-
-            // The hits on mirrors go to their owners together, so one dead link delays none of the others.
-            if (remoteHits.length) await Promise.allSettled(remoteHits);
+            await hitArea(currentPlayer, cast, groundX, groundY, groundAoERadius);
+            await echoCast(currentPlayer, cast);
+            await setOffTraps(currentPlayer, spell, { x: groundX, y: groundY }, groundAoERadius);
+            void channel(currentPlayer, spell, async () => {
+              await hitArea(currentPlayer, cast, groundX, groundY, groundAoERadius);
+              return true;
+            });
 
             if (currentPlayer.isVanished) {
               const cvId = spellEffects.getVanishedEffectId(currentPlayer);
@@ -759,7 +654,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           return;
         }
 
-        if ((spell_damage < 0 || (spell_damage === 0 && hasEffects && !spellIsHostileEffect)) && target.id !== currentPlayer.id && !isInParty) {
+        // (a helpful spell without a range is for its caster alone)
+        if ((spell_damage < 0 || (spell_damage === 0 && hasEffects && !spellIsHostileEffect)) && target.id !== currentPlayer.id && (!isInParty || !spell.range)) {
           target = currentPlayer;
           isSelf = true;
         }
@@ -816,6 +712,10 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           listener.emit(Events.SPELL_FAILED, { player: currentPlayer, target, spellName: spell.name, reason: canAttack?.reason || "unknown" } as any);
           return;
         } else if (!playersInAttackRange.includes(target)) {
+          return;
+        }
+        if (!isSelf && (await closedOff(currentPlayer, target.location.position))) {
+          sendPacket(wt, packetManager.notify({ message: "You cannot target anyone outside of this area." }));
           return;
         }
 
@@ -881,11 +781,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           }
           listener.emit(Events.SPELL_CAST, { player: currentPlayer, spellName: spell.name, target, isEntityTarget: false });
 
+          const cast = await releaseCast(currentPlayer, spell);
           if (target.remote) {
-            await hitRemotePlayer(currentPlayer, target, remoteHit(currentPlayer, spell, 0, false, { skipEffects: !hasEffects, showsDamage: false, harmful: true }));
+            await hitRemotePlayer(currentPlayer, target, remoteHit(currentPlayer, cast.spell, 0, false, { skipEffects: !hasEffects, showsDamage: false, harmful: true }));
           } else {
             if (Array.isArray(spell.effects) && spell.effects.length > 0) {
-              await spellEffects.applySpellEffects(spell, currentPlayer, target,
+              await spellEffects.applySpellEffects(cast.spell, currentPlayer, target,
                 (pp: any) => broadcastStatsUpdateToAOI(pp, currentPlayer, packetManager.updateStats({ id: pp.id, target: pp.id, stats: pp.stats })),
                 (pp: any) => spellEffects.broadcastEffectsUpdate(pp)
               );
@@ -963,11 +864,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           }
           listener.emit(Events.SPELL_CAST, { player: currentPlayer, spellName: spell.name, target, isEntityTarget: false });
 
+          const cast = await releaseCast(currentPlayer, spell);
           if (target.remote) {
-            await hitRemotePlayer(currentPlayer, target, remoteHit(currentPlayer, spell, 0, false, { skipEffects: !hasEffects, showsDamage: false, harmful: true }));
+            await hitRemotePlayer(currentPlayer, target, remoteHit(currentPlayer, cast.spell, 0, false, { skipEffects: !hasEffects, showsDamage: false, harmful: true }));
           } else {
             if (Array.isArray(spell.effects) && spell.effects.length > 0) {
-              await spellEffects.applySpellEffects(spell, currentPlayer, target,
+              await spellEffects.applySpellEffects(cast.spell, currentPlayer, target,
                 (pp: any) => broadcastStatsUpdateToAOI(pp, currentPlayer, packetManager.updateStats({ id: pp.id, target: pp.id, stats: pp.stats })),
                 (pp: any) => spellEffects.broadcastEffectsUpdate(pp)
               );
@@ -993,6 +895,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         currentPlayer.casting = true;
         currentPlayer.castOnSelf = isSelf;
         currentPlayer.castId = (currentPlayer.castId || 0) + 1;
+        if (spell.can_move) currentPlayer.walkingCastId = currentPlayer.castId;
         playerCache.set(currentPlayer.id, currentPlayer);
         const thisCastId = currentPlayer.castId;
         const spellStartTime = performance.now();
@@ -1017,9 +920,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
         broadcastCastToAOI(
           currentPlayer,
-          packetManager.castSpell({ id: currentPlayer.id, spell: spell.name, time: spell.cast_time })
+          packetManager.castSpell({ id: currentPlayer.id, spell: spell.name, time: castSeconds })
         );
-        await new Promise((resolve) => setTimeout(resolve, spell.cast_time * 1000));
+        await new Promise((resolve) => setTimeout(resolve, castSeconds * 1000));
 
         // Abort if this cast was superseded by a new cast (e.g. interrupted then recast)
         const castCheckPlayer = playerCache.get(currentPlayer.id);
@@ -1189,39 +1092,6 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
         await new Promise((resolve) => setTimeout(resolve, delay));
 
-        const attackerDamageBonus = currentPlayer.stats.stat_damage || 0;
-        let finalDamage: number;
-        let isCrit: boolean;
-        if (spell_damage < 0) {
-          const heal = rollHeal(spell_damage, currentPlayer.stats, spell.cast_time);
-          finalDamage = -heal.amount;
-          isCrit = heal.isCrit;
-        } else {
-          const baseDamage = Math.floor(Math.random() * ((playerLevel - 1) * 3 + 1)) + spell_damage + (playerLevel - 1) * 2 + attackerDamageBonus;
-          const critDamage = currentPlayer.stats.stat_critical_damage || 0;
-          isCrit = Math.random() * 100 < (currentPlayer.stats.stat_critical_chance || 0);
-          finalDamage = isCrit ? Math.floor(baseDamage * (1 + critDamage / 100)) : baseDamage;
-        }
-
-        // Utility/effect-only spells (base damage 0) never deal damage and skip avoidance/armor
-        if (spell_damage === 0) finalDamage = 0;
-
-        log.debug(`[ATTACK] Damage calculation: spell=${spell_damage}, bonus=${attackerDamageBonus}, crit=${isCrit}, final=${finalDamage}`);
-
-        if (finalDamage > 0) {
-          const targetAvoidance = target.stats?.stat_avoidance || 0;
-          const avoidanceRoll = Math.random() * 100;
-          if (avoidanceRoll < targetAvoidance) {
-            finalDamage = 0;
-          }
-
-          if (finalDamage > 0) {
-            const targetArmor = target.stats?.stat_armor || 0;
-            const armorReduction = Math.min(targetArmor, 75) / 100;
-            finalDamage = Math.floor(finalDamage * (1 - armorReduction));
-          }
-        }
-
         const finalManaCheck = playerCache.get(currentPlayer.id);
         if (!finalManaCheck || (finalManaCheck.stats.stamina || 0) < actualManaCost) {
 
@@ -1233,6 +1103,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           return;
         }
 
+        if (lacks()) return;
         currentPlayer.stats.stamina = finalManaCheck.stats.stamina;
         currentPlayer.stats.stamina -= actualManaCost;
 
@@ -1240,10 +1111,68 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           currentPlayer.stats.stamina = 0;
         }
 
+        const released = await releaseCast(currentPlayer, spell, { player: target });
+
+        // A spell that falls apart into strikes lands them one after another, on the target and those near it.
+        if (spell_damage > 0 && effectOf(spell, "strikes") && !isSelf) {
+          playerCache.set(currentPlayer.id, currentPlayer);
+          await strikeInTurn(currentPlayer, released, { player: target });
+          await echoCast(currentPlayer, released);
+          await setOffTraps(currentPlayer, spell, target.location.position, 0);
+          broadcastToAOIBestEffort(currentPlayer, packetManager.updateStats({ id: currentPlayer.id, target: currentPlayer.id, stats: currentPlayer.stats }));
+          sendStatsToPartyMembers(currentPlayer.username, currentPlayer.id, currentPlayer.stats);
+          currentPlayer.last_attack = performance.now();
+          listener.emit(Events.SPELL_CAST, { player: currentPlayer, spellName: spell.name, target, isEntityTarget: false });
+          break;
+        }
+
+        const targetState = { ...stateOfPlayer(target, String(currentPlayer.id)), alone: true };
+        const harmful = spell_damage > 0 || spellIsHostileEffect;
+        if (harmful) noteTarget(String(currentPlayer.id), String(target.id), true);
+        if (!reaches(spell, targetState)) {
+          sendPacket(wt, packetManager.notify({ message: "That does nothing to your target now." }));
+          break;
+        }
+        // It comes to nothing: whoever it was cast at refuses it, or its caster misses.
+        if (harmful && !target.remote && (misses(currentPlayer) || refuses(target))) {
+          cameToNothing(currentPlayer, target);
+          broadcastToAOIBestEffort(currentPlayer, packetManager.updateStats({ id: currentPlayer.id, target: currentPlayer.id, stats: currentPlayer.stats }));
+          sendStatsToPartyMembers(currentPlayer.username, currentPlayer.id, currentPlayer.stats);
+          currentPlayer.last_attack = performance.now();
+          break;
+        }
+        // (a cleanse that its healing waits for)
+        const first = harmful ? null : cleanseFirst(target, fitted(released.spell, targetState));
+        const fits = first?.spell ?? fitted(released.spell, targetState);
+        if (first) throwAll(currentPlayer, target, first.thrown);
+        let finalDamage: number;
+        let isCrit = false;
+        // What the hit is worth before anything about its target: those it reaches from there go by it.
+        let plainDamage = 0;
+        if (spell_damage < 0) {
+          const heal = rollHeal(spell_damage, critStats(currentPlayer), spell.cast_time);
+          plainDamage = heal.amount * released.heal;
+          finalDamage = -Math.round(plainDamage * stateFactor(currentPlayer, spell, targetState, true) * (first?.times ?? 1));
+          isCrit = heal.isCrit;
+        } else {
+          // Utility/effect-only spells (base damage 0) never deal damage of their own and skip avoidance/armor
+          if (spell_damage > 0) {
+            plainDamage = rollDamage(currentPlayer, spell) * released.damage;
+            isCrit = takeSure(String(target.id), String(currentPlayer.id)) || Math.random() * 100 < critChanceOn(currentPlayer, spell, targetState);
+            if (isCrit) plainDamage *= 1 + (currentPlayer.stats.stat_critical_damage || 0) / 100;
+          }
+          for (const detonate of target.remote ? [] : effectsOf(spell, "detonate")) plainDamage += (setOffDots(target, String(currentPlayer.id), !!detonate.keeps) * (Number(detonate.value) || 0)) / 100;
+          finalDamage = pastDefenses(target, Math.floor(plainDamage * stateFactor(currentPlayer, spell, targetState) * againstPlayers(spell)));
+        }
+
+        log.debug(`[ATTACK] Damage calculation: spell=${spell_damage}, power=${released.damage}, crit=${isCrit}, final=${finalDamage}`);
+
         // False only when a mirrored target's owner refused the hit or did not answer: nothing landed.
         let remoteLanded = true;
+        // What it spreads, before it ends it.
+        let dotsBefore: ReturnType<typeof dotsBy> | undefined;
         if (target.remote) {
-          remoteLanded = await hitRemotePlayer(currentPlayer, target, remoteHit(currentPlayer, spell, finalDamage, isCrit, {
+          remoteLanded = await hitRemotePlayer(currentPlayer, target, remoteHit(currentPlayer, fits, finalDamage, isCrit, {
             skipEffects: spell_damage > 0 && finalDamage === 0,
             showsDamage: spell_damage !== 0,
             harmful: spell_damage > 0 || spellIsHostileEffect,
@@ -1255,29 +1184,31 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           if (target.isDead) {
             return;
           }
-          let damageToHealth = finalDamage;
-          if (finalDamage > 0) {
-            const absorbed = spellEffects.consumeBarrier(target, finalDamage);
-            damageToHealth = finalDamage - absorbed;
-            if (absorbed > 0) {
-              spellEffects.broadcastEffectsUpdate(target);
-            }
-          }
-          target.stats.health = Math.round(target.stats.health - damageToHealth);
+          const avoided = spell_damage > 0 && finalDamage === 0;
+          if (effectOf(spell, "spread_dots")) dotsBefore = dotsBy(target, String(currentPlayer.id)).map((d) => ({ ...d }));
+          if (!avoided) endPlayerStates(target, String(currentPlayer.id), endedStates(spell, targetState));
+          const taken = takeHit(target, finalDamage, blowFrom(currentPlayer, false, isCrit));
+          finalDamage = taken.damage;
+          target.stats.health = Math.round(target.stats.health - taken.toHealth);
           if (finalDamage < 0) {
             listener.emit(Events.PLAYER_HEALED, { caster: currentPlayer, target, amount: Math.abs(finalDamage), source: spell.name } as any);
+            echoHeal(currentPlayer, target, -finalDamage);
           }
           listener.emit(Events.PLAYER_DAMAGED, { attacker: currentPlayer, target, damage: finalDamage, isCrit });
 
           playerCache.set(currentPlayer.id, currentPlayer);
 
           if (target.stats.health > target.stats.total_max_health) {
+            const over = target.stats.health - target.stats.total_max_health;
             target.stats.health = target.stats.total_max_health;
+            if (spell_damage < 0) await overheal(currentPlayer, target, fits, over);
           }
 
           if (target.stats.health <= 0) {
 
           await handlePlayerDeath(target, currentPlayer, { damage: finalDamage, isCrit });
+          if (effectOf(spell, "kill_resets")) void readyAgain(currentPlayer, spell.name);
+          followed(currentPlayer, spell.name, "kill", targetState, released.gave, { target: String(target.id) });
         } else {
 
           const broadcastStats = (p: any) => {
@@ -1296,8 +1227,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           };
           // If the attack was dodged (spell deals damage but 0 got through), skip effects
           let effectResult: any = {};
-          if (!(spell_damage > 0 && finalDamage === 0)) {
-            effectResult = await spellEffects.applySpellEffects(spell, currentPlayer, target, broadcastStats, broadcastEffects);
+          if (!avoided) {
+            effectResult = await spellEffects.applySpellEffects(fits, currentPlayer, target, broadcastStats, broadcastEffects);
           }
 
           // Vanish despawn - must happen in receiver, same pattern as admin stealth
@@ -1368,97 +1299,21 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
         listener.emit(Events.SPELL_CAST, { player: currentPlayer, spellName: spell.name, target, isEntityTarget: false });
 
-        const aoeRadius = spell?.aoe_radius;
-        if (aoeRadius && aoeRadius > 0) {
-          const splashTargets: Array<{ target: any; distance: number }> = [];
-
-          for (const p of playersAndMirrorsNear(targetX, targetY, currentPlayer.location.map, aoeRadius, layerManager.getPlayerLayer(currentPlayer.id))) {
-            // A mirror (another node's player) passes the same checks; its hit goes to its owner below.
-            if (p.id === target.id) continue;
-            if (p.isGuest) continue;
-            // Ghosts cannot be damaged or healed.
-            if (p.isGhost) continue;
-            // An admin in stealth is out of the game for everyone else: no spell touches them.
-            if (p.isStealth) continue;
-            if (isInParty && inPartyList(currentPlayer, p?.username)) continue;
-            const pPos = p.location?.position;
-            if (!pPos) continue;
-            const dist = Math.sqrt((pPos.x - targetX) ** 2 + (pPos.y - targetY) ** 2);
-            if (dist > aoeRadius) continue;
-            // A player held in a cutscene is out of harm's way, here as for the target (player.canAttack).
-            if ((spell_damage > 0 || spellIsHostileEffect) && isHeld(p)) continue;
-            // The target passed player.canAttack; the players beside it are asked the same about no-PvP zones.
-            if ((spell_damage > 0 || spellIsHostileEffect) && !(await areaSpellHarms(currentPlayer.location.position, pPos, pvpAllowed))) continue;
-            splashTargets.push({ target: p, distance: dist });
-          }
-
-          // Creatures near the target take the splash too.
-          splashCreatures(currentPlayer, spell, targetX, targetY, aoeRadius, null);
-
-          // Hits on mirrors, sent to their owners after the local victims are done.
+        // What it adds of other spells, then those around the target. (a hit that was dodged brings nothing with it)
+        if (spell_damage <= 0 || finalDamage > 0) {
+          if (harmful) {
+            followed(currentPlayer, spell.name, "hit", targetState, released.gave, { target: String(target.id) });
+            if (isCrit) followed(currentPlayer, spell.name, "crit", targetState, released.gave, { target: String(target.id) });
+          } else if (spell_damage < 0) followed(currentPlayer, spell.name, "heal", targetState, released.gave, { target: String(target.id) });
           const remoteHits: Promise<boolean>[] = [];
-          for (const splash of splashTargets) {
-            const splashTarget = splash.target;
-
-            let splashDmg = spell_damage < 0
-              ? -rollHeal(spell_damage, currentPlayer.stats, spell.cast_time).amount
-              : Math.floor(Math.random() * ((playerLevel - 1) * 3 + 1)) + spell_damage + (playerLevel - 1) * 2 + attackerDamageBonus;
-            if (spell_damage === 0) splashDmg = 0;
-
-            if (splashDmg > 0) {
-              const splashAvoid = splashTarget.stats?.stat_avoidance || 0;
-              if (Math.random() * 100 < splashAvoid) splashDmg = 0;
-              if (splashDmg > 0) {
-                const splashArmor = splashTarget.stats?.stat_armor || 0;
-                splashDmg = Math.floor(splashDmg * (1 - Math.min(splashArmor, 75) / 100));
-              }
-            }
-
-            // A player of a neighbouring node: its owner checks no-PvP and immunity, and applies the hit (spec §4).
-            if (routeSplashToMirror(remoteHits, currentPlayer, splashTarget, spell, splashDmg, { showsDamage: true, harmful: spell_damage > 0 || spellIsHostileEffect })) continue;
-
-            {
-              let splashToHealth = splashDmg;
-              if (splashDmg > 0) {
-                const absorbed = spellEffects.consumeBarrier(splashTarget, splashDmg);
-                splashToHealth = splashDmg - absorbed;
-                if (absorbed > 0) spellEffects.broadcastEffectsUpdate(splashTarget);
-              }
-              splashTarget.stats.health = Math.round(splashTarget.stats.health - splashToHealth);
-              listener.emit(Events.PLAYER_DAMAGED, { attacker: currentPlayer, target: splashTarget, damage: splashDmg, isCrit: false });
-
-              if (splashTarget.stats.health <= 0) {
-                await handlePlayerDeath(splashTarget, currentPlayer, { damage: splashDmg, isCrit: false });
-              } else {
-                await spellEffects.applySpellEffects(spell, currentPlayer, splashTarget,
-                  (p: any) => broadcastStatsUpdateToAOI(p, currentPlayer, packetManager.updateStats({ id: p.id, target: p.id, stats: p.stats })),
-                  (p: any) => spellEffects.broadcastEffectsUpdate(p)
-                );
-
-                broadcastStatsUpdateToAOI(
-                  splashTarget,
-                  currentPlayer,
-                  packetManager.updateStats({
-                    id: wt.data.id,
-                    target: splashTarget.id,
-                    stats: splashTarget.stats,
-                    isCrit: false,
-                    damage: splashDmg,
-                  })
-                );
-              }
-
-              if (!isInParty) {
-                setPlayerCombat(currentPlayer, true);
-                setPlayerCombat(splashTarget, true);
-                splashTarget.last_attack = performance.now();
-              }
-            }
-          }
-
-          // The hits on mirrors go to their owners together, so one dead link delays none of the others.
+          const more = await alsoHit(currentPlayer, released, target, targetState, remoteHits);
           if (remoteHits.length) await Promise.allSettled(remoteHits);
+          await afterBlow(currentPlayer, released, { player: target }, { dealt: Math.abs(finalDamage) + more, plain: plainDamage, isCrit, spell: fits, state: targetState, ...(dotsBefore ? { dots: dotsBefore } : {}) });
         }
+        await echoCast(currentPlayer, released);
+        if (harmful) await setOffTraps(currentPlayer, spell, target.location.position, 0);
+        const struck = target;
+        if (harmful) void channel(currentPlayer, spell, () => landAgain(currentPlayer, released, { player: struck }), holdOn(currentPlayer, spell, { player: struck }));
 
         break;
       }
@@ -1522,6 +1377,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (!effectId) return;
         // The effect of an item: its stats go with it.
         if (await itemEffects.end(currentPlayer, String(effectId))) await effectsChanged(currentPlayer);
+        // Only what does them good: nobody shakes off a stun, a slow or a look by asking.
+        else if (spellEffects.getEffectsPayload(currentPlayer).some((e: any) => String(e.id) === String(effectId) && (e.isDebuff || e.permanent))) return;
         else if (spellEffects.cancelEffect(currentPlayer, effectId)) {
           spellEffects.broadcastEffectsUpdate(currentPlayer);
           broadcastToAOIBestEffort(
