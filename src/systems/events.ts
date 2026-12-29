@@ -394,7 +394,10 @@ export interface DuelStartedEvent {
     radius: number;
 }
 
-/** A duel is over. One called off during its countdown ends too, as "cancelled", without having started. */
+/**
+ * A duel is over. One called off during its countdown ends too, as "cancelled", without having started. One that had
+ * begun ends as "cancelled", with no winner, when staff took one of the two away (an admin's summon or teleport).
+ */
 export interface DuelEndedEvent {
     duelId: string;
     /** When it ended (ms since the epoch). */

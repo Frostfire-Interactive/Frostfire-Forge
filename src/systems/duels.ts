@@ -24,7 +24,7 @@ import layerManager from "../services/layermanager";
  * - no_action: one did not go at the other in time. Both: nobody wins.
  * - death: one died of something that was not the duel (a creature, a fall).
  * - disconnect: one left the game, or this server node.
- * - cancelled: it ended before it began (during the countdown). Nobody wins.
+ * - cancelled: it ended before it began (during the countdown), or staff took one of the two away. Nobody wins.
  */
 export type DuelEndReason = "defeat" | "forfeit" | "left_radius" | "no_action" | "death" | "disconnect" | "cancelled";
 
@@ -369,6 +369,18 @@ export function forfeitDuel(playerId: string): void {
   if (duel) endDuel(duel.id, otherOf(duel, pid), "forfeit");
 }
 
+/**
+ * Calls a player's duel off for something that is neither duelist's doing: staff takes one of them away (an admin's
+ * summon or teleport). Nobody wins, whether it had begun or not, and nobody loses a duel they did not leave. Whether
+ * there was a duel to call off.
+ */
+export function cancelDuel(playerId: unknown): boolean {
+  const duel = duelOf(String(playerId ?? ""));
+  if (!duel) return false;
+  endDuel(duel.id, null, "cancelled");
+  return true;
+}
+
 /** A duelist died of something that was not the duel: the other wins. */
 function onDuelistDeath(playerId: unknown): void {
   const pid = String(playerId ?? "");
@@ -386,8 +398,10 @@ function outOf(duel: Duel, playerId: string, now: number): DuelEndReason | null 
   if (!p || p.handoff || p.wt?.data?.handedOff) return "disconnect";
   if (p.isDead || p.isGhost || Number(p.stats?.health) <= 0) return "death";
   if (String(p.location?.map ?? "").replace(".json", "") !== duel.map) return "left_radius";
-  // On another layer of the map: gone from the duel's ground as surely as by walking off it. What moves players between
-  // layers by itself leaves duelists where they are (aoi.ts), so this is one who was taken away (a summon, a command).
+  // On another layer of the map: gone from the duel's ground as surely as by walking off it. Nothing should get a
+  // duelist here: what moves players between layers by itself leaves them where they are (aoi.ts), a summon by a
+  // player is refused (summonstones.ts) and one by staff calls the duel off first (cancelDuel). It is kept so that a
+  // duel whose two can no longer reach each other ends at once, whatever moved one of them, and does not hang.
   if (layerOf(playerId) !== duel.layerId) return "left_radius";
   if (!duel.avoidance) return null;
   const pos = p.location?.position;

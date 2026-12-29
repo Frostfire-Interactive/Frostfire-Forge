@@ -343,6 +343,8 @@ registerPlayerAction("cells-summon", guardedAction("cells-summon", (target, args
     else if (target.wt) sendPacket(target.wt, packetManager.notify({ message: heldNote(target, target.username) }));
     return;
   }
+  // Staff moves a duelist (or an admin in a duel moves themselves): the duel is called off first, and nobody loses it.
+  cancelDuel(target.id);
   if (target.wt && !teleport) sendPacket(target.wt, packetManager.notify({ message: "You have been summoned by an admin" }));
   await teleportPlayerWrapper(target, map, x, y);
   if (!teleport) void deliverToPlayer(by, packetManager.notify({ message: `Summoned ${shownName(target.username)} to your location` }));
@@ -1823,7 +1825,7 @@ import { deliverToPlayer, hearDeliveries, isOnline, registerPlayerAction, runOnP
 import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
 import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
-import { duelRadiusPx, duelShields, isInDuel, onPlayerDisconnect as duelDisconnect, setDuelOwnerOf } from "../systems/duels";
+import { cancelDuel, duelRadiusPx, duelShields, isInDuel, onPlayerDisconnect as duelDisconnect, setDuelOwnerOf } from "../systems/duels";
 import { editorPlaces } from "../systems/editorplaces";
 import { dungeonDefs, dungeonTitle } from "../systems/dungeons/definitions";
 import { propertyOf, titleIn } from "../modules/maptitle";
