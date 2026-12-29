@@ -352,10 +352,12 @@ export const SETTINGS: readonly SettingDef[] = [
     help: "Whether players may duel inside dungeon instances; applies from the next duel request." },
   { key: "duelAvoidanceEnabled", section: "Duels", label: "Avoidance rules (1 on, 0 off)", kind: "number", default: 1, min: 0, max: 1, integer: true,
     help: "Whether the radius and inactivity forfeit rules are active; applies from the next duel." },
-  { key: "duelRadiusTiles", section: "Duels", label: "Duel radius (tiles)", kind: "number", default: 15, min: 5, max: 100, integer: true,
+  { key: "duelRadiusTiles", section: "Duels", label: "Duel radius (tiles)", kind: "number", default: 50, min: 5, max: 500, integer: true,
     help: "How far from the duel's center a duelist may go before forfeiting; applies from the next duel." },
   { key: "duelInactivitySeconds", section: "Duels", label: "No-action forfeit (seconds)", kind: "number", default: 30, min: 0, max: 300, integer: true,
     help: "How long a duelist may go without an offensive action before forfeiting. 0: no inactivity rule; applies from the next duel." },
+  { key: "duelCenterMarker", section: "Duels", label: "Center marker image (optional)", kind: "text", default: "", maxLength: 200,
+    help: "Path to a sprite image drawn at the duel center (e.g. \"flag.png\"). Leave empty for the default diamond marker." },
 
   { key: "mapZoneColors", section: "Maps", label: "Zone colors by kind", kind: "colors", maxLength: 2000,
     default: "grassland #6f9a45, forest #3f7440, rock #8a6848, desert #dcb96e, snow #dfe8ee",

@@ -1873,7 +1873,7 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "CREATURE_TARGETED", data })),
     ] as any[];
   },
-  duelCountdown: (data: { duelId: string; challengerId: string; challengerUsername: string; acceptorId: string; acceptorUsername: string; center: { x: number; y: number }; radiusPx: number; countdownSeconds: number }) => {
+  duelCountdown: (data: { duelId: string; challengerId: string; challengerUsername: string; acceptorId: string; acceptorUsername: string; center: { x: number; y: number }; radiusPx: number; countdownSeconds: number; centerMarker?: string }) => {
     return [
       packet.encode(JSON.stringify({ type: "DUEL_COUNTDOWN", data })),
     ] as any[];

@@ -197,6 +197,8 @@ export function startDuel(challenger: any, acceptor: any): void {
   playerToDuel.set(String(acceptor.id), id);
 
   // Send countdown packet to both
+  const markerRaw = setting("duelCenterMarker");
+  const centerMarker = typeof markerRaw === "string" && markerRaw ? markerRaw : undefined;
   const pkt = packetManager.duelCountdown({
     duelId: id,
     challengerId: String(challenger.id),
@@ -206,6 +208,7 @@ export function startDuel(challenger: any, acceptor: any): void {
     center,
     radiusPx,
     countdownSeconds,
+    centerMarker,
   });
   sendPacket(challenger, pkt);
   sendPacket(acceptor, pkt);
