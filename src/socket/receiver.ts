@@ -831,20 +831,34 @@ export function duelRefusal(asker: any, asked: any): string | null {
   if (isTrading(asked.username)) return `${their} is currently trading.`;
   if (asker.handoff || asker.wt?.data?.handedOff) return "You are busy.";
   if (asked.handoff || asked.wt?.data?.handedOff) return `${their} is busy.`;
-  // Same map check
+  // On one map, and no further apart than a duel's ground reaches: its middle is halfway between them.
   const askerMap = String(asker.location?.map ?? "").replace(".json", "");
   const askedMap = String(asked.location?.map ?? "").replace(".json", "");
-  if (!askerMap || !askedMap || askerMap !== askedMap) return `${their} is too far away.`;
-  // Location restrictions
-  const inDungeon = isCopyKey(askerMap);
-  if (inDungeon && !setting("duelAllowInDungeon")) return "Duels are not allowed in dungeons.";
-  if (!inDungeon && !setting("duelAllowInWorld")) return "Duels are not allowed here.";
+  const from = asker.location?.position, to = asked.location?.position;
+  if (!askerMap || askerMap !== askedMap || !from || !to || !(Math.hypot(from.x - to.x, from.y - to.y) <= duelRadiusPx(askerMap))) return `${their} is too far away to duel.`;
+  return null;
+}
+
+/**
+ * Why a duel cannot be held where the two stand, in words for whoever asks; null when it can. Each stands in one of
+ * three kinds of place, and each kind has its setting: a dungeon, a town (a no-PvP area) or the open world.
+ */
+export async function duelPlaceRefusal(asker: any, asked: any): Promise<string | null> {
+  for (const who of [asker, asked]) {
+    if (isCopyKey(String(who.location?.map ?? "").replace(".json", ""))) {
+      if (!setting("duelAllowInDungeon")) return "Duels are not allowed in dungeons.";
+      continue;
+    }
+    const open = await player.isInPvPZone(who.location.map, who.location.position as PositionData, PVP_BODY);
+    if (!open && !setting("duelAllowInTown")) return "Duels are not allowed in towns.";
+    if (open && !setting("duelAllowInWorld")) return "Duels are not allowed in the open world.";
+  }
   return null;
 }
 
 export async function requestDuel(wt: any, asker: any, askedId: unknown): Promise<void> {
   const asked = entityById(askedId as string);
-  const refusal = duelRefusal(asker, asked);
+  const refusal = duelRefusal(asker, asked) ?? (await duelPlaceRefusal(asker, asked));
   if (refusal) {
     sendPacket(wt, packetManager.notify({ message: refusal }));
     return;
@@ -1801,7 +1815,7 @@ import { deliverToPlayer, hearDeliveries, isOnline, registerPlayerAction, runOnP
 import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
 import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
-import { isInDuel, onPlayerDisconnect as duelDisconnect, setDuelOwnerOf } from "../systems/duels";
+import { duelRadiusPx, isInDuel, onPlayerDisconnect as duelDisconnect, setDuelOwnerOf } from "../systems/duels";
 import { editorPlaces } from "../systems/editorplaces";
 import { dungeonDefs, dungeonTitle } from "../systems/dungeons/definitions";
 import { propertyOf, titleIn } from "../modules/maptitle";

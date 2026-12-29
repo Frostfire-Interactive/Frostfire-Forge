@@ -27,7 +27,7 @@ import { summonSpot, targetProblem, touchStone } from "../summonstones";
 import { randomBytes } from "../../modules/hash";
 import { forgetLook } from "../looks";
 import { syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate } from "../aoi";
-import { answerTradeIfAcross, channelLineOk, chatHearing, chatLinksOf, duelRefusal, getAnimationNameForDirection, guildDone, guildEditOk, isQuestRateLimited, kickedFromGuild, offerInvitation, officerChat, pushGuild, partyViewChanged, queueSpawnForReceivers, sendAnimationTo, sendIgnoreAnswer, sendPacket, sendReport, sendTradeState, shownName, subscriptionLocked, tradeRefusal, withSender } from "../receiver";
+import { answerTradeIfAcross, channelLineOk, chatHearing, chatLinksOf, duelPlaceRefusal, duelRefusal, getAnimationNameForDirection, guildDone, guildEditOk, isQuestRateLimited, kickedFromGuild, offerInvitation, officerChat, pushGuild, partyViewChanged, queueSpawnForReceivers, sendAnimationTo, sendIgnoreAnswer, sendPacket, sendReport, sendTradeState, shownName, subscriptionLocked, tradeRefusal, withSender } from "../receiver";
 import { startDuel as beginDuel } from "../../systems/duels";
 import type { PacketContext } from "./context";
 
@@ -955,12 +955,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             break;
           }
           // Re-validate — things may have changed since the request was sent.
-          const refusal = duelRefusal(currentPlayer, inviter);
+          const refusal = duelRefusal(currentPlayer, inviter) ?? (await duelPlaceRefusal(currentPlayer, inviter));
           if (refusal) {
             sendPacket(wt, packetManager.notify({ message: refusal }));
             break;
           }
-          beginDuel(inviter, currentPlayer);
+          if (!beginDuel(inviter, currentPlayer)) sendPacket(wt, packetManager.notify({ message: "The duel could not be started." }));
           break;
         }
 
