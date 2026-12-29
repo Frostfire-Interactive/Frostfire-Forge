@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, mock, setSystemTime, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { databaseModule } from "./setup";
 
 // Duels (systems/duels.ts): the life of one, and what it lets through of the hits, heals and casts around it (systems/hits.ts).
@@ -12,6 +13,10 @@ const { Events } = await import("../systems/events");
 const { SETTINGS, validateValue } = await import("../systems/gamesettings/registry");
 const { setting, textSetting } = await import("../systems/gamesettings/store");
 const { takeHit } = await import("../systems/hits");
+const layerManager = (await import("../services/layermanager")).default;
+const { applySpellEffects, clearSlows, clearStuns, isStunned } = await import("../systems/spelleffects");
+const { clearModifiers } = await import("../systems/modifiers");
+const { mayHarm } = await import("../systems/creatures/minions");
 
 let made = 0;
 const players: any[] = [];
@@ -373,5 +378,178 @@ describe("how a duel ends", () => {
     expect(duelRadiusPx("duelmap")).toBe(15 * 16);
     await settings({ duelRadiusTiles: "30" });
     expect(duelRadiusPx("duelmap")).toBe(30 * 16);
+  });
+});
+
+describe("who may be challenged", () => {
+  // The receiver's own check, as written: it is asked when a challenge is sent (by the challenger) and again when it
+  // is accepted (by who was challenged), so each test asks it both ways round.
+  const receiver = readFileSync(new URL("../socket/receiver.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const start = receiver.indexOf("export function duelRefusal(");
+  const code = receiver.slice(start, receiver.indexOf("\n}\n", start) + 2).replace(/^export /, "");
+  const layers = new Map<string, string>();
+  const names = ["shownName", "isHeld", "isInDuel", "isTrading", "duelRadiusPx", "layerManager"];
+  const body = new Bun.Transpiler({ loader: "ts" }).transformSync(`export function make({ ${names.join(", ")} }: any) { ${code}\nreturn duelRefusal; }`);
+  const duelRefusal: (asker: any, asked: any) => string | null = new Function(`"use strict";\n${body.replace(/^export /gm, "")}\nreturn make;`)()({
+    shownName: (name: string) => name,
+    isHeld: () => false,
+    isInDuel,
+    isTrading: () => false,
+    duelRadiusPx,
+    layerManager: { getPlayerLayer: (id: string) => layers.get(id) ?? null },
+  });
+  afterEach(() => layers.clear());
+
+  test("two who stand together and do nothing else may duel", () => {
+    const a = stand(100, 100), b = stand(140, 100);
+    expect(duelRefusal(a, b)).toBeNull();
+    expect(duelRefusal(b, a)).toBeNull();
+  });
+
+  test("not while the challenger is in combat, when it is sent or when it is accepted", () => {
+    const challenger = stand(100, 100), challenged = stand(140, 100);
+    challenger.combat = true;
+    expect(duelRefusal(challenger, challenged)).toBe("You cannot duel while in combat.");
+    expect(duelRefusal(challenged, challenger)).toBe(`${challenger.username} is in combat.`);
+  });
+
+  test("not while the one challenged is in combat, when it is sent or when it is accepted", () => {
+    const challenger = stand(100, 100), challenged = stand(140, 100);
+    challenged.combat = true;
+    expect(duelRefusal(challenger, challenged)).toBe(`${challenged.username} is in combat.`);
+    expect(duelRefusal(challenged, challenger)).toBe("You cannot duel while in combat.");
+  });
+
+  test("a fight that began after the challenge was sent keeps it from being accepted", () => {
+    const challenger = stand(100, 100), challenged = stand(140, 100);
+    expect(duelRefusal(challenger, challenged)).toBeNull();
+    challenger.combat = true;
+    expect(duelRefusal(challenged, challenger)).not.toBeNull();
+  });
+
+  test("a player of another server node is not challenged", () => {
+    const a = stand(100, 100), b = stand(140, 100);
+    b.remote = true;
+    expect(duelRefusal(a, b)).toContain("cannot duel");
+  });
+
+  test("nor one on another layer of the map", () => {
+    const a = stand(100, 100), b = stand(140, 100);
+    layers.set(a.id, "duelmap:layer_1").set(b.id, "duelmap:layer_2");
+    expect(duelRefusal(a, b)).toBe(`${b.username} is too far away to duel.`);
+    layers.set(b.id, "duelmap:layer_1");
+    expect(duelRefusal(a, b)).toBeNull();
+  });
+});
+
+describe("the layers of a map", () => {
+  const real = layerManager.getPlayerLayer.bind(layerManager);
+  const layers = new Map<string, string>();
+  afterEach(() => {
+    layers.clear();
+    layerManager.getPlayerLayer = real;
+  });
+  const onLayers = () => { layerManager.getPlayerLayer = (id: string) => layers.get(String(id)) ?? null; };
+
+  test("no duel is made between two on different layers", () => {
+    onLayers();
+    const a = stand(100, 100), b = stand(140, 100);
+    layers.set(a.id, "duelmap:layer_1").set(b.id, "duelmap:layer_2");
+    expect(startDuel(a, b)).toBe(false);
+    expect(isInDuel(a.id)).toBe(false);
+  });
+
+  test("a duelist taken to another layer has left the duel's ground", () => {
+    onLayers();
+    const a = stand(100, 100), b = stand(140, 100);
+    layers.set(a.id, "duelmap:layer_1").set(b.id, "duelmap:layer_1");
+    startDuel(a, b);
+    duelTick(afterCountdown());
+    layers.set(b.id, "duelmap:layer_2");
+    duelTick(afterCountdown() + 500);
+    expect(ended[0]).toMatchObject({ reason: "left_radius" });
+    expect(ended[0].winner.id).toBe(a.id);
+  });
+});
+
+describe("what a spell leaves on a duelist", () => {
+  const nothing = () => {};
+  const stun = { id: 9001, name: "Test Stun", icon: null, damage: 0, effects: [{ type: "stun", duration: 30 }] } as any;
+  const slow = { id: 9002, name: "Test Slow", icon: null, damage: 0, effects: [{ type: "slow", value: 50, duration: 30 }] } as any;
+  afterEach(() => {
+    for (const p of players) {
+      clearStuns(p.id);
+      clearSlows(p.id);
+      clearModifiers(p.id);
+      p.stunnedUntil = 0;
+    }
+  });
+
+  test("the stuns and slows of the two go with the duel", async () => {
+    const [a, b] = fighting();
+    await applySpellEffects(stun, a, b, nothing, nothing);
+    await applySpellEffects(slow, a, b, nothing, nothing);
+    expect(isStunned(b)).toBe(true);
+    expect(b.slowPercent).toBe(50);
+    forfeitDuel(b.id);
+    expect(isStunned(b)).toBe(false);
+    expect(b.slowPercent).toBe(0);
+  });
+
+  test("a stun somebody else put on a duelist before the duel stays", async () => {
+    const a = stand(100, 100), b = stand(140, 100), other = stand(120, 100);
+    await applySpellEffects(stun, other, b, nothing, nothing);
+    startDuel(a, b);
+    duelTick(afterCountdown());
+    forfeitDuel(a.id);
+    expect(isStunned(b)).toBe(true);
+  });
+
+  test("a spell from outside leaves nothing on a duelist, however it reaches them", async () => {
+    const [, b] = fighting();
+    const other = stand(120, 100);
+    await applySpellEffects(stun, other, b, nothing, nothing);
+    expect(isStunned(b)).toBe(false);
+    // (a player of another server node is outside as well: this node does not hold them)
+    await applySpellEffects(slow, { id: "someone-of-another-node", username: "far", remote: true }, b, nothing, nothing);
+    expect(b.slowPercent ?? 0).toBe(0);
+  });
+
+  test("a spell that was on its way when the duel ended leaves nothing on the loser", async () => {
+    const [a, b] = fighting();
+    forfeitDuel(b.id);
+    await applySpellEffects(stun, a, b, nothing, nothing);
+    expect(isStunned(b)).toBe(false);
+  });
+
+  test("a creature of the world stuns a duelist as it stuns anyone", async () => {
+    const [, b] = fighting();
+    await applySpellEffects(stun, { id: "creature:55", username: "Wolf", isCreature: true }, b, nothing, nothing);
+    expect(isStunned(b)).toBe(true);
+  });
+});
+
+describe("the minions of duelists", () => {
+  const minion = (owner: any) => ({ owner: String(owner.id), minion: { open: false } }) as any;
+
+  test("the two of a running duel harm each other's minions, where nobody else could", () => {
+    const [a, b] = fighting();
+    expect(mayHarm(a, minion(b))).toBe(true);
+    expect(mayHarm(b, minion(a))).toBe(true);
+    expect(mayHarm(a, minion(a))).toBe(false);
+  });
+
+  test("not before the duel has begun", () => {
+    const a = stand(100, 100), b = stand(140, 100);
+    startDuel(a, b);
+    expect(mayHarm(a, minion(b))).toBe(false);
+  });
+
+  test("nobody outside harms a duelist's minion, and a duelist harms nobody else's", () => {
+    const [a] = fighting();
+    const other = stand(120, 100);
+    const open = (owner: any) => ({ owner: String(owner.id), minion: { open: true } }) as any;
+    expect(mayHarm(other, open(a))).toBe(false);
+    expect(mayHarm(a, open(other))).toBe(false);
   });
 });
