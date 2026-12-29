@@ -16,7 +16,7 @@ import { broadcastEffectsUpdate, extendVisual } from "./spelleffects";
 import { damageTaken, setOwing } from "./selfstate";
 import { passivesOf, passiveSum, setCounter } from "./spellpower";
 import { talentRules } from "./talents";
-import { duelSpares } from "./duels";
+import { duelSpares, duelStriker, onDuelOver } from "./duels";
 import { isUnder, setTieClock, sweepTies, tiesOf, tiesOn, tieCount, untie, untieAllOf, type Tie } from "./ties";
 
 // What comes after damage: what a link passes on, what is written down, answers to a blow, heals in need, and damage put
@@ -408,19 +408,44 @@ export function playerDied(target: any, killer: any): void {
 
 // ------------------------------------------------------- damage put off
 
-interface Part { each: number; left: number }
+/** A hit that was put off, in what is still to come of it. `by`: whose hit it was, where it was somebody's. */
+interface Part { each: number; left: number; by?: string }
 const owedBy = (player: any, now: number) => carriedBy(player, "owed", now);
 setOwing((player, now) => owedBy(player, now).length > 0);
 
-setPutOff((target, spell, amount, seconds) => {
+setPutOff((target, spell, amount, seconds, fromId) => {
   const now = Date.now();
   const ticks = Math.max(1, Math.round(seconds));
   const before = owedBy(target, now).find(({ on }) => on.spell === spell)?.carried;
-  const parts: Part[] = [...(before?.more?.parts ?? []), { each: amount / ticks, left: ticks }];
+  const parts: Part[] = [...(before?.more?.parts ?? []), { each: amount / ticks, left: ticks, ...(fromId ? { by: fromId } : {}) }];
   // (one tick more than it needs: the last part is paid before its time is over)
   addCarried(target, spell, { type: "owed", value: 0, casterId: String(target.id), text: "Damage put off", more: { parts }, seconds: ticks + 2 }, { icon: null, particles: null }, now);
   owing.add(String(target.id));
   keepTime();
+});
+
+// A duel is over: what its two still owe of each other's hits is not paid. A duel is fought to 1 health, and the debt
+// of a hit taken in it would be paid after it, on a loser who has 1 health left: they would die of the duel after all.
+// During the duel duelSpares holds such a payment to 1 health, but that ends with the duel. What was owed was one sum
+// for all hits, whoever dealt them, so each part now says whose hit it was (Part.by) and only the opponent's go: a debt
+// from a creature, or from a fight before the duel, is still paid. A duel is no way out of that.
+onDuelOver((aId, bId) => {
+  const now = Date.now();
+  for (const [targetId, strikerId] of [[aId, bId], [bId, aId]]) {
+    const target = playerCache.get(targetId);
+    if (!target) continue;
+    let forgiven = false;
+    for (const { carried } of owedBy(target, now)) {
+      const parts = carried.more.parts as Part[];
+      const kept = parts.filter((p) => p.by === undefined || duelStriker(p.by) !== strikerId);
+      if (kept.length === parts.length) continue;
+      carried.more.parts = kept;
+      // (nothing left of it: it is over, as when its last part was paid)
+      if (!kept.length) carried.expiresAt = now;
+      forgiven = true;
+    }
+    if (forgiven) broadcastEffectsUpdate(target);
+  }
 });
 
 /** Goes on with what a player owes: they came from another server. */

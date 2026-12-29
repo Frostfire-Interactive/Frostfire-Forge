@@ -60,7 +60,7 @@ let minions: MinionShield | null = null;
 export const setMinionShield = (shield: MinionShield | null): void => { minions = shield; };
 
 /** Damage of a player that comes later instead of now; set by aftermath.ts. */
-let putOff: ((target: any, spell: string, amount: number, seconds: number) => void) | null = null;
+let putOff: ((target: any, spell: string, amount: number, seconds: number, fromId?: string) => void) | null = null;
 export const setPutOff = (fn: typeof putOff): void => { putOff = fn; };
 
 /** What a heal is worth on this player: what runs on them, and less while they fight other players. */
@@ -208,7 +208,8 @@ export function takeHit(target: any, amount: number, from: HitFrom | null = null
       const later = Math.min(toHealth, Math.round((toHealth * carried.value) / 100));
       if (!(later > 0) || !putOff) continue;
       const comes = Math.round(later * (1 - (Number(carried.more?.gone) || 0) / 100));
-      if (comes > 0) putOff(target, on.spell, comes, Number(carried.more?.over) || 1);
+      // (whose hit it was goes along: a duel that ends takes back what its two still owe each other, aftermath.ts)
+      if (comes > 0) putOff(target, on.spell, comes, Number(carried.more?.over) || 1, from?.id);
       toHealth -= later;
       damage -= later;
     }
