@@ -670,6 +670,9 @@ export async function processZoneTicks(): Promise<void> {
             if (mirror.isGuest || mirror.isGhost || mirror.isDead || mirror.isStealth) continue;
             const mPos = mirror.location?.position;
             if (!mPos || (zone.points && !inZone(zone, mPos))) continue;
+            // A duel is held on this node: a duelist's area harms nobody of another node, as it harms nobody here but
+            // their opponent (duels.ts). Their node would have to know of the duel to refuse the hit, and does not.
+            if (duelShields(zone.casterId, mirror.id, !isHeal)) continue;
             const inParty = inPartyList(caster, mirror.username);
             if (isHeal) {
               if (!inParty) continue;

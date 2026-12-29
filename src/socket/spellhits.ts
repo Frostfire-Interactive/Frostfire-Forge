@@ -537,11 +537,12 @@ export async function hitPlayer(caster: any, cast: SpellCast, target: any, remot
   const dodged = !heals && plain > 0 && amount === 0;
   const shows = base !== 0 || plain > 0;
 
+  // A duel keeps out what has no part in it: neither the hit nor what the spell would leave on them lands (duels.ts).
+  // Asked before the hit is sent to another node, which does not know of a duel held here.
+  if (duelShields(casterId, target.id, !helps)) return null;
+
   // A player of a neighbouring node: its owner checks no-PvP and immunity, and applies the hit (spec 4).
   if (routeSplashToMirror(remote, caster, target, spell, amount, { skipEffects: dodged || rules.bare, showsDamage: shows, harmful: !helps })) return { dealt: Math.abs(amount), plain, isCrit, spell };
-
-  // A duel keeps out what has no part in it: neither the hit nor what the spell would leave on them lands (duels.ts).
-  if (duelShields(casterId, target.id, !helps)) return null;
   if (!rules.bare) endPlayerStates(target, casterId, endedStates(spell, state));
   const taken = takeHit(target, amount, blowFrom(caster, rules.quiet, isCrit));
   const full = Math.max(0, target.stats.health - taken.toHealth - target.stats.total_max_health);
