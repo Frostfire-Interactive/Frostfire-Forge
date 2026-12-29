@@ -814,6 +814,62 @@ export async function requestTrade(wt: any, asker: any, askedId: unknown): Promi
   sendPacket(wt, packetManager.notify({ message: `Trade request sent to ${shownName(asked.username)}` }));
 }
 
+/** Why a duel between asker and asked cannot happen, in words for asker. Null when it can. */
+export function duelRefusal(asker: any, asked: any): string | null {
+  if (!asked) return "That player is not online.";
+  if (String(asker.id) === String(asked.id)) return "You cannot duel yourself.";
+  const their = shownName(asked.username);
+  if (asker.isGuest) return "Please create an account to use that feature.";
+  if (asked.isGuest) return `${their} is a guest and cannot duel.`;
+  if (asker.isDead || asker.isGhost) return "You cannot duel while dead.";
+  if (asked.isDead || asked.isGhost) return `${their} is dead.`;
+  if (isHeld(asker)) return "You cannot duel right now.";
+  if (isHeld(asked)) return `${their} is busy.`;
+  if (isInDuel(String(asker.id))) return "You are already in a duel.";
+  if (isInDuel(String(asked.id))) return `${their} is already in a duel.`;
+  if (isTrading(asker.username)) return "You cannot duel while trading.";
+  if (isTrading(asked.username)) return `${their} is currently trading.`;
+  if (asker.handoff || asker.wt?.data?.handedOff) return "You are busy.";
+  if (asked.handoff || asked.wt?.data?.handedOff) return `${their} is busy.`;
+  // Same map check
+  const askerMap = String(asker.location?.map ?? "").replace(".json", "");
+  const askedMap = String(asked.location?.map ?? "").replace(".json", "");
+  if (!askerMap || !askedMap || askerMap !== askedMap) return `${their} is too far away.`;
+  // Location restrictions
+  const inDungeon = isCopyKey(askerMap);
+  if (inDungeon && !setting("duelAllowInDungeon")) return "Duels are not allowed in dungeons.";
+  if (!inDungeon && !setting("duelAllowInWorld")) return "Duels are not allowed here.";
+  return null;
+}
+
+export async function requestDuel(wt: any, asker: any, askedId: unknown): Promise<void> {
+  const asked = entityById(askedId as string);
+  const refusal = duelRefusal(asker, asked);
+  if (refusal) {
+    sendPacket(wt, packetManager.notify({ message: refusal }));
+    return;
+  }
+
+  const invite_data = {
+    action: "DUEL_REQUEST",
+    message: `${shownName(asker.username)} challenges you to a duel!`,
+    originator: asker.id.toString(),
+    authorization: randomBytes(16).toString(),
+  };
+  // One duel request at a time: asking again takes back the one before.
+  asker.invitations = asker.invitations.filter((inv: any) => inv.action !== "DUEL_REQUEST");
+  asker.invitations.push({
+    action: invite_data.action,
+    originator: invite_data.originator,
+    authorization: invite_data.authorization,
+    target: asked.id.toString(),
+  });
+  playerCache.set(asker.id, asker);
+
+  await sendInvitation(asker, asked.username, invite_data);
+  sendPacket(wt, packetManager.notify({ message: `Duel request sent to ${shownName(asked.username)}` }));
+}
+
 export async function tradeAction(wt: any, player: any, op: "offer" | "accept" | "cancel", offer?: unknown): Promise<void> {
   if (tradeLink.hostOf(player.username)) {
     if (isQuestRateLimited(`trade-relay:${player.id}`)) {
@@ -967,6 +1023,10 @@ listener.on(Events.PLAYER_DISCONNECT, endTradeOfLeaver);
 listener.on(Events.PLAYER_ENTERED_COMBAT, (event: any) => broadcastCombatState(event?.player));
 listener.on(Events.PLAYER_LEFT_COMBAT, (event: any) => broadcastCombatState(event?.player));
 listener.on(Events.PLAYER_LOGOUT, endTradeOfLeaver);
+
+// Duel cleanup on disconnect/logout
+listener.on(Events.PLAYER_DISCONNECT, (e: any) => duelDisconnect(e?.player?.id));
+listener.on(Events.PLAYER_LOGOUT, (e: any) => duelDisconnect(e?.player?.id));
 
 /** Where the world's players start: the spawn the settings name, else the default map's own, else its middle. */
 function worldSpawn(): { map: string; x: number; y: number } {
@@ -1738,6 +1798,7 @@ import { deliverToPlayer, hearDeliveries, isOnline, registerPlayerAction, runOnP
 import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
 import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
+import { isInDuel, onPlayerDisconnect as duelDisconnect, startDuel as beginDuel } from "../systems/duels";
 import { editorPlaces } from "../systems/editorplaces";
 import { dungeonDefs, dungeonTitle } from "../systems/dungeons/definitions";
 import { propertyOf, titleIn } from "../modules/maptitle";
