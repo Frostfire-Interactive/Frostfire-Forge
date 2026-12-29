@@ -1821,7 +1821,7 @@ import { deliverToPlayer, hearDeliveries, isOnline, registerPlayerAction, runOnP
 import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
 import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
-import { duelRadiusPx, isInDuel, onPlayerDisconnect as duelDisconnect, setDuelOwnerOf } from "../systems/duels";
+import { duelRadiusPx, duelShields, isInDuel, onPlayerDisconnect as duelDisconnect, setDuelOwnerOf } from "../systems/duels";
 import { editorPlaces } from "../systems/editorplaces";
 import { dungeonDefs, dungeonTitle } from "../systems/dungeons/definitions";
 import { propertyOf, titleIn } from "../modules/maptitle";
@@ -5853,6 +5853,9 @@ async function applyRemotePlayerHit(targetId: string, hit: PlayerHit, caster: an
   const { damage, toHealth } = takeHit(target, Number(hit.damage) || 0, blowFrom(caster));
   target.stats.health = Math.round(target.stats.health - toHealth);
   if (target.stats.health > target.stats.total_max_health) target.stats.health = target.stats.total_max_health;
+  // A duel is held on this node, and a player of another node has no part in it: neither the hit nor what the spell
+  // would leave on the duelist (a stun, a slow) lands, and no help reaches them from there either (duels.ts).
+  if (duelShields(hit.casterId, targetId, hit.harmful || Number(hit.damage) > 0)) return { outcome: "refused", reason: "immune" };
   if (damage < 0) listener.emit(Events.PLAYER_HEALED, { caster, target, amount: Math.abs(damage), source: hit.spell?.name } as any);
   listener.emit(Events.PLAYER_DAMAGED, { attacker: caster, target, damage, isCrit: hit.isCrit });
   if (hit.harmful) recordAttack(caster.id, target.id);
