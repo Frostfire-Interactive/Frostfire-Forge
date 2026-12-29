@@ -830,6 +830,9 @@ export function duelRefusal(asker: any, asked: any): string | null {
   if (isTrading(asker.username)) return "You cannot duel while trading.";
   if (isTrading(asked.username)) return `${their} is currently trading.`;
   if (asker.handoff || asker.wt?.data?.handedOff) return "You are busy.";
+  // A duel keeps everyone else out: one begun in the middle of a fight would be a way out of it.
+  if (asker.combat) return "You cannot duel while in combat.";
+  if (asked.combat) return `${their} is in combat.`;
   if (asked.handoff || asked.wt?.data?.handedOff) return `${their} is busy.`;
   // On one map, and no further apart than a duel's ground reaches: its middle is halfway between them.
   const askerMap = String(asker.location?.map ?? "").replace(".json", "");
