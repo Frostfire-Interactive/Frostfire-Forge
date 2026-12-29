@@ -821,6 +821,9 @@ export function duelRefusal(asker: any, asked: any): string | null {
   const their = shownName(asked.username);
   if (asker.isGuest) return "Please create an account to use that feature.";
   if (asked.isGuest) return `${their} is a guest and cannot duel.`;
+  // A duel is held on one server node. A player of a neighbouring node is seen here, but their answer would go to
+  // their own node, which knows nothing of the challenge: they are not asked at all.
+  if (asked.remote) return `You cannot duel ${their} here. Move closer together and try again.`;
   if (asker.isDead || asker.isGhost) return "You cannot duel while dead.";
   if (asked.isDead || asked.isGhost) return `${their} is dead.`;
   if (isHeld(asker)) return "You cannot duel right now.";
