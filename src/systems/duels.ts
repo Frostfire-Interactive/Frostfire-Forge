@@ -12,6 +12,7 @@ import { listener } from "../modules/event_bus";
 import { Events } from "./events";
 import { setting, textSetting } from "./gamesettings/store";
 import { getWorldMap } from "../modules/worldmaps";
+import layerManager from "../services/layermanager";
 
 // ── Types ──
 
@@ -34,6 +35,8 @@ export interface Duel {
   acceptorId: string;
   acceptorUsername: string;
   map: string;
+  /** The layer of the map it is held on: the two see and reach each other only while both are on it. Null: the map has none. */
+  layerId: string | null;
   center: { x: number; y: number };
   radiusPx: number;
   state: "countdown" | "active" | "ended";
@@ -214,6 +217,9 @@ export function duelRadiusPx(map: string): number {
   return setting("duelRadiusTiles") * tileWidth;
 }
 
+/** The layer of their map a player is on; null where there is none. */
+const layerOf = (playerId: string): string | null => layerManager.getPlayerLayer(playerId) ?? null;
+
 /** Start a new duel between two players. Called when the invitation is accepted. False when it could not be made. */
 export function startDuel(challenger: any, acceptor: any): boolean {
   const cPos = challenger?.location?.position;
@@ -221,6 +227,9 @@ export function startDuel(challenger: any, acceptor: any): boolean {
   if (!cPos || !aPos) return false;
   const cId = String(challenger.id), aId = String(acceptor.id);
   if (cId === aId || playerToDuel.has(cId) || playerToDuel.has(aId)) return false;
+  // Two on different layers of a map are not there for each other.
+  const layerId = layerOf(cId);
+  if (layerOf(aId) !== layerId) return false;
 
   // Everything that can fail is read before the duel is registered: a duel half made would hold both players in it.
   const map = String(challenger.location.map).replace(".json", "");
@@ -245,6 +254,7 @@ export function startDuel(challenger: any, acceptor: any): boolean {
     acceptorId: aId,
     acceptorUsername: acceptor.username,
     map,
+    layerId,
     center,
     radiusPx,
     state: "countdown",
@@ -376,6 +386,9 @@ function outOf(duel: Duel, playerId: string, now: number): DuelEndReason | null 
   if (!p || p.handoff || p.wt?.data?.handedOff) return "disconnect";
   if (p.isDead || p.isGhost || Number(p.stats?.health) <= 0) return "death";
   if (String(p.location?.map ?? "").replace(".json", "") !== duel.map) return "left_radius";
+  // On another layer of the map: gone from the duel's ground as surely as by walking off it. What moves players between
+  // layers by itself leaves duelists where they are (aoi.ts), so this is one who was taken away (a summon, a command).
+  if (layerOf(playerId) !== duel.layerId) return "left_radius";
   if (!duel.avoidance) return null;
   const pos = p.location?.position;
   if (pos && Math.hypot(pos.x - duel.center.x, pos.y - duel.center.y) > duel.radiusPx) return "left_radius";

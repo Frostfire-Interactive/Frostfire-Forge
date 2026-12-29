@@ -830,18 +830,20 @@ export function duelRefusal(asker: any, asked: any): string | null {
   if (isHeld(asked)) return `${their} is busy.`;
   if (isInDuel(String(asker.id))) return "You are already in a duel.";
   if (isInDuel(String(asked.id))) return `${their} is already in a duel.`;
-  if (isTrading(asker.username)) return "You cannot duel while trading.";
-  if (isTrading(asked.username)) return `${their} is currently trading.`;
-  if (asker.handoff || asker.wt?.data?.handedOff) return "You are busy.";
   // A duel keeps everyone else out: one begun in the middle of a fight would be a way out of it.
   if (asker.combat) return "You cannot duel while in combat.";
   if (asked.combat) return `${their} is in combat.`;
+  if (isTrading(asker.username)) return "You cannot duel while trading.";
+  if (isTrading(asked.username)) return `${their} is currently trading.`;
+  if (asker.handoff || asker.wt?.data?.handedOff) return "You are busy.";
   if (asked.handoff || asked.wt?.data?.handedOff) return `${their} is busy.`;
   // On one map, and no further apart than a duel's ground reaches: its middle is halfway between them.
   const askerMap = String(asker.location?.map ?? "").replace(".json", "");
   const askedMap = String(asked.location?.map ?? "").replace(".json", "");
   const from = asker.location?.position, to = asked.location?.position;
   if (!askerMap || askerMap !== askedMap || !from || !to || !(Math.hypot(from.x - to.x, from.y - to.y) <= duelRadiusPx(askerMap))) return `${their} is too far away to duel.`;
+  // (and on one layer of it: those of another layer are not there for each other)
+  if ((layerManager.getPlayerLayer(String(asker.id)) ?? null) !== (layerManager.getPlayerLayer(String(asked.id)) ?? null)) return `${their} is too far away to duel.`;
   return null;
 }
 
@@ -3481,6 +3483,8 @@ async function joinPartyLayer(member: any, party: { leader: string | null; membe
   const seats = layerSeats();
   const ctx = handoffCtx;
   if (!layers || !seats || !member?.aoi?.layerId || member.remote || !member.wt) return;
+  // A duelist stays on the layer of their duel until it is over (duels.ts).
+  if (isInDuel(String(member.id))) return;
   const map = String(member.location?.map ?? "").replace(/\.json$/, "");
   const target = await partyLayerOn(map, String(member.username ?? ""), layerNumberOf(member.aoi.layerId), party.members, party.leader, (name) => layers.read(name), onlineInCluster);
   if (target === null) return;
@@ -5849,13 +5853,13 @@ async function applyRemotePlayerHit(targetId: string, hit: PlayerHit, caster: an
   const harmAllowed = !target?.location || !hit.harmful ? true : await areaSpellHarms(hit.casterLocation?.position, target.location.position, allowed);
   const refused = refusalOf(target, hit, harmAllowed);
   if (refused) return { outcome: refused === "missing" ? "missing" : "refused", reason: refused };
+  // A duel is held on this node, and a player of another node has no part in it: neither the hit nor what the spell
+  // would leave on the duelist (a stun, a slow) lands, and no help reaches them from there either (duels.ts).
+  if (duelShields(hit.casterId, targetId, hit.harmful || Number(hit.damage) > 0)) return { outcome: "refused", reason: "immune" };
   if (hit.spell && !hit.skipEffects) endPlayerStates(target, caster.id, endedStates(hit.spell, stateOfPlayer(target, caster.id)));
   const { damage, toHealth } = takeHit(target, Number(hit.damage) || 0, blowFrom(caster));
   target.stats.health = Math.round(target.stats.health - toHealth);
   if (target.stats.health > target.stats.total_max_health) target.stats.health = target.stats.total_max_health;
-  // A duel is held on this node, and a player of another node has no part in it: neither the hit nor what the spell
-  // would leave on the duelist (a stun, a slow) lands, and no help reaches them from there either (duels.ts).
-  if (duelShields(hit.casterId, targetId, hit.harmful || Number(hit.damage) > 0)) return { outcome: "refused", reason: "immune" };
   if (damage < 0) listener.emit(Events.PLAYER_HEALED, { caster, target, amount: Math.abs(damage), source: hit.spell?.name } as any);
   listener.emit(Events.PLAYER_DAMAGED, { attacker: caster, target, damage, isCrit: hit.isCrit });
   if (hit.harmful) recordAttack(caster.id, target.id);
