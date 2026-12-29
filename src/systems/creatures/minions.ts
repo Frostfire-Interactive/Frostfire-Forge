@@ -4,6 +4,7 @@ import playerCache from "../../services/playermanager";
 import { getPlayerSpriteSheetData, type NpcSpriteLayers } from "../../modules/spriteSheetManager";
 import { nextEntityId } from "../../cluster/entityids";
 import { inParty } from "../../socket/partystate";
+import { areDueling, duelShields } from "../duels";
 import { setPlayerCombat } from "../events";
 import { healPlayer, setMinionShield } from "../hits";
 import { endModifier, modifiersOf, modifierFactor, modifierPercent } from "../modifiers";
@@ -344,10 +345,18 @@ function standsOpen(p: any, now: number): boolean {
   return known.ok && now - known.at < OPEN_COUNTS_MS;
 }
 
-/** Whether a player may harm a minion: as they may harm its owner, where it stands. */
+/**
+ * Whether a player may harm a minion: as they may harm its owner, where it stands. A duel goes first, as it does for
+ * the owner (duels.ts): nobody outside it harms a duelist's minion and a duelist harms nobody else's, nothing is harmed
+ * before the duel has begun or just after it, and the two of a running duel harm each other's wherever they stand and
+ * though they are of one party.
+ */
 export function mayHarm(p: any, c: CreatureInstance, now: number = Date.now()): boolean {
   const owner = playerCache.get(c.owner!);
-  return pvpEnabled() && !!owner && String(p.id) !== c.owner && !inParty(p, owner.username) && !!c.minion?.open && standsOpen(p, now);
+  if (!owner || String(p.id) === c.owner) return false;
+  if (duelShields(p.id, c.owner)) return false;
+  if (areDueling(String(p.id), c.owner!)) return true;
+  return pvpEnabled() && !inParty(p, owner.username) && !!c.minion?.open && standsOpen(p, now);
 }
 
 setGuarded((p) => standing(String(p.id)).some((c) => c.minion!.draws));
