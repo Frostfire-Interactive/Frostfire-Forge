@@ -1,6 +1,5 @@
 // Packet handlers for the duel system.
 
-import { entityById } from "../../cluster/mirrors";
 import { isInDuel, forfeitDuel } from "../../systems/duels";
 import { packetManager } from "../packet_manager";
 import { requestDuel, sendPacket } from "../receiver";
