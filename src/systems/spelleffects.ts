@@ -307,7 +307,8 @@ registerSpellEffect("visual", async ({ target, spell, effect, broadcastEffects }
   await applyVisualEffect(target, spell?.name || "visual", durationSec, effect, broadcastEffects, getSpriteUrl(spell.icon));
 });
 
-const playerStuns = new Map<string, Array<{ id: string; spell: string; duration: number; expiresAt: number; token: number; particles: Particle[] | null; icon: string | null }>>();
+/** `by`: who put it on them (a player's id), where that is known. */
+const playerStuns = new Map<string, Array<{ id: string; spell: string; duration: number; expiresAt: number; token: number; particles: Particle[] | null; icon: string | null; by?: string }>>();
 let stunToken = 0;
 
 function getStuns(player: any) {
@@ -369,6 +370,7 @@ registerSpellEffect("stun", async ({ caster, target, spell, effect, broadcastEff
   } else {
     list.push({ id, spell: spellName, duration: durationSec, expiresAt, token, particles, icon: getSpriteUrl(spell.icon) });
   }
+  list.find((s) => s.id === id)!.by = casterIdOf(caster);
 
   // Update the hard-CC flag on the player; the longest stun wins
   const maxExpiry = Math.max(...list.map((s) => s.expiresAt));
@@ -440,6 +442,24 @@ export const dropDebuff = {
   one: (player: any, kind: "stun" | "slow", id: string): boolean => (kind === "stun" ? dropStun(player, id) : dropSlow(player, id)),
   all: (player: any, kind: "stun" | "slow"): boolean => dropDebuff.list(player, kind).filter((e) => dropDebuff.one(player, kind, e.id)).length > 0,
 };
+
+/** Who put an effect on somebody, as it is kept with the effect: nobody when a player did it to themselves or it has no caster. */
+const casterIdOf = (caster: any): string | undefined => (caster?.id === undefined || caster.id === null ? undefined : String(caster.id));
+
+// A duel is over: the stuns and slows its two players left on each other go with it, as their damage over time does
+// (dots.ts). The winner is not held where they stand, and the loser does not limp away from a fight that is done.
+onDuelOver((aId, bId) => {
+  for (const [targetId, casterId] of [[aId, bId], [bId, aId]]) {
+    const target = playerCache.get(targetId);
+    if (!target) continue;
+    let changed = false;
+    for (const kind of ["stun", "slow"] as const) {
+      const theirs = (kind === "stun" ? getStuns(target) : getSlows(target)).filter((e) => e.by !== undefined && duelStriker(e.by) === casterId);
+      for (const e of theirs) if (dropDebuff.one(target, kind, e.id)) changed = true;
+    }
+    if (changed) broadcastEffectsUpdate(target);
+  }
+});
 
 /** Slows of these spells on a player last `ms` longer. Whoever calls shows the change. */
 export function extendSlows(player: any, spells: ReadonlySet<string>, ms: number, now: number = Date.now()): boolean {
@@ -635,7 +655,7 @@ export function cancelEffect(player: any, effectId: string): boolean {
   return removed;
 }
 
-const playerSlows = new Map<string, Array<{ id: string; spell: string; duration: number; slowPercent: number; expiresAt: number; token: number; particles: Particle[] | null; icon: string | null }>>();
+const playerSlows = new Map<string, Array<{ id: string; spell: string; duration: number; slowPercent: number; expiresAt: number; token: number; particles: Particle[] | null; icon: string | null; by?: string }>>();
 let slowToken = 0;
 
 function getSlows(player: any) {
@@ -644,7 +664,7 @@ function getSlows(player: any) {
   return playerSlows.get(key)!;
 }
 
-registerSpellEffect("slow", async ({ target, spell, effect, broadcastEffects }) => {
+registerSpellEffect("slow", async ({ caster, target, spell, effect, broadcastEffects }) => {
   if (!target?.stats || modifierFlag(target, "no_slow")) return;
   const durationSec = effect.duration && effect.duration > 0 ? effect.duration : 0;
   const slowPercent = Math.min(99, Math.floor((Number(effect.value) || 1) * modifierFactor(target, "slow_taken")));
@@ -671,6 +691,7 @@ registerSpellEffect("slow", async ({ target, spell, effect, broadcastEffects }) 
   } else {
     list.push({ id, spell: spellName, duration: durationSec, slowPercent, expiresAt, token, particles, icon: getSpriteUrl(spell.icon) });
   }
+  list.find((s) => s.id === id)!.by = casterIdOf(caster);
 
   // Strongest slow wins for the movement multiplier
   const strongest = Math.max(...list.map((s) => s.slowPercent));
@@ -819,6 +840,9 @@ export async function applySpellEffects(
 ): Promise<SpellEffectResult> {
   const result: SpellEffectResult = {};
   if (!spell || !Array.isArray(spell.effects) || spell.effects.length === 0) return result;
+  // A duel keeps out what has no part in it, whichever way the spell came (a cast that was on its way when the duel
+  // began or ended, another server node, an area): what its hit may not do, what it would leave may not either (duels.ts).
+  if (caster && target && duelShields(caster.id, target.id, Number(spell.damage) > 0 || spellHasHostileEffects(spell))) return result;
   onPutOn?.(caster, target, spell);
   // The next harm on who is ready for it is shorter: once, whatever the spell leaves.
   const ready = spellHasHostileEffects(spell) ? carriedBy(target, "shorter_next")[0] : undefined;
@@ -840,9 +864,6 @@ export async function applySpellEffects(
       if (r?.blocked) continue;
       if (isHostileEffect(effect)) {
         listener.emit(Events.PLAYER_DEBUFF_ADDED, { caster: caster || target, target, spellName: spell?.name || "", effectType: effect.type, effect } as PlayerEffectEvent);
-  // A duel keeps out what has no part in it, whichever way the spell came (a cast that was on its way when the duel
-  // began or ended, another server node, an area): what its hit may not do, what it would leave may not either (duels.ts).
-  if (caster && target && duelShields(caster.id, target.id, Number(spell.damage) > 0 || spellHasHostileEffects(spell))) return result;
       } else {
         listener.emit(Events.PLAYER_BUFF_ADDED, { caster: caster || target, target, spellName: spell?.name || "", effectType: effect.type, effect } as PlayerEffectEvent);
       }
