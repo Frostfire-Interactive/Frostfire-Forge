@@ -15,7 +15,9 @@ const { setting, textSetting } = await import("../systems/gamesettings/store");
 const { takeHit } = await import("../systems/hits");
 const layerManager = (await import("../services/layermanager")).default;
 const { applySpellEffects, clearSlows, clearStuns, isStunned } = await import("../systems/spelleffects");
-const { clearModifiers } = await import("../systems/modifiers");
+const { addCarried, addModifier, carriedBy, clearModifiers, modifiersOf } = await import("../systems/modifiers");
+await import("../systems/modifiereffects");
+await import("../systems/aftermath");
 const { mayHarm } = await import("../systems/creatures/minions");
 
 let made = 0;
@@ -551,5 +553,78 @@ describe("the minions of duelists", () => {
     const open = (owner: any) => ({ owner: String(owner.id), minion: { open: true } }) as any;
     expect(mayHarm(other, open(a))).toBe(false);
     expect(mayHarm(a, open(other))).toBe(false);
+  });
+});
+
+describe("stat changes the two of a duel put on each other", () => {
+  const nothing = () => {};
+  const sunder = { id: 9003, name: "Test Sunder", icon: null, damage: 0, effects: [{ type: "modifier", stat: "armor", value: -20, duration: 30 }] } as any;
+  const armorChange = (p: any) => modifiersOf(p).flatMap((m: any) => m.changes).find((c: any) => c.stat === "armor");
+  afterEach(() => { for (const p of players) clearModifiers(p.id); });
+
+  test("less armor from the opponent goes with the duel", async () => {
+    const [a, b] = fighting();
+    await applySpellEffects(sunder, a, b, nothing, nothing);
+    expect(armorChange(b)).toMatchObject({ value: -20, by: String(a.id) });
+    forfeitDuel(b.id);
+    expect(armorChange(b)).toBeUndefined();
+    expect(modifiersOf(b)).toHaveLength(0);
+  });
+
+  test("what somebody else put on a duelist before the duel stays", async () => {
+    const a = stand(100, 100), b = stand(140, 100), other = stand(120, 100);
+    await applySpellEffects(sunder, other, b, nothing, nothing);
+    startDuel(a, b);
+    duelTick(afterCountdown());
+    forfeitDuel(b.id);
+    expect(armorChange(b)).toMatchObject({ value: -20, by: String(other.id) });
+  });
+
+  test("a spell that holds more than the opponent's change keeps the rest", async () => {
+    const [a, b] = fighting();
+    // The same spell, by name, also gave them something of their own.
+    addModifier(b, "Test Sunder", { stat: "damage_dealt", value: 10, seconds: 30 }, { icon: null, particles: null });
+    await applySpellEffects(sunder, a, b, nothing, nothing);
+    forfeitDuel(b.id);
+    expect(armorChange(b)).toBeUndefined();
+    expect(modifiersOf(b).flatMap((m: any) => m.changes).map((c: any) => c.stat)).toEqual(["damage_dealt"]);
+  });
+
+  test("a change that is good for who has it stays, whoever gave it", async () => {
+    const [a, b] = fighting();
+    addModifier(b, "Test Blessing", { stat: "armor", value: 20, seconds: 30, by: String(a.id) }, { icon: null, particles: null });
+    forfeitDuel(b.id);
+    expect(armorChange(b)).toMatchObject({ value: 20 });
+  });
+});
+
+describe("damage a duelist put off", () => {
+  /** What is still to come of the hits a player put off, by whose they were. */
+  const owed = (p: any): { by?: string; sum: number }[] =>
+    carriedBy(p, "owed").flatMap(({ carried }: any) => carried.more.parts.map((part: any) => ({ by: part.by, sum: Math.round(part.each * part.left) })));
+  /** Half of what they take comes later, over five seconds. */
+  const putsOff = (p: any) => addCarried(p, "Test Stagger", { type: "delay_damage", value: 50, casterId: String(p.id), more: { over: 5 }, seconds: 60 }, { icon: null, particles: null });
+  afterEach(() => { for (const p of players) clearModifiers(p.id); });
+
+  test("what is owed of the opponent's hits is not paid once the duel is over", () => {
+    const [a, b] = fighting();
+    putsOff(b);
+    expect(hit(a, b, 40).toHealth).toBe(20);
+    expect(owed(b)).toEqual([{ by: String(a.id), sum: 20 }]);
+    forfeitDuel(b.id);
+    expect(owed(b)).toEqual([]);
+  });
+
+  test("what is owed of a creature's hit, or of a fight before the duel, is still paid", () => {
+    const a = stand(100, 100), b = stand(140, 100), other = stand(120, 100);
+    putsOff(b);
+    hit(other, b, 20);
+    hit({ id: "creature:9" }, b, 20);
+    startDuel(a, b);
+    duelTick(afterCountdown());
+    hit(a, b, 20);
+    expect(owed(b)).toHaveLength(3);
+    forfeitDuel(b.id);
+    expect(owed(b)).toEqual([{ by: String(other.id), sum: 10 }, { by: "creature:9", sum: 10 }]);
   });
 });
