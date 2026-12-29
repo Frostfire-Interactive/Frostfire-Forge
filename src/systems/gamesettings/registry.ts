@@ -341,6 +341,22 @@ export const SETTINGS: readonly SettingDef[] = [
   iconColor("mapCaveColor", "Cave", "#5b6270"),
   iconColor("mapInnColor", "Inn", "#d99a2b"),
   iconColor("mapMerchantColor", "Merchant", "#3d8f62"),
+  // Duels
+  { key: "duelCountdownSeconds", section: "Duels", label: "Duel countdown (seconds)", kind: "number", default: 5, min: 1, max: 30, integer: true,
+    help: "How many seconds the countdown lasts before a duel begins; applies from the next duel." },
+  { key: "duelAllowInWorld", section: "Duels", label: "Allow duels in world (1 yes, 0 no)", kind: "number", default: 1, min: 0, max: 1, integer: true,
+    help: "Whether players may duel on open world maps; applies from the next duel request." },
+  { key: "duelAllowInTown", section: "Duels", label: "Allow duels in no-PvP zones (1 yes, 0 no)", kind: "number", default: 1, min: 0, max: 1, integer: true,
+    help: "Whether players may duel inside no-PvP (town) areas; applies from the next duel request." },
+  { key: "duelAllowInDungeon", section: "Duels", label: "Allow duels in dungeons (1 yes, 0 no)", kind: "number", default: 0, min: 0, max: 1, integer: true,
+    help: "Whether players may duel inside dungeon instances; applies from the next duel request." },
+  { key: "duelAvoidanceEnabled", section: "Duels", label: "Avoidance rules (1 on, 0 off)", kind: "number", default: 1, min: 0, max: 1, integer: true,
+    help: "Whether the radius and inactivity forfeit rules are active; applies from the next duel." },
+  { key: "duelRadiusTiles", section: "Duels", label: "Duel radius (tiles)", kind: "number", default: 15, min: 5, max: 100, integer: true,
+    help: "How far from the duel's center a duelist may go before forfeiting; applies from the next duel." },
+  { key: "duelInactivitySeconds", section: "Duels", label: "No-action forfeit (seconds)", kind: "number", default: 30, min: 0, max: 300, integer: true,
+    help: "How long a duelist may go without an offensive action before forfeiting. 0: no inactivity rule; applies from the next duel." },
+
   { key: "mapZoneColors", section: "Maps", label: "Zone colors by kind", kind: "colors", maxLength: 2000,
     default: "grassland #6f9a45, forest #3f7440, rock #8a6848, desert #dcb96e, snow #dfe8ee",
     help: "The color the world map paints zones in, by their kind: each kind with its color, with commas between them. The zone map offers "

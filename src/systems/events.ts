@@ -101,6 +101,8 @@ export const Events = {
     CUTSCENE_STARTED: "onCutsceneStarted",
     CUTSCENE_ENDED: "onCutsceneEnded",
     CUTSCENE_MARK: "onCutsceneMark",
+    DUEL_STARTED: "onDuelStarted",
+    DUEL_ENDED: "onDuelEnded",
 } as const;
 
 // ── Event payload types ──
@@ -375,6 +377,21 @@ export interface CutsceneMarkEvent {
     cutscene: string;
     name: string;
     t: number;
+}
+
+export interface DuelStartedEvent {
+    duelId: string;
+    challenger: any;
+    acceptor: any;
+    map: string;
+    center: { x: number; y: number };
+}
+
+export interface DuelEndedEvent {
+    duelId: string;
+    winner: any;
+    loser: any;
+    reason: "defeat" | "left_radius" | "no_action" | "disconnect" | "cancelled";
 }
 
 export interface PartyChatEvent {
