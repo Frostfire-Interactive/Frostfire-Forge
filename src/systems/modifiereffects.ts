@@ -3,7 +3,9 @@ import { getSpriteUrl } from "../modules/spriteSheetManager";
 import log from "../modules/logger";
 import { Events } from "./events";
 import { broadcastEffectsUpdate, cancelEffect, dropDebuff, getVanishedEffectId, hiddenWhileStunned, registerEffectsPayloadProvider, registerSpellEffect, resolveParticleNames } from "./spelleffects";
-import { addGuard, addModifier, addReadied, endModifier, isHarmfulModifier, modifierFlag, modifierLines, modifiersOf, setOnModifiersEnded, touchesSheet, type ModifierInstance } from "./modifiers";
+import playerCache from "../services/playermanager";
+import { duelStriker, onDuelOver } from "./duels";
+import { addGuard, addModifier, addReadied, endChangesBy, endModifier, isHarmfulModifier, modifierFlag, modifierLines, modifiersOf, setOnModifiersEnded, touchesSheet, type ModifierInstance } from "./modifiers";
 import { rollHeal } from "./spellmath";
 import { forTarget } from "./spellpower";
 import { dotDebuffs, dropDot, type DotInstance } from "./dots";
@@ -34,10 +36,10 @@ setOnModifiersEnded((player, ended, sheet) => {
 let onHeld: ((player: any, stat: "no_move" | "no_cast") => void | Promise<void>) | null = null;
 export const setOnHeld = (fn: typeof onHeld): void => { onHeld = fn; };
 
-/** Puts one stat change of a spell on a player. */
-export async function giveModifier(target: any, spell: SpellData, effect: any): Promise<void> {
+/** Puts one stat change of a spell on a player. `by`: the player whose cast at them put it there (modifiers.ts ModifierChange). */
+export async function giveModifier(target: any, spell: SpellData, effect: any, by?: string): Promise<void> {
   const particles = effect.target_particles ? await resolveParticleNames(effect.target_particles) : null;
-  const m = addModifier(target, spell?.name || "modifier", { stat: String(effect.stat ?? ""), value: Number(effect.value) || 0, seconds: Number(effect.duration) || 0, most: Number(effect.most) || 0 }, { icon: getSpriteUrl(spell?.icon), particles });
+  const m = addModifier(target, spell?.name || "modifier", { stat: String(effect.stat ?? ""), value: Number(effect.value) || 0, seconds: Number(effect.duration) || 0, most: Number(effect.most) || 0, by }, { icon: getSpriteUrl(spell?.icon), particles });
   if (!m) return;
   if (touchesSheet(m)) restat(target);
   // (who can no longer hide is seen at once)
@@ -46,10 +48,22 @@ export async function giveModifier(target: any, spell: SpellData, effect: any): 
   if ((effect.stat === "no_move" || effect.stat === "no_cast") && modifierFlag(target, effect.stat)) await onHeld?.(target, effect.stat);
 }
 
-registerSpellEffect("modifier", async ({ target, spell, effect }) => {
+registerSpellEffect("modifier", async ({ caster, target, spell, effect }) => {
   // (what is for the caster was given when the spell was let go: releaseCast in spellhits.ts, or is by groundaoe.ts)
   if (!target?.stats || !forTarget(spell, effect)) return;
-  await giveModifier(target, spell, effect);
+  // Whose cast it was is kept with the change when it is somebody else's: the end of a duel goes by it.
+  const by = caster?.id !== undefined && caster.id !== null && String(caster.id) !== String(target.id) ? String(caster.id) : undefined;
+  await giveModifier(target, spell, effect, by);
+});
+
+// A duel is over: the harmful stat changes its two players put on each other go with it (less armor, more damage
+// taken, less healing), as their damage over time, stuns and slows do. A stat change did not say who cast it, since a
+// modifier is kept per spell: it does now (ModifierChange.by), and only what the opponent put on is taken off.
+onDuelOver((aId, bId) => {
+  for (const [targetId, casterId] of [[aId, bId], [bId, aId]]) {
+    const target = playerCache.get(targetId);
+    if (target) endChangesBy(target, (by) => duelStriker(by) === casterId);
+  }
 });
 
 /** Makes the caster's next casts of a spell better. `targetId`: who the spell that does it was cast on. */
