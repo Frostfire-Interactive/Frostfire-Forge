@@ -4,7 +4,7 @@ import playerCache from "../services/playermanager";
 import { packetManager } from "../socket/packet_manager";
 import { listener } from "../modules/event_bus";
 import { Events } from "./events";
-import { setting } from "./gamesettings/store";
+import { setting, textSetting } from "./gamesettings/store";
 import { getWorldMap } from "../modules/worldmaps";
 import { clearDots, getPlayerDots, setPlayerDots } from "./dots";
 import { broadcastEffectsUpdate } from "./spelleffects";
@@ -50,7 +50,7 @@ function sendPacket(player: any, pkt: any[]): void {
 
 function ensureTick(): void {
   if (tickTimer) return;
-  tickTimer = setInterval(duelTick, 500);
+  tickTimer = setInterval(() => duelTick(), 500);
 }
 
 function stopTickIfIdle(): void {
@@ -170,6 +170,10 @@ export function startDuel(challenger: any, acceptor: any): void {
   const tileWidth = world?.tileWidth ?? 16;
   const radiusPx = radiusTiles * tileWidth;
 
+  // Everything that can fail is read before the duel is registered: a duel half made would hold both players in it.
+  const markerRaw = textSetting("duelCenterMarker").trim();
+  const centerMarker = markerRaw && markerRaw.toLowerCase() !== "flag" ? markerRaw : undefined;
+
   const id = `duel_${nextDuelId++}_${Date.now()}`;
   const now = Date.now();
 
@@ -197,8 +201,6 @@ export function startDuel(challenger: any, acceptor: any): void {
   playerToDuel.set(String(acceptor.id), id);
 
   // Send countdown packet to both
-  const markerRaw = setting("duelCenterMarker");
-  const centerMarker = typeof markerRaw === "string" && markerRaw ? markerRaw : undefined;
   const pkt = packetManager.duelCountdown({
     duelId: id,
     challengerId: String(challenger.id),
@@ -302,8 +304,8 @@ export function forfeitDuel(playerId: string): void {
 
 // ── Tick ──
 
-function duelTick(): void {
-  const now = Date.now();
+/** One pass over the running duels: countdowns that are over begin, and the avoidance rules are checked. */
+export function duelTick(now: number = Date.now()): void {
   const avoidanceEnabled = setting("duelAvoidanceEnabled");
 
   for (const [duelId, duel] of duels) {

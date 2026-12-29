@@ -356,8 +356,8 @@ export const SETTINGS: readonly SettingDef[] = [
     help: "How far from the duel's center a duelist may go before forfeiting; applies from the next duel." },
   { key: "duelInactivitySeconds", section: "Duels", label: "No-action forfeit (seconds)", kind: "number", default: 30, min: 0, max: 300, integer: true,
     help: "How long a duelist may go without an offensive action before forfeiting. 0: no inactivity rule; applies from the next duel." },
-  { key: "duelCenterMarker", section: "Duels", label: "Center marker image (optional)", kind: "text", default: "", maxLength: 200,
-    help: "Path to a sprite image drawn at the duel center (e.g. \"flag.png\"). Leave empty for the default diamond marker." },
+  { key: "duelCenterMarker", section: "Duels", label: "Center marker", kind: "text", default: "flag", maxLength: 200,
+    help: "What marks the center of a duel: \"flag\" for the built-in flag, or the path of an image to draw there instead; applies from the next duel." },
 
   { key: "mapZoneColors", section: "Maps", label: "Zone colors by kind", kind: "colors", maxLength: 2000,
     default: "grassland #6f9a45, forest #3f7440, rock #8a6848, desert #dcb96e, snow #dfe8ee",
