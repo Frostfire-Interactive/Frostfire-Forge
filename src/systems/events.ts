@@ -379,19 +379,32 @@ export interface CutsceneMarkEvent {
     t: number;
 }
 
+/** A duel has begun: its countdown is over. */
 export interface DuelStartedEvent {
     duelId: string;
+    /** When it began (ms since the epoch). */
+    time: number;
+    /** The two duelists: who challenged, then who accepted. */
+    players: [any, any];
     challenger: any;
     acceptor: any;
     map: string;
     center: { x: number; y: number };
+    /** How far its ground reaches from the center, in px. */
+    radius: number;
 }
 
+/** A duel is over. One called off during its countdown ends too, as "cancelled", without having started. */
 export interface DuelEndedEvent {
     duelId: string;
-    winner: any;
-    loser: any;
-    reason: "defeat" | "left_radius" | "no_action" | "disconnect" | "cancelled";
+    /** When it ended (ms since the epoch). */
+    time: number;
+    reason: "defeat" | "forfeit" | "left_radius" | "no_action" | "death" | "disconnect" | "cancelled";
+    /** The two duelists: who challenged, then who accepted. One who left the game is given as { id, username }. */
+    players: [any, any];
+    /** Null when nobody won: it was cancelled, or both lost it at once. */
+    winner: any | null;
+    loser: any | null;
 }
 
 export interface PartyChatEvent {

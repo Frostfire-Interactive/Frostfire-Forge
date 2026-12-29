@@ -15,7 +15,17 @@ import { getWorldMap } from "../modules/worldmaps";
 
 // ── Types ──
 
-export type DuelEndReason = "defeat" | "left_radius" | "no_action" | "disconnect" | "cancelled";
+/**
+ * Why a duel ended.
+ * - defeat: one was brought to 1 health.
+ * - forfeit: one gave up.
+ * - left_radius: one left the duel's ground, or its map.
+ * - no_action: one did not go at the other in time. Both: nobody wins.
+ * - death: one died of something that was not the duel (a creature, a fall).
+ * - disconnect: one left the game, or this server node.
+ * - cancelled: it ended before it began (during the countdown). Nobody wins.
+ */
+export type DuelEndReason = "defeat" | "forfeit" | "left_radius" | "no_action" | "death" | "disconnect" | "cancelled";
 
 export interface Duel {
   id: string;
@@ -29,8 +39,11 @@ export interface Duel {
   state: "countdown" | "active" | "ended";
   countdownEndsAt: number;
   startedAt: number;
-  /** playerId → timestamp of last offensive action */
+  /** playerId → when they last went at the other */
   lastOffensiveAction: Record<string, number>;
+  /** Whether the avoidance rules (the radius, and going without an attack) hold in it: as the setting was when it was made. */
+  avoidance: boolean;
+  /** How long a duelist may go without an attack; 0: as long as they like. */
   forfeitTimeoutMs: number;
 }
 
@@ -170,7 +183,7 @@ export function duelClamp(attackerId: unknown, target: any, toHealth: number): n
   if (toHealth < room) return toHealth;
   const duelId = playerToDuel.get(t)!;
   // Once the hit has been taken off: the duel ends with the loser at 1 health.
-  queueMicrotask(() => endDuel(duelId, a, t, "defeat"));
+  queueMicrotask(() => endDuel(duelId, a, "defeat"));
   return room;
 }
 
@@ -195,40 +208,41 @@ export function getDuelId(playerId: string): string | null {
 
 // ── Duel lifecycle ──
 
-/** Start a new duel between two players. Called when the invitation is accepted. */
-export function startDuel(challenger: any, acceptor: any): void {
-  const cPos = challenger.location?.position;
-  const aPos = acceptor.location?.position;
-  if (!cPos || !aPos) return;
+/** How far the ground of a duel reaches from its middle on a map, in px (the duelRadiusTiles setting). */
+export function duelRadiusPx(map: string): number {
+  const tileWidth = getWorldMap(String(map).replace(".json", ""))?.tileWidth ?? 16;
+  return setting("duelRadiusTiles") * tileWidth;
+}
 
+/** Start a new duel between two players. Called when the invitation is accepted. False when it could not be made. */
+export function startDuel(challenger: any, acceptor: any): boolean {
+  const cPos = challenger?.location?.position;
+  const aPos = acceptor?.location?.position;
+  if (!cPos || !aPos) return false;
+  const cId = String(challenger.id), aId = String(acceptor.id);
+  if (cId === aId || playerToDuel.has(cId) || playerToDuel.has(aId)) return false;
+
+  // Everything that can fail is read before the duel is registered: a duel half made would hold both players in it.
   const map = String(challenger.location.map).replace(".json", "");
   const center = {
     x: Math.round((cPos.x + aPos.x) / 2),
     y: Math.round((cPos.y + aPos.y) / 2),
   };
-
   const countdownSeconds = setting("duelCountdownSeconds");
-  const radiusTiles = setting("duelRadiusTiles");
   const inactivitySeconds = setting("duelInactivitySeconds");
-  const avoidanceEnabled = setting("duelAvoidanceEnabled");
-
-  // Tiles → pixels
-  const world = getWorldMap(map);
-  const tileWidth = world?.tileWidth ?? 16;
-  const radiusPx = radiusTiles * tileWidth;
-
-  // Everything that can fail is read before the duel is registered: a duel half made would hold both players in it.
+  const avoidance = !!setting("duelAvoidanceEnabled");
+  const radiusPx = duelRadiusPx(map);
   const markerRaw = textSetting("duelCenterMarker").trim();
   const centerMarker = markerRaw && markerRaw.toLowerCase() !== "flag" ? markerRaw : undefined;
 
-  const id = `duel_${nextDuelId++}_${Date.now()}`;
   const now = Date.now();
+  const id = `duel_${nextDuelId++}_${now}`;
 
   const duel: Duel = {
     id,
-    challengerId: String(challenger.id),
+    challengerId: cId,
     challengerUsername: challenger.username,
-    acceptorId: String(acceptor.id),
+    acceptorId: aId,
     acceptorUsername: acceptor.username,
     map,
     center,
@@ -236,56 +250,64 @@ export function startDuel(challenger: any, acceptor: any): void {
     state: "countdown",
     countdownEndsAt: now + countdownSeconds * 1000,
     startedAt: 0,
-    lastOffensiveAction: {
-      [String(challenger.id)]: now,
-      [String(acceptor.id)]: now,
-    },
-    forfeitTimeoutMs: avoidanceEnabled && inactivitySeconds > 0 ? inactivitySeconds * 1000 : 0,
+    lastOffensiveAction: { [cId]: now, [aId]: now },
+    avoidance,
+    forfeitTimeoutMs: avoidance && inactivitySeconds > 0 ? inactivitySeconds * 1000 : 0,
   };
 
   duels.set(id, duel);
-  playerToDuel.set(String(challenger.id), id);
-  playerToDuel.set(String(acceptor.id), id);
+  playerToDuel.set(cId, id);
+  playerToDuel.set(aId, id);
 
-  // Send countdown packet to both
+  // Both are told at once: the client shows the countdown, and the duel's ground and marker from this moment.
   const pkt = packetManager.duelCountdown({
     duelId: id,
-    challengerId: String(challenger.id),
+    challengerId: cId,
     challengerUsername: challenger.username,
-    acceptorId: String(acceptor.id),
+    acceptorId: aId,
     acceptorUsername: acceptor.username,
     center,
     radiusPx,
     countdownSeconds,
+    avoidance,
     centerMarker,
   });
   sendPacket(challenger, pkt);
   sendPacket(acceptor, pkt);
 
   ensureTick();
+  return true;
 }
 
-/** End a duel. */
-function endDuel(duelId: string, winnerId: string, loserId: string, reason: DuelEndReason): void {
+const otherOf = (duel: Duel, playerId: string): string => (duel.challengerId === playerId ? duel.acceptorId : duel.challengerId);
+const nameIn = (duel: Duel, playerId: string): string => (duel.challengerId === playerId ? duel.challengerUsername : duel.acceptorUsername);
+/** A duelist as the events give them: the player, or what is known of one who is gone. */
+const duelistOf = (duel: Duel, playerId: string): any => playerCache.get(playerId) ?? { id: playerId, username: nameIn(duel, playerId) };
+
+/**
+ * Ends a duel. `winnerId` null: nobody won it (it was cancelled before it began, or both lost it at once).
+ * A duel that had not begun always ends as "cancelled", with no winner, whatever ended it.
+ */
+function endDuel(duelId: string, winnerId: string | null, reason: DuelEndReason): void {
   const duel = duels.get(duelId);
   if (!duel || duel.state === "ended") return;
   const fought = duel.state === "active";
   duel.state = "ended";
+  if (!fought) {
+    winnerId = null;
+    reason = "cancelled";
+  }
 
-  // Clean up indices
   playerToDuel.delete(duel.challengerId);
   playerToDuel.delete(duel.acceptorId);
   duels.delete(duelId);
 
   // What was already on its way must not land on who was left at 1 health.
+  const now = Date.now();
   if (fought) {
-    const now = Date.now();
     for (const [key, until] of truces) if (until <= now) truces.delete(key);
     truces.set(pairKey(duel.challengerId, duel.acceptorId), now + DUEL_GRACE_MS);
   }
-
-  const winner = playerCache.get(winnerId);
-  const loser = playerCache.get(loserId);
 
   // What the two left on each other (damage over time, areas on the ground) goes with the duel.
   for (const hook of overHooks) {
@@ -294,121 +316,116 @@ function endDuel(duelId: string, winnerId: string, loserId: string, reason: Duel
     } catch { /* one that fails does not keep the duel from ending */ }
   }
 
-  // Send end packet
+  const loserId = winnerId ? otherOf(duel, winnerId) : null;
+  const challenger = duelistOf(duel, duel.challengerId);
+  const acceptor = duelistOf(duel, duel.acceptorId);
+  const winner = winnerId ? duelistOf(duel, winnerId) : null;
+  const loser = loserId ? duelistOf(duel, loserId) : null;
+
   const pkt = packetManager.duelEnded({
     duelId,
-    winnerId: String(winnerId),
-    loserId: String(loserId),
-    winnerUsername: winner?.username ?? (winnerId === duel.challengerId ? duel.challengerUsername : duel.acceptorUsername),
-    loserUsername: loser?.username ?? (loserId === duel.challengerId ? duel.challengerUsername : duel.acceptorUsername),
+    winnerId,
+    loserId,
+    winnerUsername: winner?.username ?? null,
+    loserUsername: loser?.username ?? null,
     reason,
   });
-  if (winner) sendPacket(winner, pkt);
-  if (loser) sendPacket(loser, pkt);
+  sendPacket(challenger, pkt);
+  sendPacket(acceptor, pkt);
 
-  // Emit event
   listener.emit(Events.DUEL_ENDED, {
     duelId,
+    time: now,
+    reason,
+    players: [challenger, acceptor],
     winner,
     loser,
-    reason,
   });
 
   stopTickIfIdle();
 }
 
-/** Handle player disconnect/logout — forfeit if in duel. */
+/** A duelist left the game: the other wins. */
 export function onPlayerDisconnect(playerId: string): void {
   const pid = String(playerId);
   const duel = duelOf(pid);
-  if (!duel) return;
-  const opponentId = duel.challengerId === pid ? duel.acceptorId : duel.challengerId;
-  endDuel(duel.id, opponentId, pid, "disconnect");
+  if (duel) endDuel(duel.id, otherOf(duel, pid), "disconnect");
 }
 
-/** A duelist gives up: the other wins. */
+/** A duelist gives up: the other wins. Before the duel has begun it is called off, and nobody wins. */
 export function forfeitDuel(playerId: string): void {
   const pid = String(playerId);
   const duel = duelOf(pid);
-  if (!duel) return;
-  const opponentId = duel.challengerId === pid ? duel.acceptorId : duel.challengerId;
-  endDuel(duel.id, opponentId, pid, "cancelled");
+  if (duel) endDuel(duel.id, otherOf(duel, pid), "forfeit");
 }
+
+/** A duelist died of something that was not the duel: the other wins. */
+function onDuelistDeath(playerId: unknown): void {
+  const pid = String(playerId ?? "");
+  const duel = duelOf(pid);
+  if (duel) endDuel(duel.id, otherOf(duel, pid), "death");
+}
+listener.on(Events.PLAYER_DEATH, (event: any) => onDuelistDeath(event?.player?.id));
 
 // ── Tick ──
 
-/** One pass over the running duels: countdowns that are over begin, and the avoidance rules are checked. */
-export function duelTick(now: number = Date.now()): void {
-  const avoidanceEnabled = setting("duelAvoidanceEnabled");
+/** Why a duelist is out of their duel at this moment; null while they are in it. */
+function outOf(duel: Duel, playerId: string, now: number): DuelEndReason | null {
+  const p = playerCache.get(playerId);
+  // Gone from this node: left the game, or handed to another node (duels are held on one).
+  if (!p || p.handoff || p.wt?.data?.handedOff) return "disconnect";
+  if (p.isDead || p.isGhost || Number(p.stats?.health) <= 0) return "death";
+  if (String(p.location?.map ?? "").replace(".json", "") !== duel.map) return "left_radius";
+  if (!duel.avoidance) return null;
+  const pos = p.location?.position;
+  if (pos && Math.hypot(pos.x - duel.center.x, pos.y - duel.center.y) > duel.radiusPx) return "left_radius";
+  if (duel.state === "active" && duel.forfeitTimeoutMs > 0 && now - (duel.lastOffensiveAction[playerId] ?? duel.startedAt) > duel.forfeitTimeoutMs) return "no_action";
+  return null;
+}
 
-  for (const [duelId, duel] of duels) {
+/**
+ * One pass over the duels. A duelist who is gone, dead or off the map ends it, with the avoidance rules on or off;
+ * the radius and going without an attack end it while they are on. Both out at once: nobody wins. Then the
+ * countdowns that are over begin.
+ */
+export function duelTick(now: number = Date.now()): void {
+  for (const [duelId, duel] of [...duels]) {
     if (duel.state === "ended") continue;
 
-    // Countdown → active transition
+    const challengerOut = outOf(duel, duel.challengerId, now);
+    const acceptorOut = outOf(duel, duel.acceptorId, now);
+    if (challengerOut && acceptorOut) {
+      endDuel(duelId, null, challengerOut);
+      continue;
+    }
+    if (challengerOut || acceptorOut) {
+      endDuel(duelId, challengerOut ? duel.acceptorId : duel.challengerId, (challengerOut ?? acceptorOut)!);
+      continue;
+    }
+
     if (duel.state === "countdown" && now >= duel.countdownEndsAt) {
       duel.state = "active";
       duel.startedAt = now;
-      // Reset offensive action timers at duel start
+      // The time without an attack is counted from the start of the fight.
       duel.lastOffensiveAction[duel.challengerId] = now;
       duel.lastOffensiveAction[duel.acceptorId] = now;
 
+      const challenger = duelistOf(duel, duel.challengerId);
+      const acceptor = duelistOf(duel, duel.acceptorId);
       const pkt = packetManager.duelStarted({ duelId });
-      const challenger = playerCache.get(duel.challengerId);
-      const acceptor = playerCache.get(duel.acceptorId);
-      if (challenger) sendPacket(challenger, pkt);
-      if (acceptor) sendPacket(acceptor, pkt);
+      sendPacket(challenger, pkt);
+      sendPacket(acceptor, pkt);
 
       listener.emit(Events.DUEL_STARTED, {
         duelId,
+        time: now,
+        players: [challenger, acceptor],
         challenger,
         acceptor,
         map: duel.map,
         center: duel.center,
+        radius: duel.radiusPx,
       });
-      continue;
-    }
-
-    if (duel.state !== "active") continue;
-
-    if (!avoidanceEnabled) continue;
-
-    // Check both players
-    for (const pid of [duel.challengerId, duel.acceptorId]) {
-      const p = playerCache.get(pid);
-      const opponentId = pid === duel.challengerId ? duel.acceptorId : duel.challengerId;
-
-      // Player gone from cache (shouldn't happen but be safe)
-      if (!p) {
-        endDuel(duelId, opponentId, pid, "disconnect");
-        break;
-      }
-
-      // Map change = leaving the duel
-      const pMap = String(p.location?.map ?? "").replace(".json", "");
-      if (pMap !== duel.map) {
-        endDuel(duelId, opponentId, pid, "left_radius");
-        break;
-      }
-
-      // Radius check
-      const pos = p.location?.position;
-      if (pos) {
-        const dx = pos.x - duel.center.x;
-        const dy = pos.y - duel.center.y;
-        if (Math.hypot(dx, dy) > duel.radiusPx) {
-          endDuel(duelId, opponentId, pid, "left_radius");
-          break;
-        }
-      }
-
-      // Inactivity check
-      if (duel.forfeitTimeoutMs > 0) {
-        const lastAction = duel.lastOffensiveAction[pid] ?? duel.startedAt;
-        if (now - lastAction > duel.forfeitTimeoutMs) {
-          endDuel(duelId, opponentId, pid, "no_action");
-          break;
-        }
-      }
     }
   }
 

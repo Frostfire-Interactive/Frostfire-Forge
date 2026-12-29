@@ -7,7 +7,7 @@ mock.module("../controllers/sqldatabase", () => databaseModule({ default: async 
 
 const { listener } = await import("../modules/event_bus");
 const playerCache = (await import("../services/playermanager")).default;
-const { DUEL_GRACE_MS, areDueling, duelCastRefusal, duelShields, duelSpares, duelTick, forfeitDuel, inActiveDuel, isInDuel, onPlayerDisconnect, setDuelOwnerOf, startDuel } = await import("../systems/duels");
+const { DUEL_GRACE_MS, areDueling, duelCastRefusal, duelRadiusPx, duelShields, duelSpares, duelTick, forfeitDuel, inActiveDuel, isInDuel, onPlayerDisconnect, setDuelOwnerOf, startDuel } = await import("../systems/duels");
 const { Events } = await import("../systems/events");
 const { SETTINGS, validateValue } = await import("../systems/gamesettings/registry");
 const { setting, textSetting } = await import("../systems/gamesettings/store");
@@ -233,5 +233,145 @@ describe("everyone who has no part in a duel", () => {
     expect(duelShields(a.id, b.id)).toBe(false);
     expect(duelCastRefusal(a.id, b.id, true)).toBeNull();
     expect(hit(a, b, 500).toHealth).toBe(500);
+  });
+});
+
+describe("how a duel ends", () => {
+  const { loadGameSettings } = require("../systems/gamesettings/store");
+  const settings = (values: Record<string, string>) =>
+    loadGameSettings({ read: async () => Object.entries(values).map(([setting_key, value]) => ({ setting_key, value, updated_by: null, updated_at: 0 })) });
+  const idle = (): number => setting("duelInactivitySeconds") * 1000 + 1;
+  afterEach(async () => { await settings({}); });
+
+  test("called off during the countdown nobody wins, and it never started", () => {
+    const a = stand(100, 100), b = stand(140, 100);
+    startDuel(a, b);
+    forfeitDuel(b.id);
+    expect(ended.length).toBe(1);
+    expect(ended[0]).toMatchObject({ reason: "cancelled", winner: null, loser: null });
+    expect(started.length).toBe(0);
+    // They did not fight: nothing keeps them from each other afterwards.
+    expect(duelShields(a.id, b.id)).toBe(false);
+    // Each was told of the countdown and of the end.
+    expect(a.frames.length).toBe(2);
+    expect(b.frames.length).toBe(2);
+  });
+
+  test("leaving the game during the countdown calls it off too", () => {
+    const a = stand(100, 100), b = stand(140, 100);
+    startDuel(a, b);
+    onPlayerDisconnect(a.id);
+    expect(ended[0]).toMatchObject({ reason: "cancelled", winner: null });
+  });
+
+  test("who gives up a duel that has begun loses it", () => {
+    const [a, b] = fighting();
+    forfeitDuel(a.id);
+    expect(ended[0].reason).toBe("forfeit");
+    expect(ended[0].winner.id).toBe(b.id);
+    expect(ended[0].loser.id).toBe(a.id);
+  });
+
+  test("the events say when, and who the two were", () => {
+    const before = Date.now();
+    const [a, b] = fighting();
+    expect(started[0].time).toBeGreaterThanOrEqual(before);
+    expect(started[0].players.map((p: any) => p.id)).toEqual([a.id, b.id]);
+    expect(started[0].radius).toBe(duelRadiusPx("duelmap"));
+    forfeitDuel(b.id);
+    expect(ended[0].time).toBeGreaterThanOrEqual(before);
+    expect(ended[0].players.map((p: any) => p.id)).toEqual([a.id, b.id]);
+  });
+
+  test("a player cannot be in two duels", () => {
+    const a = stand(100, 100), b = stand(140, 100), c = stand(120, 100);
+    expect(startDuel(a, b)).toBe(true);
+    expect(startDuel(a, c)).toBe(false);
+    expect(startDuel(c, b)).toBe(false);
+    expect(isInDuel(c.id)).toBe(false);
+  });
+
+  test("one who does not attack in time loses; an attack that lands or not counts", () => {
+    const [a, b] = fighting();
+    const begun = started[0].time;
+    setSystemTime(new Date(begun + idle() - 2000));
+    // b goes at a: a blow counts whatever becomes of it.
+    hit(b, a, 5);
+    duelTick(begun + idle());
+    expect(ended.length).toBe(1);
+    expect(ended[0].reason).toBe("no_action");
+    expect(ended[0].winner.id).toBe(b.id);
+    setSystemTime();
+  });
+
+  test("when neither attacks in time nobody wins", () => {
+    fighting();
+    duelTick(started[0].time + idle());
+    expect(ended[0]).toMatchObject({ reason: "no_action", winner: null, loser: null });
+  });
+
+  test("who leaves the ground of the duel loses it", () => {
+    const [a, b] = fighting();
+    b.location.position.x = 100 + duelRadiusPx("duelmap") + 200;
+    duelTick(started[0].time + 1000);
+    expect(ended[0].reason).toBe("left_radius");
+    expect(ended[0].winner.id).toBe(a.id);
+  });
+
+  test("with the avoidance rules off the radius and the time without an attack do not end it", async () => {
+    await settings({ duelAvoidanceEnabled: "0" });
+    const [, b] = fighting();
+    b.location.position.x = 100000;
+    duelTick(started[0].time + 10 * 60 * 1000);
+    expect(ended.length).toBe(0);
+    expect(isInDuel(b.id)).toBe(true);
+  });
+
+  test("with the avoidance rules off, leaving the map, dying or being gone still ends it", async () => {
+    await settings({ duelAvoidanceEnabled: "0" });
+    let [a, b] = fighting();
+    b.location.map = "elsewhere";
+    duelTick(started[0].time + 1000);
+    expect(ended[0].reason).toBe("left_radius");
+    expect(ended[0].winner.id).toBe(a.id);
+
+    ended.length = 0; started.length = 0;
+    [a, b] = fighting();
+    a.isDead = true;
+    duelTick(started[0].time + 1000);
+    expect(ended[0].reason).toBe("death");
+    expect(ended[0].winner.id).toBe(b.id);
+
+    ended.length = 0; started.length = 0;
+    [a, b] = fighting();
+    playerCache.remove(b.id);
+    duelTick(started[0].time + 1000);
+    expect(ended[0].reason).toBe("disconnect");
+    expect(ended[0].winner.id).toBe(a.id);
+    // One who is gone is still named.
+    expect(ended[0].loser).toMatchObject({ id: b.id, username: b.username });
+  });
+
+  test("a death that was not the duel ends it at once", () => {
+    const [a, b] = fighting();
+    listener.emit(Events.PLAYER_DEATH, { player: a, killer: null });
+    expect(ended[0].reason).toBe("death");
+    expect(ended[0].winner.id).toBe(b.id);
+  });
+
+  test("leaving the map during the countdown calls the duel off", () => {
+    const a = stand(100, 100), b = stand(140, 100);
+    startDuel(a, b);
+    a.location.map = "elsewhere";
+    duelTick(Date.now() + 500);
+    expect(ended[0]).toMatchObject({ reason: "cancelled", winner: null });
+    expect(started.length).toBe(0);
+  });
+
+  test("the ground of a duel is the radius setting in tiles", async () => {
+    expect(setting("duelRadiusTiles")).toBe(15);
+    expect(duelRadiusPx("duelmap")).toBe(15 * 16);
+    await settings({ duelRadiusTiles: "30" });
+    expect(duelRadiusPx("duelmap")).toBe(30 * 16);
   });
 });
