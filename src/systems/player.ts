@@ -8,7 +8,7 @@ import { getWorldMap, type WorldBits } from "../modules/worldmaps";
 import { readHeldList } from "./npcStreaming";
 import { pvpEnabled, targetedCastRefused } from "./pvpzone";
 import { isHeld } from "./cutsceneheld";
-import { areDueling } from "./duels";
+import { areDueling, duelShields } from "./duels";
 import * as settings from "../config/settings.json";
 import playerCache from "../services/playermanager.ts";
 import layerManager from "../services/layermanager.ts";
@@ -1845,6 +1845,8 @@ const player = {
       }
     }
 
+    // A duel keeps out what has no part in it, and nothing harmful passes between its two before it has begun (duels.ts).
+    if (!isSelf && duelShields(self.id, target.id, harmful)) return { value: false, reason: "nopvp" };
     // Dueling players bypass PvP zone restrictions: their duel overrides no-PvP zones.
     const inDuel = harmful && !isSelf && areDueling(String(self.id), String(target.id));
     if (!inDuel) {

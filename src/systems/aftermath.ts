@@ -16,6 +16,7 @@ import { broadcastEffectsUpdate, extendVisual } from "./spelleffects";
 import { damageTaken, setOwing } from "./selfstate";
 import { passivesOf, passiveSum, setCounter } from "./spellpower";
 import { talentRules } from "./talents";
+import { duelSpares } from "./duels";
 import { isUnder, setTieClock, sweepTies, tiesOf, tiesOn, tieCount, untie, untieAllOf, type Tie } from "./ties";
 
 // What comes after damage: what a link passes on, what is written down, answers to a blow, heals in need, and damage put
@@ -455,7 +456,8 @@ function payOwed(id: string, now: number): void {
 /** Health lost that nothing makes less any more. */
 async function lose(target: any, amount: number, killer: any, source: string): Promise<void> {
   if (!target?.stats || target.isDead || target.isGhost || isHeld(target)) return;
-  const damage = survives(target, amount);
+  // (a duelist is not killed by what was put off or passed on: a duel is fought to 1 health)
+  const damage = duelSpares(target, survives(target, amount));
   if (!(damage > 0)) return;
   target.stats.health = Math.round(target.stats.health - damage);
   listener.emit(Events.PLAYER_DAMAGED, { attacker: killer, target, damage, isCrit: false, source } as any);

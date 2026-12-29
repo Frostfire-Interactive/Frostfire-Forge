@@ -10,6 +10,7 @@ import { setting } from "./gamesettings/store";
 import { hurtByPlayer, lostTo, rememberAttacker, rememberDamage, rememberPlayerDamage, type From } from "./selfstate";
 import { leechPercent, whenPercent } from "./spellpower";
 import { tiesOf } from "./ties";
+import { duelClamp, duelShields, noteDuelAttack } from "./duels";
 
 // What becomes of damage on its way to a player's health, and healing that is not a heal spell's own.
 
@@ -178,10 +179,15 @@ export const setOnReturned = (fn: typeof onReturned): void => { onReturned = fn;
  */
 export function takeHit(target: any, amount: number, from: HitFrom | null = null): TakenHit {
   if (amount < 0) {
+    // Nobody outside a duel heals one of its two.
+    if (from && duelShields(from.id, target.id, false)) return { damage: 0, absorbed: 0, toHealth: 0 };
     const healed = healingTaken(target, -amount);
     return { damage: -healed, absorbed: 0, toHealth: -healed };
   }
   if (!(amount > 0)) return { damage: amount, absorbed: 0, toHealth: amount };
+  // A duel keeps out every blow that has no part in it, before a shield is spent on it (duels.ts).
+  if (from && duelShields(from.id, target.id)) return { damage: 0, absorbed: 0, toHealth: 0 };
+  if (from) noteDuelAttack(from.id, target.id);
   const passed = !!from?.passed;
   if (from && !from.periodic && !passed && from.id !== String(target.id)) rememberAttacker(target, from.id);
   let worth = modifierFlag(target, "no_damage") && !from?.body ? 0 : amount * modifierFactor(target, "damage_taken") * (from?.crit ? modifierFactor(target, "crit_taken") : 1) * Math.max(0, 1 + whenPercent(target, "damage_taken", from) / 100) * (1 - Math.min(100, passed ? 0 : sheltered(target, from)) / 100) * byItself(target) * (1 - Math.min(100, weakened(target, from)) / 100);
@@ -208,6 +214,12 @@ export function takeHit(target: any, amount: number, from: HitFrom | null = null
     }
   }
   toHealth = survives(target, toHealth);
+  if (from) {
+    // Between the two of a duel health never loses its last point.
+    const kept = duelClamp(from.id, target, toHealth);
+    damage -= toHealth - kept;
+    toHealth = kept;
+  }
   if (damage > 0) {
     rememberDamage(target, damage);
     const answers = passed ? [] : guardsAnswer(target);

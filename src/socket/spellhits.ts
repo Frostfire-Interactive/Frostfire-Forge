@@ -9,7 +9,7 @@ import { dotLeft as creatureDotLeft } from "../systems/creatures/auras";
 import { spellMissChance } from "../systems/creatures/combat";
 import type { CreatureInstance } from "../systems/creatures/types";
 import { isHeld } from "../systems/cutsceneheld";
-import { duelDamageFilter, duelHealFilter, areDueling, recordOffensiveAction } from "../systems/duels";
+import { areDueling, duelShields } from "../systems/duels";
 import { creatureKey, helpInNeed, hurtPlayer, landBy, openDoors } from "../systems/aftermath";
 import { addEcho, copyDot, dotLeft, dotsBy, dropDot, holdDots } from "../systems/dots";
 import "./losetarget";
@@ -540,20 +540,12 @@ export async function hitPlayer(caster: any, cast: SpellCast, target: any, remot
   // A player of a neighbouring node: its owner checks no-PvP and immunity, and applies the hit (spec 4).
   if (routeSplashToMirror(remote, caster, target, spell, amount, { skipEffects: dodged || rules.bare, showsDamage: shows, harmful: !helps })) return { dealt: Math.abs(amount), plain, isCrit, spell };
 
-  // Duel: block outsider heals on duelists
-  if (heals && duelHealFilter(casterId, String(target.id))) return null;
+  // A duel keeps out what has no part in it: neither the hit nor what the spell would leave on them lands (duels.ts).
+  if (duelShields(casterId, target.id, !helps)) return null;
   if (!rules.bare) endPlayerStates(target, casterId, endedStates(spell, state));
   const taken = takeHit(target, amount, blowFrom(caster, rules.quiet, isCrit));
-  // Duel: clamp damage so health stops at 1 HP, block interference
-  let toHealth = taken.toHealth;
-  if (toHealth > 0) {
-    const df = duelDamageFilter(casterId, String(target.id), target.stats.health, toHealth);
-    if (df.blocked) return null;
-    toHealth = df.damage;
-    if (areDueling(casterId, String(target.id))) recordOffensiveAction(casterId);
-  }
-  const full = Math.max(0, target.stats.health - toHealth - target.stats.total_max_health);
-  target.stats.health = Math.min(Math.round(target.stats.health - toHealth), target.stats.total_max_health);
+  const full = Math.max(0, target.stats.health - taken.toHealth - target.stats.total_max_health);
+  target.stats.health = Math.min(Math.round(target.stats.health - taken.toHealth), target.stats.total_max_health);
   if (heals) await overheal(caster, target, spell, full);
   if (amount < 0) {
     listener.emit(Events.PLAYER_HEALED, { caster, target, amount: -amount, source: spell.name } as any);
@@ -614,11 +606,20 @@ export async function playersReached(caster: any, x: number, y: number, radius: 
     // An admin in stealth is out of the game for everyone else: no spell touches them. Nor guests, the dead and ghosts.
     if (p.isGuest || p.isGhost || p.isDead || p.isStealth) continue;
     if (!helps && modifierFlag(p, "no_target")) continue;
-    const mine = p.id === caster.id || inParty(caster, p.username);
+    // The two of a running duel are enemies, of one party or not, and wherever they stand.
+    const duelFoe = areDueling(String(caster.id), String(p.id));
+    const mine = p.id === caster.id || (!duelFoe && inParty(caster, p.username));
     if (mine !== helps) continue;
+    // A duel keeps out everyone who has no part in it, both ways (duels.ts).
+    if (duelShields(caster.id, p.id, !helps)) continue;
     const at = p.location?.position;
     if (!at || Math.hypot(at.x - x, at.y - y) > radius) continue;
     // A player held in a cutscene is out of harm's way, and nobody in a no-PvP zone is harmed, nor anyone while the caster is in one.
+    // (the opponent of a running duel is harmed where the duel is, a no-PvP area too)
+    if (duelFoe && !helps && !isHeld(p)) {
+      out.push(p);
+      continue;
+    }
     if (!helps && (isHeld(p) || !(await areaSpellHarms(caster.location.position, at, allowed)))) continue;
     out.push(p);
   }

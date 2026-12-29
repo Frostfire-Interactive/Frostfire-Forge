@@ -37,7 +37,7 @@ import { bumpStateRevision, castSpellOnCreature, despawnBatchQueue, directionTow
 import type { PacketContext } from "./context";
 import { inParty as inPartyList } from "../partystate.ts";
 import { sameName } from "../../modules/names";
-import { duelDamageFilter, duelHealFilter, areDueling, recordOffensiveAction } from "../../systems/duels";
+import { areDueling, duelCastRefusal, inActiveDuel, noteDuelAttack } from "../../systems/duels";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
@@ -220,6 +220,16 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
         const pvpAllowed: PvpAllowed = (position) => player.isInPvPZone(currentPlayer.location.map, position as PositionData, PVP_BODY);
         if ((isAoeSpell || isGroundAoe) && ((spell?.damage ?? 0) > 0 || spellHasHostileEffects(spell))) {
+          // A duel that counts down: nothing harmful is cast yet, not even at the ground.
+          const notYet = duelCastRefusal(String(currentPlayer.id), null, true);
+          if (notYet) {
+            sendPacket(wt, packetManager.notify({ message: notYet }));
+            listener.emit(Events.SPELL_FAILED, { player: currentPlayer, target, spellName: spell.name, reason: "duel" } as any);
+            return;
+          }
+        }
+        // A duelist casts their areas where the duel is, a no-PvP area too: only their opponent is harmed by them.
+        if ((isAoeSpell || isGroundAoe) && !inActiveDuel(String(currentPlayer.id)) && ((spell?.damage ?? 0) > 0 || spellHasHostileEffects(spell))) {
           const aim = isGroundAoe ? { x: Number((data as any).groundX), y: Number((data as any).groundY) } : null;
           const refused = await areaCastRefusal(currentPlayer.location.position, aim, pvpAllowed);
           if (refused) {
@@ -644,7 +654,20 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
         const isInParty = inPartyList(currentPlayer, target?.username);
 
-        if (isInParty && (spell_damage > 0 || spellIsHostileEffect)) {
+        // Duels: a cast at one player answers to them before anything is spent on it. Nothing harmful between the two
+        // before the duel has begun, nothing harmful between a duelist and anyone else, and no help from outside.
+        if (!isAoeSpell && !isGroundAoe && target?.id !== currentPlayer.id) {
+          const refused = duelCastRefusal(String(currentPlayer.id), String(target.id), spell_damage > 0 || spellIsHostileEffect);
+          if (refused) {
+            sendPacket(wt, packetManager.notify({ message: refused }));
+            listener.emit(Events.SPELL_FAILED, { player: currentPlayer, target, spellName: spell.name, reason: "duel" } as any);
+            return;
+          }
+        }
+        // The two of a duel fight each other though they are of one party.
+        const duelFoe = areDueling(String(currentPlayer.id), String(target?.id));
+
+        if (isInParty && !duelFoe && (spell_damage > 0 || spellIsHostileEffect)) {
           if (isSelf) return;
           sendPacket(
             wt,
@@ -715,6 +738,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         } else if (!playersInAttackRange.includes(target)) {
           return;
         }
+        // Going at the opponent counts against avoiding the fight, whether or not the blow lands.
+        if (spell_damage > 0 || spellIsHostileEffect) noteDuelAttack(currentPlayer.id, target.id);
         if (!isSelf && (await closedOff(currentPlayer, target.location.position))) {
           sendPacket(wt, packetManager.notify({ message: "You cannot target anyone outside of this area." }));
           return;
@@ -1188,19 +1213,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const avoided = spell_damage > 0 && finalDamage === 0;
           if (effectOf(spell, "spread_dots")) dotsBefore = dotsBy(target, String(currentPlayer.id)).map((d) => ({ ...d }));
           if (!avoided) endPlayerStates(target, String(currentPlayer.id), endedStates(spell, targetState));
-          // Duel: block outsider heals on duelists
-          if (finalDamage < 0 && duelHealFilter(String(currentPlayer.id), String(target.id))) return;
           const taken = takeHit(target, finalDamage, blowFrom(currentPlayer, false, isCrit));
           finalDamage = taken.damage;
-          // Duel: clamp damage so health stops at 1 HP, block interference
-          let toHealth = taken.toHealth;
-          if (toHealth > 0) {
-            const df = duelDamageFilter(String(currentPlayer.id), String(target.id), target.stats.health, toHealth);
-            if (df.blocked) return;
-            toHealth = df.damage;
-            if (areDueling(String(currentPlayer.id), String(target.id))) recordOffensiveAction(String(currentPlayer.id));
-          }
-          target.stats.health = Math.round(target.stats.health - toHealth);
+          target.stats.health = Math.round(target.stats.health - taken.toHealth);
           if (finalDamage < 0) {
             listener.emit(Events.PLAYER_HEALED, { caster: currentPlayer, target, amount: Math.abs(finalDamage), source: spell.name } as any);
             echoHeal(currentPlayer, target, -finalDamage);

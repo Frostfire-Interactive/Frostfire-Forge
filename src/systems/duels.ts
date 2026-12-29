@@ -1,4 +1,10 @@
-// Player duel system: 1v1 combat to 1 HP with countdown, radius, and inactivity rules.
+// Player duels: two players fight to 1 health after a countdown, and nobody else has a part in it.
+//
+// This file holds the duels and answers three questions the combat code asks:
+//   duelShields  - must this hit, heal or cast not land at all?
+//   duelClamp    - how much of this hit may health lose? (never the last point, between the two duelists)
+//   duelCastRefusal - why may this cast not be made, in words for the caster?
+// It imports nothing of combat, so everything that deals damage can import it.
 
 import playerCache from "../services/playermanager";
 import { packetManager } from "../socket/packet_manager";
@@ -6,11 +12,10 @@ import { listener } from "../modules/event_bus";
 import { Events } from "./events";
 import { setting, textSetting } from "./gamesettings/store";
 import { getWorldMap } from "../modules/worldmaps";
-import { clearDots, getPlayerDots, setPlayerDots } from "./dots";
-import { broadcastEffectsUpdate } from "./spelleffects";
-import log from "../modules/logger";
 
 // ── Types ──
+
+export type DuelEndReason = "defeat" | "left_radius" | "no_action" | "disconnect" | "cancelled";
 
 export interface Duel {
   id: string;
@@ -38,6 +43,20 @@ const playerToDuel = new Map<string, string>();
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 let nextDuelId = 1;
 
+/** How long after a duel its two players cannot harm each other: a blow already on its way must not kill who was left at 1 health. */
+export const DUEL_GRACE_MS = 3000;
+/** "a|b" (sorted) → until when the two cannot harm each other. */
+const truces = new Map<string, number>();
+const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+/** Told when a duel is over, with its two players: what they left on each other is taken away (dots.ts, groundaoe.ts). */
+const overHooks: Array<(aId: string, bId: string) => void> = [];
+export const onDuelOver = (fn: (aId: string, bId: string) => void): void => { overHooks.push(fn); };
+
+/** The player a creature belongs to (a minion), by the creature's id; set by the receiver. Null: it is nobody's. */
+let ownerOf: (creatureId: string) => string | null = () => null;
+export const setDuelOwnerOf = (fn: typeof ownerOf): void => { ownerOf = fn; };
+
 // ── Helpers ──
 
 function sendPacket(player: any, pkt: any[]): void {
@@ -51,6 +70,7 @@ function sendPacket(player: any, pkt: any[]): void {
 function ensureTick(): void {
   if (tickTimer) return;
   tickTimer = setInterval(() => duelTick(), 500);
+  (tickTimer as any).unref?.();
 }
 
 function stopTickIfIdle(): void {
@@ -60,85 +80,112 @@ function stopTickIfIdle(): void {
   }
 }
 
-// ── Query functions (called from combat paths) ──
+const duelOf = (playerId: string): Duel | undefined => {
+  const id = playerToDuel.get(playerId);
+  return id ? duels.get(id) : undefined;
+};
+
+/**
+ * The player a blow is from: the player themselves, or the owner of a minion. Null when it is a creature of the
+ * world's. Any other id is taken for a player: one of another node is not in this node's cache, and has no part in
+ * a duel held here.
+ */
+function strikerOf(attackerId: unknown): string | null {
+  const id = String(attackerId ?? "");
+  if (!id) return null;
+  if (id.startsWith("creature:") || id.startsWith("c:")) return ownerOf(id.slice(id.indexOf(":") + 1));
+  return id;
+}
+
+// ── What the combat code asks ──
 
 /** Whether the player is in a duel (countdown or active). */
 export function isInDuel(playerId: string): boolean {
   return playerToDuel.has(String(playerId));
 }
 
-/** Whether two players are in the same *active* duel. */
+/** Whether the player is in a duel that has begun. */
+export function inActiveDuel(playerId: string): boolean {
+  return duelOf(String(playerId))?.state === "active";
+}
+
+/** Whether two players are in the same duel, and it has begun. */
 export function areDueling(attackerId: string, targetId: string): boolean {
-  const duelId = playerToDuel.get(String(attackerId));
-  if (!duelId) return false;
-  const duel = duels.get(duelId);
-  if (!duel || duel.state !== "active") return false;
-  const tid = String(targetId);
-  return (duel.challengerId === tid || duel.acceptorId === tid) && duelId === playerToDuel.get(tid);
+  const a = String(attackerId), t = String(targetId);
+  if (a === t) return false;
+  const duel = duelOf(a);
+  return !!duel && duel.state === "active" && duelOf(t) === duel;
 }
 
 /**
- * Filters damage in the context of duels.
- * - Duel opponent: clamp so health stops at 1. If health would hit ≤1, duel ends.
- * - Outsider → duelist: blocked.
- * - No duel involvement: passthrough.
+ * Whether a hit, a heal or a cast must not land at all.
+ * - The two of a duel: nothing harmful before it has begun, nor for a moment after it is over.
+ * - A duelist and anyone else (a player outside, or one of another duel): nothing harmful either way, and no help
+ *   for the duelist from outside.
+ * A creature of the world is not held back: it hurts a duelist as it hurts anyone.
  */
-export function duelDamageFilter(
-  attackerId: string,
-  targetId: string,
-  currentHealth: number,
-  rawDamage: number,
-): { damage: number; blocked: boolean; duelEnded: boolean } {
-  const aId = String(attackerId);
-  const tId = String(targetId);
-
-  // Both in the same active duel — clamp to 1 HP
-  if (areDueling(aId, tId)) {
-    if (rawDamage <= 0) return { damage: rawDamage, blocked: false, duelEnded: false };
-    const maxDamage = Math.max(0, currentHealth - 1);
-    const clamped = Math.min(rawDamage, maxDamage);
-    const wouldEnd = currentHealth - rawDamage <= 1;
-    if (wouldEnd) {
-      const duelId = playerToDuel.get(tId)!;
-      // Defer the actual end until after damage is applied
-      queueMicrotask(() => endDuel(duelId, aId, tId, "defeat"));
-    }
-    return { damage: clamped, blocked: false, duelEnded: wouldEnd };
+export function duelShields(attackerId: unknown, targetId: unknown, harmful: boolean = true): boolean {
+  if (playerToDuel.size === 0 && truces.size === 0) return false;
+  const a = strikerOf(attackerId), t = String(targetId ?? "");
+  if (!a || !t || a === t) return false;
+  const mine = duelOf(a), theirs = duelOf(t);
+  if (!mine && !theirs) {
+    if (!harmful) return false;
+    const key = pairKey(a, t), until = truces.get(key);
+    if (until === undefined) return false;
+    if (Date.now() < until) return true;
+    truces.delete(key);
+    return false;
   }
-
-  // Outsider attacking a duelist — block
-  if (isInDuel(tId) && !isInDuel(aId)) {
-    return { damage: 0, blocked: true, duelEnded: false };
-  }
-  // Duelist attacking an outsider — block (keep duelists focused)
-  if (isInDuel(aId) && !isInDuel(tId)) {
-    return { damage: 0, blocked: true, duelEnded: false };
-  }
-
-  // No duel involvement
-  return { damage: rawDamage, blocked: false, duelEnded: false };
+  if (mine && mine === theirs) return harmful && mine.state !== "active";
+  return harmful || !!theirs;
 }
 
 /**
- * Block heals from outsiders on duelists. Self-heals are allowed.
- * Returns true if the heal should be blocked.
+ * Why a player may not make a cast, in words for them; null when the duels have nothing against it.
+ * `targetId` null: a harmful cast that is aimed at nobody (an area), held back only while the caster's duel counts down.
  */
-export function duelHealFilter(healerId: string, targetId: string): boolean {
-  const hId = String(healerId);
-  const tId = String(targetId);
-  if (!isInDuel(tId)) return false;
-  if (hId === tId) return false; // self-heal allowed
-  if (areDueling(hId, tId)) return false; // opponent healing is odd but let spell system decide
-  return true; // outsider heal blocked
+export function duelCastRefusal(casterId: string, targetId: string | null, harmful: boolean): string | null {
+  const c = String(casterId);
+  const mine = duelOf(c);
+  if (targetId === null) return harmful && mine?.state === "countdown" ? "The duel has not begun yet." : null;
+  const t = String(targetId);
+  if (c === t || !duelShields(c, t, harmful)) return null;
+  const theirs = duelOf(t);
+  if (mine && mine === theirs) return "The duel has not begun yet.";
+  if (!mine && !theirs) return "The duel is over.";
+  if (mine && harmful) return "You can only fight your opponent during a duel.";
+  return "That player is in a duel.";
 }
 
-/** Record an offensive action timestamp for inactivity tracking. */
-export function recordOffensiveAction(playerId: string): void {
-  const duelId = playerToDuel.get(String(playerId));
-  if (!duelId) return;
-  const duel = duels.get(duelId);
-  if (!duel || duel.state !== "active") return;
-  duel.lastOffensiveAction[String(playerId)] = Date.now();
+/**
+ * What health may lose of a hit. Between the two of a running duel it never takes the last point: the hit that
+ * would is cut to leave 1 health, and ends the duel for who dealt it. Any other hit is left as it is.
+ */
+export function duelClamp(attackerId: unknown, target: any, toHealth: number): number {
+  if (!(toHealth > 0) || playerToDuel.size === 0) return toHealth;
+  const a = strikerOf(attackerId), t = String(target?.id ?? "");
+  if (!a || !areDueling(a, t)) return toHealth;
+  const room = Math.max(0, Math.round(Number(target.stats?.health) || 0) - 1);
+  if (toHealth < room) return toHealth;
+  const duelId = playerToDuel.get(t)!;
+  // Once the hit has been taken off: the duel ends with the loser at 1 health.
+  queueMicrotask(() => endDuel(duelId, a, t, "defeat"));
+  return room;
+}
+
+/** A duelist who may lose no more than leaves 1 health to something that is nobody's blow (damage put off, a debt). */
+export function duelSpares(target: any, amount: number): number {
+  if (!(amount > 0) || !inActiveDuel(String(target?.id ?? ""))) return amount;
+  return Math.min(amount, Math.max(0, Math.round(Number(target.stats?.health) || 0) - 1));
+}
+
+/** A duelist went at their opponent (a cast, a hit, whether or not it landed): they are not avoiding the fight. */
+export function noteDuelAttack(attackerId: unknown, targetId: unknown): void {
+  if (playerToDuel.size === 0) return;
+  const a = strikerOf(attackerId);
+  if (!a || !areDueling(a, String(targetId))) return;
+  duelOf(a)!.lastOffensiveAction[a] = Date.now();
 }
 
 /** Returns the duel ID the player is in, or null. */
@@ -219,9 +266,10 @@ export function startDuel(challenger: any, acceptor: any): void {
 }
 
 /** End a duel. */
-function endDuel(duelId: string, winnerId: string, loserId: string, reason: Duel["state"] extends string ? "defeat" | "left_radius" | "no_action" | "disconnect" | "cancelled" : never): void {
+function endDuel(duelId: string, winnerId: string, loserId: string, reason: DuelEndReason): void {
   const duel = duels.get(duelId);
   if (!duel || duel.state === "ended") return;
+  const fought = duel.state === "active";
   duel.state = "ended";
 
   // Clean up indices
@@ -229,11 +277,22 @@ function endDuel(duelId: string, winnerId: string, loserId: string, reason: Duel
   playerToDuel.delete(duel.acceptorId);
   duels.delete(duelId);
 
+  // What was already on its way must not land on who was left at 1 health.
+  if (fought) {
+    const now = Date.now();
+    for (const [key, until] of truces) if (until <= now) truces.delete(key);
+    truces.set(pairKey(duel.challengerId, duel.acceptorId), now + DUEL_GRACE_MS);
+  }
+
   const winner = playerCache.get(winnerId);
   const loser = playerCache.get(loserId);
 
-  // Clear DoTs/effects between the two duelists
-  clearDuelEffects(duel.challengerId, duel.acceptorId);
+  // What the two left on each other (damage over time, areas on the ground) goes with the duel.
+  for (const hook of overHooks) {
+    try {
+      hook(duel.challengerId, duel.acceptorId);
+    } catch { /* one that fails does not keep the duel from ending */ }
+  }
 
   // Send end packet
   const pkt = packetManager.duelEnded({
@@ -258,48 +317,22 @@ function endDuel(duelId: string, winnerId: string, loserId: string, reason: Duel
   stopTickIfIdle();
 }
 
-/** Remove DoTs and periodic effects each duelist has on the other. */
-function clearDuelEffects(playerAId: string, playerBId: string): void {
-  for (const [ownerId, opponentId] of [[playerAId, playerBId], [playerBId, playerAId]]) {
-    const target = playerCache.get(ownerId);
-    if (!target) continue;
-    const dots = getPlayerDots(ownerId);
-    if (dots) {
-      const cleaned = dots.filter((d) => d.casterId !== opponentId);
-      if (cleaned.length !== dots.length) {
-        setPlayerDots(ownerId, cleaned);
-        broadcastEffectsUpdate(target);
-      }
-    }
-  }
-}
-
 /** Handle player disconnect/logout — forfeit if in duel. */
 export function onPlayerDisconnect(playerId: string): void {
   const pid = String(playerId);
-  const duelId = playerToDuel.get(pid);
-  if (!duelId) return;
-  const duel = duels.get(duelId);
+  const duel = duelOf(pid);
   if (!duel) return;
   const opponentId = duel.challengerId === pid ? duel.acceptorId : duel.challengerId;
-  endDuel(duelId, opponentId, pid, "disconnect");
+  endDuel(duel.id, opponentId, pid, "disconnect");
 }
 
-/** Cancel a duel (used for forfeit command). */
+/** A duelist gives up: the other wins. */
 export function forfeitDuel(playerId: string): void {
   const pid = String(playerId);
-  const duelId = playerToDuel.get(pid);
-  if (!duelId) return;
-  const duel = duels.get(duelId);
+  const duel = duelOf(pid);
   if (!duel) return;
-
-  if (duel.state === "countdown") {
-    // Cancel during countdown
-    endDuel(duelId, duel.challengerId === pid ? duel.acceptorId : duel.challengerId, pid, "cancelled");
-  } else if (duel.state === "active") {
-    const opponentId = duel.challengerId === pid ? duel.acceptorId : duel.challengerId;
-    endDuel(duelId, opponentId, pid, "cancelled");
-  }
+  const opponentId = duel.challengerId === pid ? duel.acceptorId : duel.challengerId;
+  endDuel(duel.id, opponentId, pid, "cancelled");
 }
 
 // ── Tick ──
