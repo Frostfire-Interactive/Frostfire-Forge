@@ -19,6 +19,7 @@ import { setAreaAt, stateOfPlayer } from "./targetstate";
 import { nextEntityId } from "../cluster/entityids";
 import { mirrorsOnLayerNear } from "../cluster/mirrors";
 import { inParty as inPartyList } from "../socket/partystate.ts";
+import { duelDamageFilter, duelHealFilter, areDueling, recordOffensiveAction } from "./duels";
 
 export interface GroundAoeZone {
   id: string;
@@ -710,9 +711,16 @@ export async function processZoneTicks(): Promise<void> {
             }
           }
 
+          // Duel: block outsider heals on duelists
+          if (isHeal && duelHealFilter(zone.casterId, String(player.id))) continue;
           if (tickDamage > 0 && !isHeal) {
             // (what health loses is what is shown, here as before)
             tickDamage = takeHit(player, tickDamage, { id: zone.casterId, periodic: true }).toHealth;
+            // Duel: clamp damage so health stops at 1 HP, block interference
+            const df = duelDamageFilter(zone.casterId, String(player.id), player.stats.health, tickDamage);
+            if (df.blocked) continue;
+            tickDamage = df.damage;
+            if (areDueling(zone.casterId, String(player.id))) recordOffensiveAction(zone.casterId);
             dealt += tickDamage;
           }
           if (isHeal && tickDamage < 0) tickDamage = -healingTaken(player, -tickDamage);

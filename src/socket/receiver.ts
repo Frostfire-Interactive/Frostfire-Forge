@@ -5270,6 +5270,7 @@ dots.setPlayerDeathHandler(handlePlayerDeath);
 setCreatureEngineBridge({
   damagePlayer: async (target, amount, info) => {
     if (target.isDead || target.isGhost || !target.stats || isHeld(target)) return;
+    if (isInDuel(String(target.id))) return; // creatures can't damage duelists
     const { damage, absorbed, toHealth } = takeHit(target, amount, { id: `creature:${info.creatureId}`, at: creatures.getCreature(info.creatureId) ?? null, crit: !!info.isCrit });
     target.stats.health = Math.max(0, Math.round(target.stats.health - toHealth));
     const attacker = { id: `creature:${info.creatureId}`, username: info.creatureName, isCreature: true };
@@ -5288,6 +5289,7 @@ setCreatureEngineBridge({
   },
   dazePlayer: async (target) => {
     if (target.isDead || target.isGhost || isHeld(target)) return;
+    if (isInDuel(String(target.id))) return; // creatures can't daze duelists
     const dazed = { name: "dazed", icon: null, effects: [{ type: "slow", value: 50, duration: 4 }] } as unknown as SpellData;
     await spellEffects.applySpellEffects(dazed, target, target, () => {}, (p: any) => spellEffects.broadcastEffectsUpdate(p));
   },

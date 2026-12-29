@@ -9,6 +9,7 @@ import { dotLeft as creatureDotLeft } from "../systems/creatures/auras";
 import { spellMissChance } from "../systems/creatures/combat";
 import type { CreatureInstance } from "../systems/creatures/types";
 import { isHeld } from "../systems/cutsceneheld";
+import { duelDamageFilter, duelHealFilter, areDueling, recordOffensiveAction } from "../systems/duels";
 import { creatureKey, helpInNeed, hurtPlayer, landBy, openDoors } from "../systems/aftermath";
 import { addEcho, copyDot, dotLeft, dotsBy, dropDot, holdDots } from "../systems/dots";
 import "./losetarget";
@@ -539,10 +540,20 @@ export async function hitPlayer(caster: any, cast: SpellCast, target: any, remot
   // A player of a neighbouring node: its owner checks no-PvP and immunity, and applies the hit (spec 4).
   if (routeSplashToMirror(remote, caster, target, spell, amount, { skipEffects: dodged || rules.bare, showsDamage: shows, harmful: !helps })) return { dealt: Math.abs(amount), plain, isCrit, spell };
 
+  // Duel: block outsider heals on duelists
+  if (heals && duelHealFilter(casterId, String(target.id))) return null;
   if (!rules.bare) endPlayerStates(target, casterId, endedStates(spell, state));
   const taken = takeHit(target, amount, blowFrom(caster, rules.quiet, isCrit));
-  const full = Math.max(0, target.stats.health - taken.toHealth - target.stats.total_max_health);
-  target.stats.health = Math.min(Math.round(target.stats.health - taken.toHealth), target.stats.total_max_health);
+  // Duel: clamp damage so health stops at 1 HP, block interference
+  let toHealth = taken.toHealth;
+  if (toHealth > 0) {
+    const df = duelDamageFilter(casterId, String(target.id), target.stats.health, toHealth);
+    if (df.blocked) return null;
+    toHealth = df.damage;
+    if (areDueling(casterId, String(target.id))) recordOffensiveAction(casterId);
+  }
+  const full = Math.max(0, target.stats.health - toHealth - target.stats.total_max_health);
+  target.stats.health = Math.min(Math.round(target.stats.health - toHealth), target.stats.total_max_health);
   if (heals) await overheal(caster, target, spell, full);
   if (amount < 0) {
     listener.emit(Events.PLAYER_HEALED, { caster, target, amount: -amount, source: spell.name } as any);

@@ -37,6 +37,7 @@ import { bumpStateRevision, castSpellOnCreature, despawnBatchQueue, directionTow
 import type { PacketContext } from "./context";
 import { inParty as inPartyList } from "../partystate.ts";
 import { sameName } from "../../modules/names";
+import { duelDamageFilter, duelHealFilter, areDueling, recordOffensiveAction } from "../../systems/duels";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
@@ -1187,9 +1188,19 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const avoided = spell_damage > 0 && finalDamage === 0;
           if (effectOf(spell, "spread_dots")) dotsBefore = dotsBy(target, String(currentPlayer.id)).map((d) => ({ ...d }));
           if (!avoided) endPlayerStates(target, String(currentPlayer.id), endedStates(spell, targetState));
+          // Duel: block outsider heals on duelists
+          if (finalDamage < 0 && duelHealFilter(String(currentPlayer.id), String(target.id))) return;
           const taken = takeHit(target, finalDamage, blowFrom(currentPlayer, false, isCrit));
           finalDamage = taken.damage;
-          target.stats.health = Math.round(target.stats.health - taken.toHealth);
+          // Duel: clamp damage so health stops at 1 HP, block interference
+          let toHealth = taken.toHealth;
+          if (toHealth > 0) {
+            const df = duelDamageFilter(String(currentPlayer.id), String(target.id), target.stats.health, toHealth);
+            if (df.blocked) return;
+            toHealth = df.damage;
+            if (areDueling(String(currentPlayer.id), String(target.id))) recordOffensiveAction(String(currentPlayer.id));
+          }
+          target.stats.health = Math.round(target.stats.health - toHealth);
           if (finalDamage < 0) {
             listener.emit(Events.PLAYER_HEALED, { caster: currentPlayer, target, amount: Math.abs(finalDamage), source: spell.name } as any);
             echoHeal(currentPlayer, target, -finalDamage);

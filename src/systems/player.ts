@@ -8,6 +8,7 @@ import { getWorldMap, type WorldBits } from "../modules/worldmaps";
 import { readHeldList } from "./npcStreaming";
 import { pvpEnabled, targetedCastRefused } from "./pvpzone";
 import { isHeld } from "./cutsceneheld";
+import { areDueling } from "./duels";
 import * as settings from "../config/settings.json";
 import playerCache from "../services/playermanager.ts";
 import layerManager from "../services/layermanager.ts";
@@ -1844,11 +1845,15 @@ const player = {
       }
     }
 
-    // Only a harmful spell answers to PVP=false and the no-PvP zones: a heal or a buff is cast anywhere.
-    if (harmful && !isSelf && !pvpEnabled()) return { value: false, reason: "nopvp" };
-    const map = self.location.map;
-    const pvpAllowed = (position: { x: number; y: number }) => player.isInPvPZone(map, position as PositionData, playerProperties);
-    if (await targetedCastRefused(harmful, selfPosition, targetPosition, pvpAllowed)) return { value: false, reason: "nopvp" };
+    // Dueling players bypass PvP zone restrictions: their duel overrides no-PvP zones.
+    const inDuel = harmful && !isSelf && areDueling(String(self.id), String(target.id));
+    if (!inDuel) {
+      // Only a harmful spell answers to PVP=false and the no-PvP zones: a heal or a buff is cast anywhere.
+      if (harmful && !isSelf && !pvpEnabled()) return { value: false, reason: "nopvp" };
+      const map = self.location.map;
+      const pvpAllowed = (position: { x: number; y: number }) => player.isInPvPZone(map, position as PositionData, playerProperties);
+      if (await targetedCastRefused(harmful, selfPosition, targetPosition, pvpAllowed)) return { value: false, reason: "nopvp" };
+    }
 
     const hasPath = await hasLineOfSight(
       selfPosition.x,

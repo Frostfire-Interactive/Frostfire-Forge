@@ -12,6 +12,7 @@ import { healingFactor, healPlayer, leech, takeHit } from "./hits";
 import { armorOf, modifierFlag, setBroughtStats } from "./modifiers";
 import { againstPlayers } from "./spellpower";
 import { attackedBy } from "./selfstate";
+import { duelDamageFilter, duelHealFilter, areDueling, recordOffensiveAction } from "./duels";
 import { momentOf, strongestBrought, type BroughtStat, type LaterDot } from "./modifierstats";
 import { tiesOn } from "./ties";
 
@@ -319,6 +320,8 @@ async function tickPlayerDot(targetKey: string, dot: DotInstance): Promise<boole
   const isHeal = dot.damagePerTick < 0;
   const amount = Math.round(Math.abs(dot.damagePerTick) * dot.stacks * (isHeal ? healingFactor(target) : momentOf(dot.later, dot.expiresAt - Date.now(), dot.duration * 1000, !!target.moving, (100 * target.stats.health) / Math.max(1, target.stats.total_max_health), !!target.combat && !!caster && !attackedBy(caster, String(target.id)))));
 
+  // Duel: block outsider heals on duelists
+  if (isHeal && duelHealFilter(dot.casterId, targetKey)) return true;
   if (isHeal) {
     target.stats.health = Math.round(Math.min(target.stats.health + amount, target.stats.total_max_health));
     listener.emit(Events.PLAYER_HEALED, { caster: caster || target, target, amount, source: dot.spell } as any);
@@ -355,7 +358,15 @@ async function tickPlayerDot(targetKey: string, dot: DotInstance): Promise<boole
 
   const taken = takeHit(target, damage, { id: dot.casterId, periodic: true });
   damage = taken.damage;
-  target.stats.health = Math.round(target.stats.health - taken.toHealth);
+  // Duel: clamp damage so health stops at 1 HP, block interference
+  let toHealth = taken.toHealth;
+  if (toHealth > 0) {
+    const df = duelDamageFilter(dot.casterId, targetKey, target.stats.health, toHealth);
+    if (df.blocked) return true;
+    toHealth = df.damage;
+    if (areDueling(dot.casterId, targetKey)) recordOffensiveAction(dot.casterId);
+  }
+  target.stats.health = Math.round(target.stats.health - toHealth);
   if (caster) leech(dot.casterId, damage, dot.spell);
   if (caster && damage > 0) dotNews(dot.casterId, dot.spell, "tick", targetKey);
 
