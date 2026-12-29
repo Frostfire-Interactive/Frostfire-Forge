@@ -8,7 +8,7 @@ mock.module("../controllers/sqldatabase", () => databaseModule({ default: async 
 
 const { listener } = await import("../modules/event_bus");
 const playerCache = (await import("../services/playermanager")).default;
-const { DUEL_GRACE_MS, areDueling, duelCastRefusal, duelRadiusPx, duelShields, duelSpares, duelTick, forfeitDuel, inActiveDuel, isInDuel, onPlayerDisconnect, setDuelOwnerOf, startDuel } = await import("../systems/duels");
+const { DUEL_GRACE_MS, areDueling, cancelDuel, duelCastRefusal, duelRadiusPx, duelShields, duelSpares, duelTick, forfeitDuel, inActiveDuel, isInDuel, onPlayerDisconnect, setDuelOwnerOf, startDuel } = await import("../systems/duels");
 const { Events } = await import("../systems/events");
 const { SETTINGS, validateValue } = await import("../systems/gamesettings/registry");
 const { setting, textSetting } = await import("../systems/gamesettings/store");
@@ -18,6 +18,7 @@ const { applySpellEffects, clearSlows, clearStuns, isStunned } = await import(".
 const { addCarried, addModifier, carriedBy, clearModifiers, modifiersOf } = await import("../systems/modifiers");
 await import("../systems/modifiereffects");
 await import("../systems/aftermath");
+const { targetProblem } = await import("../socket/summonstones");
 const { mayHarm } = await import("../systems/creatures/minions");
 
 let made = 0;
@@ -626,5 +627,33 @@ describe("damage a duelist put off", () => {
     expect(owed(b)).toHaveLength(3);
     forfeitDuel(b.id);
     expect(owed(b)).toEqual([{ by: String(other.id), sum: 10 }, { by: "creature:9", sum: 10 }]);
+  });
+});
+
+describe("a duelist who is taken away", () => {
+  test("a summon by a player is refused while its target is in a duel", () => {
+    const [a, b] = fighting();
+    const said = (p: any) => targetProblem({ id: p.id, username: "cat", location: { map: "town" } }, false);
+    expect(said(b)).toBe("Cat is in a duel.");
+    expect(said(a)).toBe("Cat is in a duel.");
+    forfeitDuel(b.id);
+    expect(said(b)).toBeNull();
+  });
+
+  test("staff calls a duel that had begun off: nobody wins and nobody loses", () => {
+    const [a, b] = fighting();
+    ended.length = 0;
+    expect(cancelDuel(b.id)).toBe(true);
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({ reason: "cancelled", winner: null, loser: null });
+    expect(isInDuel(a.id)).toBe(false);
+    expect(isInDuel(b.id)).toBe(false);
+  });
+
+  test("there is nothing to call off for a player who is in no duel", () => {
+    const a = stand(100, 100);
+    ended.length = 0;
+    expect(cancelDuel(a.id)).toBe(false);
+    expect(ended).toHaveLength(0);
   });
 });
