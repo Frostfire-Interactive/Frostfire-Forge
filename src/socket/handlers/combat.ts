@@ -1154,6 +1154,17 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
         const targetState = { ...stateOfPlayer(target, String(currentPlayer.id)), alone: true };
         const harmful = spell_damage > 0 || spellIsHostileEffect;
+        // A duel may have begun or ended while the spell was cast and on its way. What it may not do now it does not
+        // do, and it leaves nothing on its target either: damage over time put on a loser who was left at 1 health
+        // would kill them once the moment after the duel is over, and a stun from outside would decide a duel.
+        const duelSays = isSelf ? null : duelCastRefusal(String(currentPlayer.id), String(target.id), harmful);
+        if (duelSays) {
+          sendPacket(wt, packetManager.notify({ message: duelSays }));
+          broadcastToAOIBestEffort(currentPlayer, packetManager.updateStats({ id: currentPlayer.id, target: currentPlayer.id, stats: currentPlayer.stats }));
+          sendStatsToPartyMembers(currentPlayer.username, currentPlayer.id, currentPlayer.stats);
+          listener.emit(Events.SPELL_FAILED, { player: currentPlayer, target, spellName: spell.name, reason: "duel" } as any);
+          break;
+        }
         if (harmful) noteTarget(String(currentPlayer.id), String(target.id), true);
         if (!reaches(spell, targetState)) {
           sendPacket(wt, packetManager.notify({ message: "That does nothing to your target now." }));

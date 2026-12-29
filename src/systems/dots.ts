@@ -12,7 +12,7 @@ import { healingFactor, healPlayer, leech, takeHit } from "./hits";
 import { armorOf, modifierFlag, setBroughtStats } from "./modifiers";
 import { againstPlayers } from "./spellpower";
 import { attackedBy } from "./selfstate";
-import { duelShields, onDuelOver } from "./duels";
+import { duelShields, duelStriker, onDuelOver } from "./duels";
 import { momentOf, strongestBrought, type BroughtStat, type LaterDot } from "./modifierstats";
 import { tiesOn } from "./ties";
 
@@ -477,7 +477,8 @@ onDuelOver((aId, bId) => {
   for (const [targetId, casterId] of [[aId, bId], [bId, aId]]) {
     const dots = playerDots.get(targetId);
     if (!dots) continue;
-    const kept = dots.filter((d) => d.casterId !== casterId || d.damagePerTick < 0);
+    // (what a minion left is its owner's)
+    const kept = dots.filter((d) => duelStriker(d.casterId) !== casterId || d.damagePerTick < 0);
     if (kept.length === dots.length) continue;
     if (kept.length) playerDots.set(targetId, kept);
     else playerDots.delete(targetId);

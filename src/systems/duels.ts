@@ -103,7 +103,7 @@ const duelOf = (playerId: string): Duel | undefined => {
  * world's. Any other id is taken for a player: one of another node is not in this node's cache, and has no part in
  * a duel held here.
  */
-function strikerOf(attackerId: unknown): string | null {
+export function duelStriker(attackerId: unknown): string | null {
   const id = String(attackerId ?? "");
   if (!id) return null;
   if (id.startsWith("creature:") || id.startsWith("c:")) return ownerOf(id.slice(id.indexOf(":") + 1));
@@ -139,7 +139,7 @@ export function areDueling(attackerId: string, targetId: string): boolean {
  */
 export function duelShields(attackerId: unknown, targetId: unknown, harmful: boolean = true): boolean {
   if (playerToDuel.size === 0 && truces.size === 0) return false;
-  const a = strikerOf(attackerId), t = String(targetId ?? "");
+  const a = duelStriker(attackerId), t = String(targetId ?? "");
   if (!a || !t || a === t) return false;
   const mine = duelOf(a), theirs = duelOf(t);
   if (!mine && !theirs) {
@@ -177,7 +177,7 @@ export function duelCastRefusal(casterId: string, targetId: string | null, harmf
  */
 export function duelClamp(attackerId: unknown, target: any, toHealth: number): number {
   if (!(toHealth > 0) || playerToDuel.size === 0) return toHealth;
-  const a = strikerOf(attackerId), t = String(target?.id ?? "");
+  const a = duelStriker(attackerId), t = String(target?.id ?? "");
   if (!a || !areDueling(a, t)) return toHealth;
   const room = Math.max(0, Math.round(Number(target.stats?.health) || 0) - 1);
   if (toHealth < room) return toHealth;
@@ -196,7 +196,7 @@ export function duelSpares(target: any, amount: number): number {
 /** A duelist went at their opponent (a cast, a hit, whether or not it landed): they are not avoiding the fight. */
 export function noteDuelAttack(attackerId: unknown, targetId: unknown): void {
   if (playerToDuel.size === 0) return;
-  const a = strikerOf(attackerId);
+  const a = duelStriker(attackerId);
   if (!a || !areDueling(a, String(targetId))) return;
   duelOf(a)!.lastOffensiveAction[a] = Date.now();
 }

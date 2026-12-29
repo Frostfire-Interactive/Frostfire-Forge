@@ -12,6 +12,7 @@ import { bodyOfEffect, type Body } from "./bodylook";
 import { modifierHarms } from "./modifierstats";
 import { addModifier, carriedBy, clearModifiers, endModifier, modifierFactor, modifierFlag } from "./modifiers";
 import { setting } from "./gamesettings/store";
+import { duelShields, duelStriker, onDuelOver } from "./duels";
 
 type BroadcastStatsFn = (player: any) => void;
 type BroadcastEffectsFn = (player: any) => void;
@@ -839,6 +840,9 @@ export async function applySpellEffects(
       if (r?.blocked) continue;
       if (isHostileEffect(effect)) {
         listener.emit(Events.PLAYER_DEBUFF_ADDED, { caster: caster || target, target, spellName: spell?.name || "", effectType: effect.type, effect } as PlayerEffectEvent);
+  // A duel keeps out what has no part in it, whichever way the spell came (a cast that was on its way when the duel
+  // began or ended, another server node, an area): what its hit may not do, what it would leave may not either (duels.ts).
+  if (caster && target && duelShields(caster.id, target.id, Number(spell.damage) > 0 || spellHasHostileEffects(spell))) return result;
       } else {
         listener.emit(Events.PLAYER_BUFF_ADDED, { caster: caster || target, target, spellName: spell?.name || "", effectType: effect.type, effect } as PlayerEffectEvent);
       }
