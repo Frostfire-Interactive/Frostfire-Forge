@@ -8,7 +8,7 @@ import log from "../modules/logger";
 import { withPeriodicBonus } from "./spellmath";
 import { broadcastToAOIBestEffort } from "../socket/aoi";
 import { isHeld } from "./cutsceneheld";
-import { healingFactor, healPlayer, leech, takeHit } from "./hits";
+import { healingFactor, healPlayer, leech, restoredOf, takeHit } from "./hits";
 import { armorOf, modifierFlag, setBroughtStats } from "./modifiers";
 import { againstPlayers } from "./spellpower";
 import { attackedBy } from "./selfstate";
@@ -320,8 +320,9 @@ async function tickPlayerDot(targetKey: string, dot: DotInstance): Promise<boole
   const amount = Math.round(Math.abs(dot.damagePerTick) * dot.stacks * (isHeal ? healingFactor(target) : momentOf(dot.later, dot.expiresAt - Date.now(), dot.duration * 1000, !!target.moving, (100 * target.stats.health) / Math.max(1, target.stats.total_max_health), !!target.combat && !!caster && !attackedBy(caster, String(target.id)))));
 
   if (isHeal) {
+    const missing = target.stats.total_max_health - target.stats.health;
     target.stats.health = Math.round(Math.min(target.stats.health + amount, target.stats.total_max_health));
-    listener.emit(Events.PLAYER_HEALED, { caster: caster || target, target, amount, source: dot.spell } as any);
+    listener.emit(Events.PLAYER_HEALED, { caster: caster || target, target, amount, restored: restoredOf(amount, missing), source: dot.spell } as any);
     broadcastToAOIBestEffort(target, packetManager.updateStats({
       id: dot.casterId,
       target: target.id,

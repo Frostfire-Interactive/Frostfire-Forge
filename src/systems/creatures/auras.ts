@@ -12,6 +12,8 @@ export interface CreatureDot {
   /** Spell name; one DoT per spell per creature (stacks refresh it). */
   id: string;
   casterId: string;
+  /** When its caster last put it on the creature. */
+  laidAt?: number;
   /** Per tick, per stack. Negative values heal. */
   amountPerTick: number;
   intervalMs: number;
@@ -168,11 +170,12 @@ export function applyDot(auras: CreatureAuras, ownName: string, casterId: string
     existing.pays = effect.pays;
     existing.holds = effect.holds;
     existing.casterId = casterId;
+    existing.laidAt = now;
     if (jump > 0) existing.jump = jump;
     existing.brings = effect.brings;
     return true;
   }
-  auras.dots.push({ id: spellName, casterId, amountPerTick: amount, intervalMs, expiresAt: now + durationMs, nextTickAt: now + intervalMs, stacks: stackable ? Math.min(atOnce, atMost) : 1, maxStacks, durationMs, ...(jump > 0 ? { jump } : {}), ...(effect.brings ? { brings: effect.brings } : {}), ...(effect.later ? { later: effect.later } : {}), ...(effect.pays ? { pays: effect.pays } : {}), ...(effect.holds ? { holds: effect.holds } : {}) });
+  auras.dots.push({ id: spellName, casterId, laidAt: now, amountPerTick: amount, intervalMs, expiresAt: now + durationMs, nextTickAt: now + intervalMs, stacks: stackable ? Math.min(atOnce, atMost) : 1, maxStacks, durationMs, ...(jump > 0 ? { jump } : {}), ...(effect.brings ? { brings: effect.brings } : {}), ...(effect.later ? { later: effect.later } : {}), ...(effect.pays ? { pays: effect.pays } : {}), ...(effect.holds ? { holds: effect.holds } : {}) });
   return true;
 }
 
@@ -286,10 +289,12 @@ export interface AuraPayload {
   /** How it changes the creature's own look. */
   body?: Body;
   remainingMs: number;
+  /** Another one each time a spell shows its particles again, so that a hit is seen each time. */
+  hit?: number;
   stacks: number;
 }
 
-export type AuraState = Omit<AuraPayload, "icon" | "particles" | "body" | "remainingMs"> & { expiresAt: number };
+export type AuraState = Omit<AuraPayload, "icon" | "particles" | "body" | "remainingMs" | "hit"> & { expiresAt: number };
 
 export function aurasState(auras: CreatureAuras, now: number): AuraState[] {
   const out: AuraState[] = [];
@@ -332,7 +337,7 @@ export function auraStatePayload(states: readonly AuraState[], now: number, look
   return states.map(({ expiresAt, ...a }) => {
     const particles = a.spell ? looks.particles(a.spell, a.kind) : undefined;
     const body = a.kind === "visual" ? looks.body?.(a.spell) : undefined;
-    return { ...a, remainingMs: Math.max(0, expiresAt - now), icon: a.spell ? looks.icon(a.spell) : null, ...(particles ? { particles } : {}), ...(body ? { body } : {}) };
+    return { ...a, remainingMs: Math.max(0, expiresAt - now), icon: a.spell ? looks.icon(a.spell) : null, ...(particles ? { particles } : {}), ...(body ? { body } : {}), ...(a.kind === "visual" ? { hit: expiresAt } : {}) };
   });
 }
 

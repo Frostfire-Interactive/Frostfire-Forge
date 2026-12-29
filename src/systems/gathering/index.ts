@@ -27,6 +27,7 @@ import { GatherService, REASONS, type Gatherer, type Play, type ReasonKey } from
 import { GatherSpawner } from "./spawner";
 import { GatherSync, type GatherViewer } from "./sync";
 import type { GatherArea, GatherNode, GatherNodeSnapshot } from "./types";
+import { byAnyCase } from "../../modules/lookup";
 import { sameName } from "../../modules/names";
 
 /** Ticks (100 ms each) between refreshes of one player: every player is refreshed every 300 ms. */
@@ -45,12 +46,11 @@ function send(wt: any, packets: any[]): void {
   }
 }
 
-/** item name (lower case) -> item, for icons and for checking an area's item exists. */
-let itemsByName = new Map<string, any>();
+/** The items as they are held, for icons and for checking an area's item exists. */
+let heldItems: any[] = [];
 
 async function refreshItems(): Promise<void> {
-  const list = ((await assetCache.get("items")) || []) as any[];
-  itemsByName = new Map(list.filter((item) => item?.name).map((item) => [String(item.name).toLowerCase(), item]));
+  heldItems = ((await assetCache.get("items")) || []) as any[];
 }
 
 /** How each area is gathered, by its id. One that is not here spawns nothing, and what stands of it cannot be gathered. */
@@ -58,7 +58,7 @@ export const plays = new Map<number, Play>();
 
 const snapshot = (node: GatherNode): GatherNodeSnapshot => ({
   id: node.id, x: node.x, y: node.y, item: node.item,
-  icon: getIconUrl(itemsByName.get(node.item.toLowerCase())?.icon ?? null),
+  icon: getIconUrl(byAnyCase(heldItems, node.item)?.icon ?? null),
   size: spawner.area(node.areaId)?.size ?? DEFAULT_SIZE,
   reach: plays.get(node.areaId)?.activity.reach ?? ORIGINALS.gathering.reach,
 });
@@ -283,7 +283,7 @@ function playOf(area: GatherArea, rules: RuleSet[], known: Activity[]): Play | s
   const activity = known.find((one) => one.id === rule.activity_id);
   if (!activity) return `goes by ${rule.name}, whose activity is gone`;
   if (activity.where !== "world") return `goes by ${rule.name}, and ${activity.name} is not done in the world`;
-  const missing = [area.item, ...rule.gives.map((give) => give.item)].find((item) => !itemsByName.has(item.toLowerCase()));
+  const missing = [area.item, ...rule.gives.map((give) => give.item)].find((item) => !byAnyCase(heldItems, item));
   return missing === undefined ? { activity, rule } : `needs ${missing}, which is not an item`;
 }
 

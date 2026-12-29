@@ -9,7 +9,7 @@ import { BINDINGS, type Binding } from "./itembinding";
 
 /** The most copper a vendor pays for one item. */
 export const SELL_PRICE_MAX = 2147483647;
-/** The most health or stamina one consumable restores. */
+/** The most health or mana one consumable restores. */
 export const RESTORE_MAX = 1_000_000;
 
 export const EDITOR_PERMISSION = "tools.item_editor";
@@ -107,8 +107,9 @@ export function normalizeItem(input: any): Item {
     stat_critical_chance: num(input?.stat_critical_chance),
     stat_critical_damage: num(input?.stat_critical_damage),
     stat_health: num(input?.stat_health),
-    stat_stamina: num(input?.stat_stamina),
+    stat_mana: num(input?.stat_mana),
     stat_avoidance: num(input?.stat_avoidance),
+    stat_resilience: num(input?.stat_resilience),
     level_requirement: num(input?.level_requirement),
     equipable,
     equipment_slot: equipable ? slot : null,
@@ -117,7 +118,7 @@ export function normalizeItem(input: any): Item {
     sell_price: num(input?.sell_price) ?? 1,
     buy_price: num(input?.buy_price) ?? (num(input?.sell_price) ?? 1) * BUY_PRICE_MARKUP,
     restore_health: restores ? num(input?.restore_health) ?? 0 : 0,
-    restore_stamina: restores ? num(input?.restore_stamina) ?? 0 : 0,
+    restore_mana: restores ? num(input?.restore_mana) ?? 0 : 0,
     no_combat: consumable && !!input?.no_combat,
     teleports_home,
     soulbound: binding === "soulbound",
@@ -162,14 +163,14 @@ export function validateItem(input: any, existingNames: Set<string>, originalNam
   if (item.type !== "quest" && buy >= 0 && buy < price) errors.push("Buy price cannot be below the sell price.");
 
   if (item.type === "consumable") {
-    const restores = [item.restore_health ?? 0, item.restore_stamina ?? 0];
+    const restores = [item.restore_health ?? 0, item.restore_mana ?? 0];
     if (restores.some((amount) => amount < 0)) errors.push("What a consumable restores cannot be negative.");
     if (restores.some((amount) => amount > RESTORE_MAX)) errors.push("What a consumable restores is too high.");
     const seconds = item.effect_seconds ?? 0;
     if (seconds < 0 || seconds > EFFECT_SECONDS_MAX) errors.push(`An effect lasts from 0 to ${EFFECT_SECONDS_MAX} seconds.`);
     else if (seconds > 0 && !effectOf(item)) errors.push("An effect needs at least one stat (the Stats tab).");
     if ((item.effect_group ?? "").length > EFFECT_GROUP_MAX) errors.push(`An effect's group must be ${EFFECT_GROUP_MAX} characters or fewer.`);
-    if (!item.teleports_home && !item.teaches_recipe && seconds === 0 && restores.every((amount) => amount === 0)) errors.push("A consumable must restore health or stamina, give an effect, or be the home item.");
+    if (!item.teleports_home && !item.teaches_recipe && seconds === 0 && restores.every((amount) => amount === 0)) errors.push("A consumable must restore health or mana, give an effect, or be the home item.");
     // The item being saved is the home item under the name it had before this save.
     const isHomeItem = homeItem !== null && originalName !== null && originalName.toLowerCase() === homeItem.toLowerCase();
     if (item.teleports_home && homeItem !== null && !isHomeItem) errors.push(`${homeItem} is already the home item. Only one item can be.`);
@@ -179,19 +180,19 @@ export function validateItem(input: any, existingNames: Set<string>, originalNam
 
 const COLUMNS = [
   "name", "quality", "type", "description", "icon", "stat_armor", "stat_damage", "stat_healing",
-  "stat_critical_chance", "stat_critical_damage", "stat_health", "stat_stamina",
-  "stat_avoidance", "level_requirement", "equipable", "equipment_slot",
+  "stat_critical_chance", "stat_critical_damage", "stat_health", "stat_mana",
+  "stat_avoidance", "stat_resilience", "level_requirement", "equipable", "equipment_slot",
   "sell_price", "buy_price",
-  "restore_health", "restore_stamina", "no_combat", "teleports_home", "soulbound", "sprite_sheet",
+  "restore_health", "restore_mana", "no_combat", "teleports_home", "soulbound", "sprite_sheet",
   "binding", "sellable", "teaches_recipe", "effect_seconds", "effect_group",
 ];
 
 const values = (item: Item) => [
   item.name, item.quality, item.type, item.description, item.icon, item.stat_armor, item.stat_damage, item.stat_healing ?? null,
-  item.stat_critical_chance, item.stat_critical_damage, item.stat_health, item.stat_stamina,
-  item.stat_avoidance, item.level_requirement, item.equipable ? 1 : 0, item.equipment_slot,
+  item.stat_critical_chance, item.stat_critical_damage, item.stat_health, item.stat_mana,
+  item.stat_avoidance, item.stat_resilience ?? null, item.level_requirement, item.equipable ? 1 : 0, item.equipment_slot,
   item.sell_price ?? 1, item.buy_price ?? 0,
-  item.restore_health ?? 0, item.restore_stamina ?? 0, item.no_combat ? 1 : 0, item.teleports_home ? 1 : 0,
+  item.restore_health ?? 0, item.restore_mana ?? 0, item.no_combat ? 1 : 0, item.teleports_home ? 1 : 0,
   item.soulbound ? 1 : 0, item.sprite_sheet ?? null,
   item.binding ?? "none", item.sellable === false ? 0 : 1, item.teaches_recipe ?? null, item.effect_seconds ?? 0, item.effect_group ?? null,
 ];

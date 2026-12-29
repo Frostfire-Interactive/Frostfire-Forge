@@ -1,4 +1,4 @@
-import { particleNames } from "../../systems/spellparticles";
+import { onTheWay, particleNames } from "../../systems/spellparticles";
 import { ghosts } from "../../cluster/ghosts";
 import { readHeldList } from "../../systems/npcStreaming";
 import cooldownManager from "../../services/cooldownmanager";
@@ -9,13 +9,14 @@ import spellEffects, { spellHasHostileEffects, cancelEffect } from "../../system
 import spells from "../../systems/spells";
 import itemEffects from "../../systems/itemeffects";
 import { Events, setPlayerCombat } from "../../systems/events";
+import { matchIdOf } from "../../systems/battlegrounds/sides";
 import { areaCastRefusal, PVP_BODY, type PvpAllowed } from "../../systems/pvpzone";
 import { entityById } from "../../cluster/mirrors";
 import { getIconUrl } from "../../modules/spriteSheetManager";
 import { listener } from "../../modules/event_bus";
 import { packetManager } from "../packet_manager";
 import { asCastBy } from "../../systems/talents";
-import { misses, refuses, takeHit } from "../../systems/hits";
+import { misses, refuses, restoredOf, takeHit } from "../../systems/hits";
 import { againstPlayers, castSecondsAt, critChanceOn, critStats, effectOf, effectsOf, endedStates, fitted, rangeOf, reaches, resourceRefusal, stateFactor, type SpellCast } from "../../systems/spellpower";
 import { stateOfPlayer } from "../../systems/targetstate";
 import { dotsBy } from "../../systems/dots";
@@ -32,7 +33,7 @@ import { cleanseFirst } from "../../systems/modifiereffects";
 import { noteTarget } from "../../systems/creatures/minions";
 import { rollHeal, spellManaCost } from "../../systems/spellmath";
 import { forgetLook } from "../looks";
-import { updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastCastToAOI, broadcastGroundPreviewToAOI, clearGroundPreviewForAOI, findPlayersWithTargetInAOI, relayToMirrorViewers } from "../aoi";
+import { canSee, updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastCastToAOI, showGroundPreview, clearGroundPreview, findPlayersWithTargetInAOI, relayToMirrorViewers } from "../aoi";
 import { bumpStateRevision, castSpellOnCreature, despawnBatchQueue, directionToward, effectsChanged, faceToward, filterPlayersByMap, handlePlayerDeath, hitRemotePlayer, remoteHit, resolveSpellParticles, resumeWalkingFacing, sendPacket, sendPositionAnimation, sendStatsToPartyMembers, spawnBatchQueue, stateRevision, subscriptionLocked, withMirrors } from "../receiver";
 import type { PacketContext } from "./context";
 import { inParty as inPartyList } from "../partystate.ts";
@@ -151,7 +152,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         // Where an area that goes out in a line is aimed: at who they have as a target, or the way they face.
         const aimedAt = (): { x: number; y: number } => {
           const from = currentPlayer.location.position, wanted = (data as any).target?.id;
-          const at = (data as any).creature === true ? creatures.getCreature(Number(wanted)) : wanted && wanted !== currentPlayer.id ? entityById(wanted)?.location?.position : null;
+          const other = (data as any).creature !== true && wanted && wanted !== currentPlayer.id ? entityById(wanted) : null;
+          // (someone hidden from them is not turned to: that would show the way to them)
+          const at = (data as any).creature === true ? creatures.getCreature(Number(wanted)) : other && canSee(currentPlayer, other) ? other.location?.position : null;
           if (at && Math.hypot(at.x - from.x, at.y - from.y) > 1) return { x: at.x, y: at.y };
           const way = wayOf(from.direction);
           return { x: from.x + way.x * 100, y: from.y + way.y * 100 };
@@ -186,6 +189,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           log.debug(`[ATTACK] No target specified, defaulting to self`);
         }
 
+        // Someone hidden from the caster is not there to be cast at, whatever a client asks for.
+        if (target && target.id !== currentPlayer.id && !canSee(currentPlayer, target)) target = undefined;
+
         // Ghosts cannot be targeted or damaged.
         if (target && target.isGhost) {
           sendPacket(
@@ -207,6 +213,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           );
           return;
         }
+        // (an area goes off without anyone they have as a target)
+        if (!target?.id) target = currentPlayer;
 
         // Only guests check applies to players, not entities
         if (target.isGuest) {
@@ -266,9 +274,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const freshPlayerForMana = playerCache.get(currentPlayer.id);
         if (!freshPlayerForMana) return;
 
-        // WoW-style: a percentage of base stamina (level only, not gear).
+        // WoW-style: a percentage of base mana (level only, not gear).
         const actualManaCost = spellManaCost(spell_mana, freshPlayerForMana.stats);
-        if ((freshPlayerForMana.stats.stamina || 0) < actualManaCost) {
+        if ((freshPlayerForMana.stats.mana || 0) < actualManaCost) {
           listener.emit(Events.SPELL_FAILED, { player: currentPlayer, target, spellName: spell.name, reason: "mana" } as any);
           return;
         }
@@ -320,7 +328,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           } catch (error) {
             // No zone was made (the world has no id to give it): the cast did not happen.
             log.error(`Ground AoE ${spell.name} of ${currentPlayer.username} was not spawned: ${error}`);
-            currentPlayer.stats.stamina = Math.min((currentPlayer.stats.stamina || 0) + actualManaCost, currentPlayer.stats.total_max_stamina ?? Infinity);
+            currentPlayer.stats.mana = Math.min((currentPlayer.stats.mana || 0) + actualManaCost, currentPlayer.stats.total_max_mana ?? Infinity);
             const failedCaster = playerCache.get(currentPlayer.id);
             if (failedCaster?.spellCooldowns) {
               delete failedCaster.spellCooldowns[spell_id];
@@ -408,7 +416,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
           // Mana deduction
           const aoeManaCheck = playerCache.get(currentPlayer.id);
-          if (!aoeManaCheck || (aoeManaCheck.stats.stamina || 0) < actualManaCost) {
+          if (!aoeManaCheck || (aoeManaCheck.stats.mana || 0) < actualManaCost) {
             if (aoeManaCheck && aoeManaCheck.spellCooldowns) {
               delete aoeManaCheck.spellCooldowns[spell_id];
               cooldownManager.deleteCooldown(aoeManaCheck.username, spell_id);
@@ -417,9 +425,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             return;
           }
           if (lacks()) return;
-          currentPlayer.stats.stamina = aoeManaCheck.stats.stamina;
-          currentPlayer.stats.stamina -= actualManaCost;
-          if (currentPlayer.stats.stamina < 0) currentPlayer.stats.stamina = 0;
+          currentPlayer.stats.mana = aoeManaCheck.stats.mana;
+          currentPlayer.stats.mana -= actualManaCost;
+          if (currentPlayer.stats.mana < 0) currentPlayer.stats.mana = 0;
 
           const cast = await releaseCast(currentPlayer, spell);
           // AoE splash from caster position
@@ -430,7 +438,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           // Send a projectile packet from caster to self as a visual indicator
           broadcastToAOIBestEffort(currentPlayer, packetManager.projectile({
             id: currentPlayer.id, time: 0.3, target_id: currentPlayer.id,
-            spell: spell.name, icon: getIconUrl(spell.icon), entity: false, particles: particleNames(spell.particles)
+            spell: spell.name, icon: getIconUrl(spell.icon), entity: false, particles: onTheWay(spell)
           }));
 
           if ((spell.ground_duration || 0) > 0) {
@@ -505,10 +513,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
           broadcastCastToAOI(
             currentPlayer,
-            packetManager.castSpell({ id: currentPlayer.id, spell: spell.name, time: castSeconds, groundX, groundY, groundRadius: groundAoERadius })
+            packetManager.castSpell({ id: currentPlayer.id, spell: spell.name, time: castSeconds })
           );
-          // The preview's despawn reaches the same viewers, so none keeps a stale one.
-          broadcastGroundPreviewToAOI(
+          showGroundPreview(
             currentPlayer,
             packetManager.groundAoeCasting({ id: currentPlayer.id, spell: spell.name, casterId: currentPlayer.id, x: groundX, y: groundY, radius: groundAoERadius, castTime: castSeconds })
           );
@@ -521,7 +528,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const groundUpdatedPlayer = playerCache.get(currentPlayer.id);
           if (groundUpdatedPlayer && groundUpdatedPlayer.manualSpellCancel && groundUpdatedPlayer.manualSpellCancel >= groundCastStartTime) {
             // Cancel: clear preview
-            clearGroundPreviewForAOI(currentPlayer, packetManager.groundAoeDespawn({ id: currentPlayer.id + "_casting" }));
+            clearGroundPreview(currentPlayer, packetManager.groundAoeDespawn({ id: currentPlayer.id + "_casting" }));
             if (groundUpdatedPlayer.spellCooldowns) {
               delete groundUpdatedPlayer.spellCooldowns[spell_id];
               cooldownManager.deleteCooldown(groundUpdatedPlayer.username, spell_id);
@@ -536,7 +543,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           }
 
           if (!spell.can_move && !playerCache.get(currentPlayer.id)?.casting) {
-            clearGroundPreviewForAOI(currentPlayer, packetManager.groundAoeDespawn({ id: currentPlayer.id + "_casting" }));
+            clearGroundPreview(currentPlayer, packetManager.groundAoeDespawn({ id: currentPlayer.id + "_casting" }));
             const resetPlayer = playerCache.get(currentPlayer.id);
             if (resetPlayer && resetPlayer.spellCooldowns) {
               delete resetPlayer.spellCooldowns[spell_id];
@@ -546,7 +553,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           }
 
           // Clear casting preview
-          clearGroundPreviewForAOI(currentPlayer, packetManager.groundAoeDespawn({ id: currentPlayer.id + "_casting" }));
+          clearGroundPreview(currentPlayer, packetManager.groundAoeDespawn({ id: currentPlayer.id + "_casting" }));
 
           currentPlayer.casting = false;
           currentPlayer.mounted = false;
@@ -557,7 +564,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
           // Mana deduction
           const groundManaCheck = playerCache.get(currentPlayer.id);
-          if (!groundManaCheck || (groundManaCheck.stats.stamina || 0) < actualManaCost) {
+          if (!groundManaCheck || (groundManaCheck.stats.mana || 0) < actualManaCost) {
             if (groundManaCheck && groundManaCheck.spellCooldowns) {
               delete groundManaCheck.spellCooldowns[spell_id];
               cooldownManager.deleteCooldown(groundManaCheck.username, spell_id);
@@ -566,9 +573,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             return;
           }
           if (lacks()) return;
-          currentPlayer.stats.stamina = groundManaCheck.stats.stamina;
-          currentPlayer.stats.stamina -= actualManaCost;
-          if (currentPlayer.stats.stamina < 0) currentPlayer.stats.stamina = 0;
+          currentPlayer.stats.mana = groundManaCheck.stats.mana;
+          currentPlayer.stats.mana -= actualManaCost;
+          if (currentPlayer.stats.mana < 0) currentPlayer.stats.mana = 0;
 
           const cast = await releaseCast(currentPlayer, spell, undefined, groundAim);
           const isThrown = spell?.is_thrown === 1;
@@ -626,7 +633,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             // Visual projectile from caster to ground position
             broadcastToAOIBestEffort(currentPlayer, packetManager.projectile({
               id: currentPlayer.id, time: 0.3, target_id: currentPlayer.id,
-              spell: spell.name, icon: getIconUrl(spell.icon), entity: false, particles: particleNames(spell.particles)
+              spell: spell.name, icon: getIconUrl(spell.icon), entity: false, particles: onTheWay(spell)
             }));
           }
 
@@ -644,13 +651,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const isInParty = inPartyList(currentPlayer, target?.username);
 
         if (isInParty && (spell_damage > 0 || spellIsHostileEffect)) {
-          if (isSelf) return;
-          sendPacket(
-            wt,
-            packetManager.notify({
-              message: "You cannot attack your party members",
-            })
-          );
+          // (in a battle a spell that lands on one's own side does nothing, without a word)
+          if (isSelf || matchIdOf(currentPlayer.username)) return;
+          sendPacket(wt, packetManager.notify({ message: "You cannot attack your party members" }));
           return;
         }
 
@@ -983,6 +986,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         let canAttack2: any = { value: true };
 
         if (spell.cast_time > 0) {
+          // A step taken since may have turned the caster to the way they walk.
+          if (!isSelf && targetNow.location?.position) faceToward(currentPlayer, Number(targetNow.location.position.x), Number(targetNow.location.position.y));
           canAttack2 = await player.canAttack(currentPlayer, target,
             {
               width: 24,
@@ -1093,7 +1098,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         await new Promise((resolve) => setTimeout(resolve, delay));
 
         const finalManaCheck = playerCache.get(currentPlayer.id);
-        if (!finalManaCheck || (finalManaCheck.stats.stamina || 0) < actualManaCost) {
+        if (!finalManaCheck || (finalManaCheck.stats.mana || 0) < actualManaCost) {
 
           if (finalManaCheck && finalManaCheck.spellCooldowns) {
             delete finalManaCheck.spellCooldowns[spell_id];
@@ -1104,11 +1109,11 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
 
         if (lacks()) return;
-        currentPlayer.stats.stamina = finalManaCheck.stats.stamina;
-        currentPlayer.stats.stamina -= actualManaCost;
+        currentPlayer.stats.mana = finalManaCheck.stats.mana;
+        currentPlayer.stats.mana -= actualManaCost;
 
-        if (currentPlayer.stats.stamina < 0) {
-          currentPlayer.stats.stamina = 0;
+        if (currentPlayer.stats.mana < 0) {
+          currentPlayer.stats.mana = 0;
         }
 
         const released = await releaseCast(currentPlayer, spell, { player: target });
@@ -1189,9 +1194,10 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           if (!avoided) endPlayerStates(target, String(currentPlayer.id), endedStates(spell, targetState));
           const taken = takeHit(target, finalDamage, blowFrom(currentPlayer, false, isCrit));
           finalDamage = taken.damage;
+          const missing = target.stats.total_max_health - target.stats.health;
           target.stats.health = Math.round(target.stats.health - taken.toHealth);
           if (finalDamage < 0) {
-            listener.emit(Events.PLAYER_HEALED, { caster: currentPlayer, target, amount: Math.abs(finalDamage), source: spell.name } as any);
+            listener.emit(Events.PLAYER_HEALED, { caster: currentPlayer, target, amount: Math.abs(finalDamage), restored: restoredOf(-finalDamage, missing), source: spell.name } as any);
             echoHeal(currentPlayer, target, -finalDamage);
           }
           listener.emit(Events.PLAYER_DAMAGED, { attacker: currentPlayer, target, damage: finalDamage, isCrit });
@@ -1329,7 +1335,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           currentPlayer,
           packetManager.castSpell({ id: currentPlayer.id, spell: 'interrupted', time: 1 })
         );
-        clearGroundPreviewForAOI(currentPlayer, packetManager.groundAoeDespawn({ id: currentPlayer.id + "_casting" }));
+        clearGroundPreview(currentPlayer, packetManager.groundAoeDespawn({ id: currentPlayer.id + "_casting" }));
 
         bumpStateRevision();
         await sendPositionAnimation(

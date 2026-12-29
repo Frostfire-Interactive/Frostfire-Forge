@@ -6,7 +6,7 @@ mock.module("../config/settings.json", () => ({ default: { creatures: {} }, crea
 
 const { clearedPortals, cloneMapEntries } = await import("../systems/dungeons/mapclone");
 const { TEARDOWN_ORDER, closeCopy } = await import("../systems/dungeons/teardown");
-const { copyInstances, scaleSpellDamage, bossCount, bossSpots } = await import("../systems/creatures/copyspawn");
+const { calledInstances, copyInstances, scaleSpellDamage, bossCount, bossSpots, creaturesByMap } = await import("../systems/creatures/copyspawn");
 const DEAD = (await import("../systems/creatures/types")).AIState.DEAD;
 const { computeMaxHealth } = await import("../systems/creatures/spawner");
 const { normalizeSpawn, normalizeTemplate, normalizeSpawnPool } = await import("../systems/creatures/repository");
@@ -127,6 +127,17 @@ describe("copyInstances", () => {
     expect(bossCount(inst, templates)).toBe(2);
     expect(bossCount([], templates)).toBe(0);
   });
+
+  test("creatures a boss calls are as strong as the others of its copy, not as the boss is", () => {
+    const by: any = { id: 5, map: "crypt~a1", layerId: null, dir: "down", level: 50 };
+    const scale: any = { health: 2, damage: 3, spells: 4, boss: { health: 9, damage: 9, spells: 9 }, mechanics: 1, cooldowns: 0.8, mode: "mythic" };
+    const plain = calledInstances(by, template(), [{ x: 1, y: 2 }], undefined, () => 70, 0)[0]!;
+    const [hard] = calledInstances(by, template(), [{ x: 1, y: 2 }], scale, () => 71, 0);
+    expect(hard).toMatchObject({ id: 71, x: 1, y: 2, level: 50, calledBy: 5, damageMult: 3, spellMult: 4, cooldownMult: 0.8, mode: "mythic" });
+    expect(hard!.maxHealth).toBe(plain.maxHealth * 2);
+    // (an ability may call them with only a part of their health)
+    expect(calledInstances(by, template(), [{ x: 1, y: 2 }], scale, () => 72, 0, 0.25)[0]!.maxHealth).toBe(Math.round(plain.maxHealth * 0.5));
+  });
 });
 
 describe("scaleSpellDamage", () => {
@@ -223,5 +234,14 @@ describe("copy map lists", () => {
     expect(moved).toEqual(["b", "c"]);
     expect(reported).toEqual(["a"]);
     await eachOrReport(["a"], () => {}, () => {});
+  });
+});
+
+describe("what stands on each map", () => {
+  test("is the lowest and the highest level and the bosses; a map without any creature has nothing", () => {
+    const templates = new Map([[1, { level_min: 4, level_max: 6 }], [2, { level_min: 9, level_max: 9, rank: "boss" }]] as any) as any;
+    const king = { map: "crypt.json", template_id: 2 }, warden = { map: "hall", template_id: 2 };
+    const maps = creaturesByMap([king, { map: "crypt", template_id: 1 }, warden, { map: "attic", template_id: 7 }, { map: "yard", template_id: 1 }] as any, templates);
+    expect([...maps]).toEqual([["crypt", { levels: [4, 9], bosses: [king] }], ["hall", { levels: [9, 9], bosses: [warden] }], ["yard", { levels: [4, 6], bosses: [] }]] as any);
   });
 });

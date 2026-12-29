@@ -11,7 +11,9 @@ import { GHOST_TELEPORT_DELAY_MS, REVIVE_OFFER_RADIUS, bumpStateRevision, filter
 import { setting, textSetting } from "../../systems/gamesettings/store";
 import { isCopyKey } from "../../systems/dungeons/copykey";
 import { releasePlan } from "../../systems/dungeons/rules";
-import { copyEntrance, sendToPortal } from "../dungeons";
+import { copyRespawn, sendToPortal } from "../dungeons";
+import { battleGraveyard } from "../battlefield";
+import { reviveWhole } from "../wholerevive";
 import type { PacketContext } from "./context";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
@@ -27,7 +29,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         // Only a corpse awaiting release can release. Ghosts are already out.
         if (!currentPlayer.isDead || currentPlayer.isGhost || currentPlayer.ghostTeleportPending) return;
 
-        if (isCopyKey(currentPlayer.location.map)) {
+        // In a battleground the spirit goes to a graveyard of its side, and rises there with the others.
+        const battle = battleGraveyard(currentPlayer);
+        if (!battle && isCopyKey(currentPlayer.location.map)) {
           const copyMap = currentPlayer.location.map, deadId = currentPlayer.id;
           currentPlayer.ghostTeleportPending = true;
           await forceStopPlayerMovement(currentPlayer).catch((e: any) => {
@@ -39,44 +43,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             // Revived in the meantime, or gone: one who comes back still dead can release again.
             if (!p || !p.isDead || !p.ghostTeleportPending) return;
             try {
-              const entrance = await copyEntrance(copyMap).catch((e: any) => {
+              const entrance = await copyRespawn(copyMap).catch((e: any) => {
                 log.error(`Copy entrance for ${p.username} could not be read: ${e?.message || e}`);
                 return null;
               });
               const plan = releasePlan(copyMap, entrance);
-              // The revive below must happen: a release that failed before it would leave the corpse until the next one.
-              const synced = await player.synchronizeStats(p.username).catch((e: any) => {
-                log.warn(`Stats of ${p.username} could not be read on release: ${e?.message || e}`);
-                return null;
-              });
-              if (synced) p.stats = synced;
-              p.stats.health = p.stats.total_max_health;
-              p.stats.stamina = p.stats.total_max_stamina;
-              p.slowPercent = 0;
-              p.slowMultiplier = 1;
-              p.stunnedUntil = 0;
-              p.isDead = false;
-              p.isGhost = false;
-              p.corpse = null;
-              p.reviveOffered = false;
-              p.ghostTeleportPending = false;
-              playerCache.set(p.id, p);
-              try {
-                await player.setDeadState(p.username, 0, null);
-              } catch (e: any) {
-                log.error(`Failed to clear death state for ${p.username}: ${e?.message || e}`);
-              }
-              bumpStateRevision();
-              const ghostPacket = packetManager.playerGhost({ id: p.id, ghost: false });
-              const revivePacket = packetManager.revive({ id: p.id, target: p.id, stats: p.stats });
-              filterPlayersByMap(p.location.map).forEach((v) => {
-                sendPacket(v.wt, ghostPacket);
-                sendPacket(v.wt, revivePacket);
-              });
-              relayToMirrorViewers(p, [...ghostPacket, ...revivePacket], false);
-              spellEffects.broadcastEffectsUpdate(p);
-              sendStatsToPartyMembers(p.username, p.id, p.stats);
-              listener.emit(Events.PLAYER_REVIVED, { player: p });
+              await reviveWhole(p);
               // Taken out of the copy in the meantime (it closed): alive where they were put.
               if (p.location.map !== copyMap) return;
               if (plan.kind === "entrance") await placePlayer(p, copyMap, plan.x, plan.y);
@@ -91,13 +63,13 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           break;
         }
 
-        const spawn = findGraveyardSpawn(
+        const spawn = battle ?? findGraveyardSpawn(
           currentPlayer.location.map,
           currentPlayer.location.position.x,
           currentPlayer.location.position.y
         );
         currentPlayer.stats.health = 0;
-        currentPlayer.stats.stamina = 0;
+        currentPlayer.stats.mana = 0;
         currentPlayer.slowPercent = 0;
         currentPlayer.slowMultiplier = 1;
         currentPlayer.stunnedUntil = 0;
@@ -121,7 +93,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const releaseMap = currentPlayer.location.map;
         const releaseId = currentPlayer.id;
         // The graveyard it goes to has its Spirit Healer: the one place this ghost can be resurrected without its body.
-        const spiritHealer = { map: spawnMap, x: spawn.x, y: spawn.y, sprite: spiritHealerSprite() };
+        const spiritHealer = battle ? null : { map: spawnMap, x: spawn.x, y: spawn.y, sprite: spiritHealerSprite() };
         const releasePacket = packetManager.playerGhost({ id: releaseId, ghost: true, x: spawn.x, y: spawn.y, map: otherMap ? spawnMap : releaseMap, pendingTeleport: true, spiritHealer });
         filterPlayersByMap(releaseMap).forEach((p) => {
           sendPacket(p.wt, releasePacket);
@@ -188,7 +160,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
 
         currentPlayer.stats.health = Math.round(currentPlayer.stats.total_max_health * 0.5);
-        currentPlayer.stats.stamina = Math.round(currentPlayer.stats.total_max_stamina * 0.5);
+        currentPlayer.stats.mana = Math.round(currentPlayer.stats.total_max_mana * 0.5);
         currentPlayer.isDead = false;
         currentPlayer.isGhost = false;
         currentPlayer.corpse = null;
@@ -233,7 +205,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           currentPlayer.stats = synced;
         }
         currentPlayer.stats.health = Math.round(currentPlayer.stats.total_max_health * 0.5);
-        currentPlayer.stats.stamina = Math.round(currentPlayer.stats.total_max_stamina * 0.5);
+        currentPlayer.stats.mana = Math.round(currentPlayer.stats.total_max_mana * 0.5);
         currentPlayer.isDead = false;
         currentPlayer.isGhost = false;
         currentPlayer.corpse = null;

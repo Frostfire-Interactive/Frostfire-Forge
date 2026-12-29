@@ -484,7 +484,7 @@ export class WorldNavGrid extends NavGrid {
 
 /** Per-map grid cache, rebuilt when the collision data changes. */
 export class NavGridCache {
-  private grids = new Map<string, { grid: NavGrid; checksum: number }>();
+  private grids = new Map<string, { grid: NavGrid; checksum: number; rle?: ArrayLike<number> }>();
 
   useBits(map: string, bits: TileBits, width: number, height: number, tileW: number, tileH: number): boolean {
     const existing = this.grids.get(map)?.grid;
@@ -503,9 +503,11 @@ export class NavGridCache {
       this.grids.delete(map);
       return false;
     }
-    const checksum = rleChecksum(rle);
     const existing = this.grids.get(map);
+    // (a map read again has new run lengths: the ones the grid was made of need no checking)
+    const checksum = existing?.rle === rle ? existing.checksum : rleChecksum(rle);
     if (existing && existing.checksum === checksum && existing.grid.tileW === tileW && existing.grid.tileH === tileH) {
+      existing.rle = rle;
       return false;
     }
     const grid = NavGrid.fromRLE(rle, tileW, tileH);
@@ -513,7 +515,7 @@ export class NavGridCache {
       this.grids.delete(map);
       return false;
     }
-    this.grids.set(map, { grid, checksum });
+    this.grids.set(map, { grid, checksum, rle });
     return true;
   }
 

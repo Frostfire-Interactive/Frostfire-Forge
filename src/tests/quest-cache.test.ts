@@ -414,7 +414,7 @@ describe("a player's quest rows are read once and then held", () => {
   });
 
   test("an offline player's level is asked of the player system, which reads their stats once", async () => {
-    tables.stats.push({ username: "ghost", level: 5, health: 100, max_health: 100, stamina: 100, max_stamina: 100, xp: 0, max_xp: 100 });
+    tables.stats.push({ username: "ghost", level: 5, health: 100, max_health: 100, mana: 100, max_mana: 100, xp: 0, max_xp: 100 });
     expect(await questLog.eligibility("ghost", 50)).toBe("level_too_low");
     expect(await questLog.eligibility("ghost", 1)).toBe("available");
     tables.stats[0].level = 60;
@@ -999,7 +999,7 @@ describe("a quest write that fails changes nothing the player carries, and says 
     defs.setCachedQuestsSync([...QUESTS, payday]);
     defs.setIndexesForTests(defs.buildIndexes([...QUESTS, payday], [...LINKS, { npc_id: NPC, quest_id: 31, role: "ender" }]));
     tables.quest_log.push(logRow("hero", 31, "ready"));
-    tables.stats.push({ username: "hero", level: 5, health: 100, max_health: 100, stamina: 100, max_stamina: 100, xp: 10, max_xp: 100 });
+    tables.stats.push({ username: "hero", level: 5, health: 100, max_health: 100, mana: 100, max_mana: 100, xp: 10, max_xp: 100 });
     const hero = await login();
     await inventory.get("hero");
     return hero;

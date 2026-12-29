@@ -238,7 +238,7 @@ test("seedArrival sets the consumable cooldown the arrival brought, and leaves i
 
 test("seedArrival puts effects, cooldowns, lockout and sickness where the login restores them", () => {
   const until = Date.now() + 60_000;
-  const arrived: any = { id: "881001", username: "Hero", stats: { health: 100, total_max_health: 100, stamina: 50, total_max_stamina: 50 } };
+  const arrived: any = { id: "881001", username: "Hero", stats: { health: 100, total_max_health: 100, mana: 50, total_max_mana: 50 } };
   try {
     seedArrival("Hero", state({
       dots: [dot({ expiresAt: until })], barriers: [{ amount: 30, expiresAt: until }],
@@ -482,7 +482,7 @@ test("the login takes the arrival before the login switch, seeds it before the c
   expect(login).toContain("combat: fields.combat");
   expect(login).toContain("if (!arrival && loginDeadState === 1 && playerData.corpse?.map)");
   // Guard: the arrival's mount is checked against the collectables and the map (N-3).
-  expect(login).toContain("arrivalMount(fields, limitedCollectables, loginDeadState, isInteriorMap(spawnLocation.map))");
+  expect(login).toContain("arrivalMount(fields, ownCollectables, loginDeadState, isInteriorMap(spawnLocation.map))");
   expect(login).toContain("mounted: mount.mounted,");
   expect(login).toContain("mount_type: mount.mount_type,");
 });
@@ -851,7 +851,7 @@ test("a remote revive or teleport-to that names no admin is dropped with a warni
 test("a remote revive of a dead player tells the admin 'Revived' before PLAYER_REVIVED, as the REVIVE command does", async () => {
   const logged = quietLog();
   const { revive, seen } = makeAdminActions();
-  const dead = { id: "7", username: "bob", isDead: true, isGhost: true, stats: { total_max_health: 9, total_max_stamina: 4 }, location: { map: "main" } };
+  const dead = { id: "7", username: "bob", isDead: true, isGhost: true, stats: { total_max_health: 9, total_max_mana: 4 }, location: { map: "main" } };
   await revive(dead, { by: "Admin" });
   expect(seen.delivered).toEqual([["Admin", { message: "Revived Bob" }]]);
   expect(seen.order).toEqual(["sickness", "dead-state", "party", "note", "PLAYER_REVIVED"]);
@@ -860,7 +860,7 @@ test("a remote revive of a dead player tells the admin 'Revived' before PLAYER_R
   // A ghost that is not dead, or a corpse that is not yet a ghost, is revived too; neither is "not dead".
   for (const flags of [{ isDead: false, isGhost: true }, { isDead: true, isGhost: false }]) {
     seen.delivered.length = 0;
-    await revive({ ...dead, ...flags, stats: { total_max_health: 9, total_max_stamina: 4 } }, { by: "Admin" });
+    await revive({ ...dead, ...flags, stats: { total_max_health: 9, total_max_mana: 4 } }, { by: "Admin" });
     expect(seen.delivered).toEqual([["Admin", { message: "Revived Bob" }]]);
   }
 });

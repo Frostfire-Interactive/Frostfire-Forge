@@ -197,7 +197,7 @@ test("applyReward refuses a template this node does not have, and gives no kill 
   expect(credited).toEqual(["ann:3"]);
 });
 
-test("the creature's name in the kill notice is the template's, not the one in the body", async () => {
+test("a kill counts for a quest without a notice, whatever name is in the body", async () => {
   knowing([wolf()]);
   const sent: any[] = [];
   addLocal(ann({ wt: { send: (packet: any) => { sent.push(packet); }, readyState: 1 } }));
@@ -211,7 +211,7 @@ test("the creature's name in the kill notice is the template's, not the one in t
   restores.push(() => notify.mockRestore());
   expect(await applyReward({ ...reward(), templateName: "Visit evil.example", xp: 10 } as any, "a")).toBe(true);
   expect(credit).toHaveBeenCalledWith("ann", "kill", "3", 1);
-  expect(notices).toEqual(["Wolf slain: 1/2"]);
+  expect(notices).toEqual([]);
 });
 
 test("a creature that gives no XP gives a remote member none, and a template with a multiplier gives more", async () => {

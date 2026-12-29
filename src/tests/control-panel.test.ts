@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { forgetProblems, noteProblem } from "../modules/serverinsights";
 import { characterDatabaseModule as databaseModule } from "./setup";
 import { receiverSource } from "./receiver-source";
 import { readFileSync } from "node:fs";
@@ -577,6 +578,25 @@ describe("the live view", () => {
       expect(status.eventLoopLagMs).toBe(77);
       expect(status.creatures).toMatchObject({ creatures: 20, awake: 7 });
       expect(status.nodes?.map((node) => [node.id, node.online, node.answered])).toEqual([["a", own.online, true], ["b", 1, true]]);
+    });
+
+    test("the insights are the busiest node's event loop and every node's problems, the errors first, each naming its node", async () => {
+      forgetProblems();
+      noteProblem("warn", "ours", 5);
+      noteProblem("error", "ours too", 1);
+      const insights = { loop: { delayMs: 101, stallMs: 9999 }, errors: 4, warnings: 0, problems: [{ level: "error", message: "theirs", count: 4, first: 1, last: 3 }] };
+      peers([answered("b", [], { insights }), answered("c", [], { insights: undefined })]);
+      const data = await panel.buildData(boss, false);
+      expect(data.insights).toEqual({
+        loop: { delayMs: 101, stallMs: 9999 }, errors: 5, warnings: 1,
+        problems: [
+          { level: "error", message: "theirs", count: 4, first: 1, last: 3, node: "b" },
+          { level: "error", message: "ours too", count: 1, first: 1, last: 1, node: "a" },
+          { level: "warn", message: "ours", count: 1, first: 5, last: 5, node: "a" },
+        ],
+      });
+      expect(data.status.nodes?.some((node) => "insights" in node)).toBe(false);
+      forgetProblems();
     });
 
     test("a world counts the players of every node, hidden ones and all, and a player being handed over once", async () => {

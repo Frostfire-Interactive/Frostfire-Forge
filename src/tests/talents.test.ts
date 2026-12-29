@@ -97,7 +97,7 @@ beforeEach(async () => {
   await ensureClassSchema();
   expect(await ensureSubclassSchema()).toBe(true);
   await classes.save({
-    name: "Mage", description: "", max_health: 100, max_stamina: 100, stat_damage: 0, stat_healing: 0, stat_armor: 0, stat_critical_chance: 0, stat_critical_damage: 0,
+    name: "Mage", description: "", max_health: 100, max_mana: 100, stat_damage: 0, stat_healing: 0, stat_armor: 0, stat_critical_chance: 0, stat_critical_damage: 0,
     stat_avoidance: 0, spells: [{ spell: "bolt", level: 1 }], items: [], look: "", look_style: LOOK,
   });
   await subclasses.save(subclass());
@@ -158,9 +158,9 @@ describe("what a build does", () => {
 
   test("changes stats and what the passive does", () => {
     hero.talents = { power: [3, 0], health: [2, 0], nova: [1, 0], end: [1, 0] };
-    const stats: any = { total_max_health: 200, total_max_stamina: 100, stat_critical_chance: 10, stat_critical_damage: 5 };
+    const stats: any = { total_max_health: 200, total_max_mana: 100, stat_critical_chance: 10, stat_critical_damage: 5 };
     addModifiersTo(stats, hero);
-    expect(stats).toMatchObject({ total_max_health: 220, total_max_stamina: 100, stat_critical_chance: 16, stat_critical_damage: 5 });
+    expect(stats).toMatchObject({ total_max_health: 220, total_max_mana: 100, stat_critical_chance: 16, stat_critical_damage: 5 });
     expect(passiveSum(hero, "dot_leech")).toBe(15);
     expect(modifierFactor({ id: "x" }, "health")).toBe(1);
   });

@@ -7,6 +7,7 @@ import { migrateGuildRanks } from "./guild_ranks_migration";
 import { CHARACTER_TABLES } from "./charactertables";
 import { makeCraftingTables } from "../systems/craftingtables";
 import { makeActivityTables } from "../systems/activities/tables";
+import { renameStaminaToMana } from "../systems/manacolumns";
 const database = process.env.DATABASE_NAME || "TEMP_Mystika";
 
 const createDatabase = async () => {
@@ -186,8 +187,9 @@ const createItemsTable = async () => {
         stat_critical_chance INT DEFAULT NULL,
         stat_critical_damage INT DEFAULT NULL,
         stat_health INT DEFAULT NULL,
-        stat_stamina INT DEFAULT NULL,
+        stat_mana INT DEFAULT NULL,
         stat_avoidance INT DEFAULT NULL,
+        stat_resilience INT DEFAULT NULL,
         level_requirement INT DEFAULT NULL,
         equipment_slot VARCHAR(255) DEFAULT NULL,
         equipable INT NOT NULL DEFAULT 0,
@@ -195,7 +197,7 @@ const createItemsTable = async () => {
         sell_price INT NOT NULL DEFAULT 1,
         buy_price INT NOT NULL DEFAULT 0,
         restore_health INT NOT NULL DEFAULT 0,
-        restore_stamina INT NOT NULL DEFAULT 0,
+        restore_mana INT NOT NULL DEFAULT 0,
         no_combat INT NOT NULL DEFAULT 0,
         teleports_home INT NOT NULL DEFAULT 0,
         soulbound INT NOT NULL DEFAULT 0,
@@ -218,8 +220,8 @@ const createStatsTable = async () => {
         username VARCHAR(255) NOT NULL UNIQUE,
         health INT NOT NULL DEFAULT 100,
         max_health INT NOT NULL DEFAULT 100,
-        stamina INT NOT NULL DEFAULT 100,
-        max_stamina INT NOT NULL DEFAULT 100,
+        mana INT NOT NULL DEFAULT 100,
+        max_mana INT NOT NULL DEFAULT 100,
         xp INT NOT NULL DEFAULT 0,
         max_xp INT NOT NULL DEFAULT 100,
         level INT NOT NULL DEFAULT 1,
@@ -229,7 +231,7 @@ const createStatsTable = async () => {
         stat_damage INT NOT NULL DEFAULT 0,
         stat_healing INT NOT NULL DEFAULT 0,
         stat_health INT NOT NULL DEFAULT 0,
-        stat_stamina INT NOT NULL DEFAULT 0,
+        stat_mana INT NOT NULL DEFAULT 0,
         stat_avoidance INT NOT NULL DEFAULT 0
     )
   `;
@@ -489,7 +491,7 @@ const createPermissionTypesTable = async () => {
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('admin.auction')`);
   // The class editor (character classes).
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('tools.class_editor')`);
-  // The dungeon editor (dungeons and raids).
+  // The instance editor (dungeons and raids).
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('tools.dungeon_editor')`);
   await query(`INSERT IGNORE INTO permission_types (name) VALUES ('tools.portal_editor')`);
   // Choosing what a player who has not subscribed may not do.
@@ -626,7 +628,16 @@ const createParticleTable = async () => {
       ring INT NOT NULL DEFAULT 0,
       shape VARCHAR(16) NOT NULL DEFAULT 'round',
       hover FLOAT NOT NULL DEFAULT 0,
-      hover_time FLOAT NOT NULL DEFAULT 4
+      hover_time FLOAT NOT NULL DEFAULT 4,
+      burst FLOAT NOT NULL DEFAULT 0,
+      drag FLOAT NOT NULL DEFAULT 0,
+      spin FLOAT NOT NULL DEFAULT 0,
+      vary FLOAT NOT NULL DEFAULT 0,
+      core FLOAT NOT NULL DEFAULT 0.5,
+      aim FLOAT NOT NULL DEFAULT 0,
+      orbit FLOAT NOT NULL DEFAULT 0,
+      weave FLOAT NOT NULL DEFAULT 0,
+      delay FLOAT NOT NULL DEFAULT 0
     )
   `;
   await query(sql);
@@ -1206,7 +1217,7 @@ const addBuyPriceColumn = async () => {
 const addConsumableColumns = async () => {
   const columns = [
     { table: "items", name: "restore_health", type: "INT NOT NULL DEFAULT 0" },
-    { table: "items", name: "restore_stamina", type: "INT NOT NULL DEFAULT 0" },
+    { table: "items", name: "restore_mana", type: "INT NOT NULL DEFAULT 0" },
     { table: "items", name: "no_combat", type: "INT NOT NULL DEFAULT 0" },
     { table: "items", name: "teleports_home", type: "INT NOT NULL DEFAULT 0" },
     // How long a consumable gives its stats, and which effects replace each other.
@@ -1328,6 +1339,8 @@ const createCreatureTables = async () => {
     regen_ooc TINYINT(1) NOT NULL DEFAULT 1,
     xp_mult DECIMAL(6,2) NOT NULL DEFAULT 1.00,
     loot_table_id INT DEFAULT NULL,
+    heroic_loot_table_id INT DEFAULT NULL,
+    mythic_loot_table_id INT DEFAULT NULL,
     gold_min INT NOT NULL DEFAULT 0,
     gold_max INT NOT NULL DEFAULT 0,
     sprite_type VARCHAR(20) NOT NULL DEFAULT 'none',
@@ -1354,6 +1367,7 @@ const createCreatureTables = async () => {
     interruptible TINYINT(1) NOT NULL DEFAULT 1,
     priority INT NOT NULL DEFAULT 0,
     damage_pct DECIMAL(7,2) NOT NULL DEFAULT 100,
+    min_mode VARCHAR(8) DEFAULT 'normal',
     area_shape VARCHAR(20) NOT NULL DEFAULT '',
     area_size DECIMAL(6,2) NOT NULL DEFAULT 0,
     area_width DECIMAL(6,2) NOT NULL DEFAULT 0,
@@ -1364,6 +1378,12 @@ const createCreatureTables = async () => {
     area_tick_ms INT NOT NULL DEFAULT 1000,
     area_tick_pct DECIMAL(6,2) NOT NULL DEFAULT 0,
     warning VARCHAR(160) NOT NULL DEFAULT '',
+    health_from DECIMAL(5,2) NOT NULL DEFAULT 100,
+    health_to DECIMAL(5,2) NOT NULL DEFAULT 0,
+    summon_template_id INT NULL,
+    summon_count INT NOT NULL DEFAULT 0,
+    summon_health_pct DECIMAL(7,2) NOT NULL DEFAULT 100,
+    rage_pct DECIMAL(7,2) NOT NULL DEFAULT 100,
     FOREIGN KEY (template_id) REFERENCES creature_templates(id) ON DELETE CASCADE
   )`);
   await query(`CREATE TABLE IF NOT EXISTS creature_patrol_paths (
@@ -1753,6 +1773,31 @@ const createDungeonTables = async () => {
     CONSTRAINT fk_dungeon_characters_character FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
   )`);
   await addColumnIfMissing("dungeons", "portal_color", "VARCHAR(7) NULL");
+  await addColumnIfMissing("dungeons", "modes", "TEXT NULL");
+  await query(`CREATE TABLE IF NOT EXISTS dungeon_gear (
+    character_id BIGINT NOT NULL,
+    template_id INT NOT NULL,
+    mode VARCHAR(8) NOT NULL,
+    period BIGINT NOT NULL,
+    PRIMARY KEY (character_id, template_id, mode),
+    CONSTRAINT fk_dungeon_gear_character FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
+  )`);
+  await query(`CREATE TABLE IF NOT EXISTS battlegrounds (
+    id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(48) NOT NULL UNIQUE,
+    map VARCHAR(255) NOT NULL,
+    enabled INT NOT NULL DEFAULT 1,
+    config MEDIUMTEXT NOT NULL
+  )`);
+  await query(`CREATE TABLE IF NOT EXISTS battleground_characters (
+    character_id BIGINT NOT NULL PRIMARY KEY,
+    wins INT NOT NULL DEFAULT 0,
+    losses INT NOT NULL DEFAULT 0,
+    kills INT NOT NULL DEFAULT 0,
+    deaths INT NOT NULL DEFAULT 0,
+    locked_until BIGINT NOT NULL DEFAULT 0,
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
+  )`);
   await addColumnIfMissing("parties", "raid", "TINYINT NOT NULL DEFAULT 0");
   await addColumnIfMissing("creature_spawn_pools", "spacing", "DECIMAL(6,2) NOT NULL DEFAULT 3");
 };
@@ -1843,6 +1888,8 @@ const addCharacterKeys = async () => {
 const setupDatabase = async () => {
   await createDatabase();
   await useDatabase();
+  // (before a column of the new name is added beside the old one)
+  await renameStaminaToMana(false);
   await createAccountsTable();
   await addDeathColumns();
   await addSubscriptionColumns();

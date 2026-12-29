@@ -16,9 +16,9 @@ test("a map without a usable title has none", () => {
 });
 
 // receiver.ts boots the server when it is imported, so its wiring is read
-test("players are told a dungeon's own name first, then the map file's, on a login and on a map change", () => {
+test("players are told a dungeon's or battleground's own name first, then the map file's, on a login and on a map change", () => {
   const receiver = readFileSync(new URL("../socket/receiver.ts", import.meta.url), "utf8");
-  expect(receiver).toContain("return (await dungeonTitle(mapName)) ?? titleOfMap(mapName);");
+  expect(receiver).toContain("return (await dungeonTitle(mapName)) ?? (await battlegroundTitle(mapName)) ?? titleOfMap(mapName);");
   expect(receiver.match(/mapMetadata\.title = await mapTitle\(/g)).toHaveLength(2);
-  expect(receiver).toContain('title: dungeon?.name ?? titleIn(propertyOf(properties, "title"))');
+  expect(receiver).toContain('title: dungeon?.name ?? (await battlegroundTitle(map)) ?? titleIn(propertyOf(properties, "title"))');
 });

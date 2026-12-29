@@ -96,6 +96,14 @@ describe("walking NPCs giving way", () => {
     clear();
   });
 
+  test("with those someone sees given, only they give way", () => {
+    clear();
+    expect(giveWay([a(), b()], 0, 24, new Set([20]))).toEqual([]);
+    expect(anchorOf(10)).toEqual({ progress: 0, at: 0 });
+    expect(giveWay([a(), b()], 0, 24, new Set([10, 20])).map((s) => s.id)).toEqual([10]);
+    clear();
+  });
+
   test("one already stopped (talking) is not stopped again", () => {
     clear();
     pauseForTalk(a(), 0, 50, 0, 8000);

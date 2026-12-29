@@ -1,4 +1,5 @@
 import { shownSize } from "../systems/bodysize";
+import { byAnyCase, byMap, byName } from "../modules/lookup";
 import { playerAnimation, poseOf, type Pose } from "../systems/activities/animations";
 import { directionToward, playSteps, type StepHooks } from "./stepcast";
 export { directionToward };
@@ -10,6 +11,7 @@ import { nodeTicket } from "./ticket";
 import { atomically, nothingWritten } from "../services/batch";
 import { deferredStep } from "../services/deferredstep";
 import log from "../modules/logger";
+import { watchLoop } from "../modules/serverinsights";
 import { StallReporter } from "../modules/stallreport";
 import path from "path";
 import player, { clearMapCache } from "../systems/player.ts";
@@ -970,7 +972,7 @@ listener.on(Events.PLAYER_LOGOUT, endTradeOfLeaver);
 
 /** Where the world's players start: the spawn the settings name, else the default map's own, else its middle. */
 function worldSpawn(): { map: string; x: number; y: number } {
-  const properties: any = mapPropertiesCache.find((m: any) => m.name === `${defaultMap}.json`);
+  const properties: any = byMap(mapPropertiesCache, defaultMap);
   const middle = (tiles: unknown, size: unknown) => (properties ? (Number(tiles) * Number(size)) / 2 : 0);
   return {
     map: defaultMap,
@@ -981,7 +983,7 @@ function worldSpawn(): { map: string; x: number; y: number } {
 
 export function startArea(): Record<string, unknown> | null {
   const spawn = worldSpawn();
-  const map = (maps as MapData[] | null)?.find((m: MapData) => m.name === `${spawn.map}.json`);
+  const map = byMap(maps as MapData[] | null, spawn.map);
   if (!map?.data) return null;
   return {
     name: spawn.map,
@@ -994,7 +996,7 @@ export function startArea(): Record<string, unknown> | null {
     spawnX: spawn.x,
     spawnY: spawn.y,
     // changes when the map is saved: the page's picture of the area is made again
-    version: String((mapPropertiesCache as any[])?.find((m: any) => m.name === `${spawn.map}.json`)?.version ?? ""),
+    version: String(byMap(mapPropertiesCache, spawn.map)?.version ?? ""),
   };
 }
 
@@ -1093,7 +1095,7 @@ export async function castHome(caster: any, itemName: string): Promise<void> {
   } catch (error) {
     log.error(`The home cooldown of ${after.username} could not be started: ${error}`);
   }
-  listener.emit(Events.ITEM_USED, { player: after, item: itemName, health: 0, stamina: 0, home: to });
+  listener.emit(Events.ITEM_USED, { player: after, item: itemName, health: 0, mana: 0, home: to });
 }
 
 /** Whether a player is gathering now: its cast is the one they are in. */
@@ -1250,7 +1252,7 @@ function broadcastLine(caster: any, news: LineNews): void {
   const hidden = !!(caster.isStealth || caster.isVanished);
   for (const p of filterPlayersByMap(String(caster.location?.map ?? ""))) {
     if (!p?.wt || p.wt.readyState !== 1) continue;
-    if (hidden && p.id !== caster.id && !p.isAdmin && !inPartyList(p, caster.username)) continue;
+    if (hidden && p.id !== caster.id && !seesHidden(p, caster)) continue;
     sendPacket(p.wt, packets);
   }
   // Cluster mode: the viewers of the caster's mirrors see the line too (their node keeps the stealth rule above).
@@ -1326,7 +1328,7 @@ export async function sendMapMarkers(wt: any, map: unknown): Promise<void> {
 /** What the loader read of a map: its warps, among others. A dungeon copy has its own: its ways out open when it is cleared. */
 async function mapPropertiesOf(name: string): Promise<any> {
   return (isCopyKey(name) ? undefined : getWorldMap(name)?.properties)
-    ?? (((await readHeldList("mapProperties")) || []) as any[]).find((held) => String(held?.name ?? "").replaceAll(".json", "") === name);
+    ?? byMap(await readHeldList("mapProperties"), name);
 }
 
 /** Sends a player what a map's world map names, the picture uploaded for it, and a dungeon's bosses. */
@@ -1397,7 +1399,7 @@ export function worldMapEditorWorld(who: any): worldMapEditor.EditorWorld {
       const properties = (await heldMaps()).get(map)?.properties;
       const inside = propertyOf(properties, "interior") === true;
       const kind = dungeon ? (dungeon.type === "raid" ? "raid" : "dungeon") : getWorldMap(map) ? "world" : inside ? "interior" : "map";
-      return { kind, title: dungeon?.name ?? titleIn(propertyOf(properties, "title")), way: await wayInto(map) };
+      return { kind, title: dungeon?.name ?? (await battlegroundTitle(map)) ?? titleIn(propertyOf(properties, "title")), way: await wayInto(map) };
     },
     places: (maps) => editorPlaces(maps),
     sizeOf: async (map) => {
@@ -1631,7 +1633,7 @@ import "../systems/npcs";
 import { syncNpcChunks, forgetNpcStream, playersHoldingNpc, readNpcList, readHeldList, forgetMapGeometry } from "../systems/npcStreaming";
 import spellEffects, { registerSpellEffect, cancelEffect, isHostileEffect, setStunsForPlayer, setSlowsForPlayer } from "../systems/spelleffects";
 import dots from "../systems/dots";
-import { setHitPartyStats, takeHit } from "../systems/hits";
+import { restoredOf, setHitPartyStats, takeHit } from "../systems/hits";
 import { modifiersOf, setModifiersForPlayer } from "../systems/modifiers";
 import { setOnHeld, setOnModifierStats } from "../systems/modifiereffects";
 import { hasLook, particlesOfLooks } from "../systems/classlooks";
@@ -1697,7 +1699,7 @@ import * as playerEditor from "../systems/playereditor";
 import * as controlPanel from "../systems/controlpanel";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import "../systems/playerpick";
-import { areaSpellHarms, PVP_BODY, type PvpAllowed } from "../systems/pvpzone";
+import { areaSpellHarms, PVP_BODY, pvpEnabled, type PvpAllowed } from "../systems/pvpzone";
 import { forgetTabTurns } from "../systems/tabtargets";
 import { heldNote, isHeld, refusedWhileHeld } from "../systems/cutsceneheld";
 import { adopt as adoptCutscene, adoptChain as adoptCutsceneChain, setCutsceneBridge } from "../systems/cutsceneplayer";
@@ -1728,7 +1730,7 @@ import spatialGrid from "../services/spatialgrid";
 import { randomBytes } from "../modules/hash";
 import { equipmentSheetsToken, getPlayerSpriteSheetData, isSpriteSheetSystemAvailable, getIconUrl, getSpriteUrl, getMountSpriteUrl, getNpcSpriteLayers } from "../modules/spriteSheetManager";
 import { notePoseCall, notePoseSelf } from "./posestats";
-import { setLayerSetHandler, setRemotePartySync, movePlayerToLayerHere, setLayerChangeHandler, initializePlayerAOI, updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastPoseToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastToAOIBestEffortAtPosition, broadcastCastToAOI, clearGroundPreviewForAOI, getPlayersNearPoint, handleMapChangeAOI, syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate, broadcastBodySize, broadcastCombatState, sendLoadPlayersChunked, cleanupKickedSession, findPlayersWithTargetInAOI, aoiProf, updateMirrorViewers, relayToMirrorViewers, canSee } from "./aoi";
+import { setLayerSetHandler, setRemotePartySync, movePlayerToLayerHere, setLayerChangeHandler, initializePlayerAOI, updatePlayerAOI, shouldUpdateAOI, broadcastToAOI, broadcastPoseToAOI, broadcastToAOIBestEffort, broadcastStatsUpdateToAOI, broadcastToAOIBestEffortAtPosition, broadcastCastToAOI, clearGroundPreview, getPlayersNearPoint, handleMapChangeAOI, syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate, broadcastBodySize, broadcastCombatState, sendLoadPlayersChunked, cleanupKickedSession, findPlayersWithTargetInAOI, aoiProf, updateMirrorViewers, relayToMirrorViewers, canSee, seesHidden } from "./aoi";
 // Keeps the startup load order: the handler modules, which import these, load at the first packet.
 import { handoffState, leaveKickedPlayer, saveKickedPlayer } from "./server.ts";
 import { realmWhitelist, isWhitelistEnabled } from "../services/whitelist";
@@ -1740,8 +1742,10 @@ import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
 import { editorPlaces } from "../systems/editorplaces";
 import { dungeonDefs, dungeonTitle } from "../systems/dungeons/definitions";
+import { battlegroundTitle } from "../systems/battlegrounds/definitions";
 import { propertyOf, titleIn } from "../modules/maptitle";
-import { applyPartyMembers, cacheIfHeld, clearParty, inParty as inPartyList } from "./partystate";
+import { matchIdOf, watchesOn } from "../systems/battlegrounds/sides";
+import { applyPartyMembers, cacheIfHeld, clearParty } from "./partystate";
 import { clusterBlocks, clusterDirectory, clusterMapAdded, clusterNodes, clusterStore, useEngineHooks } from "../cluster/index";
 import { adoptOwnerEpoch } from "../cluster/ownerepoch";
 import { kickDuplicateSessions, sessionsOfAccount } from "../systems/logincharacter";
@@ -1756,6 +1760,7 @@ import { forwardTable } from "../cluster/forwarding";
 import { settled, tradeSettle, unsettle } from "../cluster/tradesettle";
 import { arrivedPoseRevision } from "./posedgram";
 import { MAX_GAP_LATE_MS, RESUME_WALK_RECOVER_MS, RESUME_WALK_WAIT_MS, type GapApplied, type GapUpdate, type ResumeCatchUp, doneWalkOf, gapPlanOf, newerGap, resumeCatchUpMs, waitFor, walkOf, resumeSelfSpawn, adminMoveOf, arrivalFields, arrivalMaps, arrivalLimits, arrivalMount, draggedCheck, handoffStateOf, playersToDespawn, remoteAdminOf, reverseSummonAdmins, seedArrival, warpDestination, warpTarget, type SeatFinder } from "./arrival";
+import { heldAtLogin } from "./heldatlogin";
 import { loadMapPacket } from "./mapmeta";
 import { LiveNodeCache, routeLogin } from "../cluster/route";
 import { layerSeats, SEAT_FIND_MS } from "../cluster/seats";
@@ -1791,7 +1796,7 @@ export function resolveSpellParticles(spell: SpellData, particleList: Particle[]
   const names = spell.particles.split(",").map((n) => n.trim()).filter(Boolean);
   if (names.length === 0) return null;
   const resolved = names
-    .map((name) => particleList.find((p) => p.name && p.name.toLowerCase() === name.toLowerCase()))
+    .map((name) => byAnyCase(particleList, name))
     .filter((p): p is Particle => p != null);
   return resolved.length > 0 ? resolved : null;
 }
@@ -2058,7 +2063,7 @@ export async function getBagBoundaries(username: string): Promise<number[]> {
     for (const slot of bags.SLOTS) {
       const itemName = bagRow[slot];
       if (itemName) {
-        const item = Array.isArray(items) ? items.find((i: any) => i.name === itemName) : null;
+        const item = Array.isArray(items) ? byName(items, itemName) : null;
         const bonus = item?.bag_slots != null ? Number(item.bag_slots) : 10;
         boundaries.push(boundaries[boundaries.length - 1] + bonus);
       }
@@ -2095,7 +2100,7 @@ export async function getInventorySlots(player: any): Promise<number> {
       for (const slot of bags.SLOTS) {
         const itemName = bagRow[slot];
         if (itemName) {
-          const item = Array.isArray(items) ? items.find((i: any) => i.name === itemName) : null;
+          const item = Array.isArray(items) ? byName(items, itemName) : null;
           slots += item?.bag_slots != null ? Number(item.bag_slots) : 10;
         }
       }
@@ -2113,7 +2118,13 @@ const stallReporter = new StallReporter({
   root: path.resolve("src"),
   report: (line) => log.warn(line),
 });
-{
+let watchingEventLoop = false;
+
+/** Starts watching the event loop for hold-ups. Called when the server is up, so that loading is neither measured nor logged. */
+export function watchEventLoop(): void {
+  if (watchingEventLoop) return;
+  watchingEventLoop = true;
+  watchLoop();
   let expected = performance.now() + LOOP_PROBE_INTERVAL_MS;
   setInterval(() => {
     const now = performance.now();
@@ -2187,7 +2198,7 @@ export async function takeInMapChange(change: MapChange): Promise<void> {
   forgetMapGeometry(name);
   editorEditHistory.delete(name);
   if (change.added) {
-    const props = mapPropertiesCache.find((m: any) => m.name === `${name}.json`);
+    const props = byMap(mapPropertiesCache, name);
     if (props) {
       try {
         await clusterMapAdded(name, props.width * props.tileWidth, props.height * props.tileHeight);
@@ -2604,12 +2615,15 @@ export async function partyViewChanged(p: any, change: () => unknown): Promise<v
   });
 }
 
+/** A spawned player as written for one flush, and the state it was written with. */
+type SpawnJson = { json: string; state: string };
+
 async function flushSpawnBatches() {
   if (spawnBatchQueue.size === 0) return;
 
   const allPlayers = playerCache.list();
 
-  const spawnJsonCache = new Map<string, string>();
+  const spawnJsonCache = new Map<string, SpawnJson>();
   const animJsonCache = new Map<string, { json: string; signature: string }>();
 
   await flushSpawnQueue(
@@ -2623,7 +2637,7 @@ async function flushOneSpawnBatch(
   receivingPlayerId: string,
   claimed: Map<string, any>,
   allPlayers: Record<string, any>,
-  spawnJsonCache: Map<string, string>,
+  spawnJsonCache: Map<string, SpawnJson>,
   animJsonCache: Map<string, { json: string; signature: string }>
 ): Promise<void> {
   const receivingPlayer = allPlayers[receivingPlayerId];
@@ -2697,11 +2711,14 @@ async function flushOneSpawnBatch(
     );
 
     const playerJsonParts = playersWithSprites.map((spawnData) => {
-      let json = spawnJsonCache.get(spawnData.id);
-      if (json === undefined) {
-        json = JSON.stringify(withShownStats(spawnData));
-        spawnJsonCache.set(spawnData.id, json);
-      }
+      // As they are now, not as they were when queued: whoever recovered meanwhile is at rest and gets no later update.
+      const live = allPlayers[spawnData.id] ?? entityById(spawnData.id);
+      const now = live?.stats ? { stats: live.stats, isDead: !!live.isDead, isGhost: !!live.isGhost, combat: !!live.combat } : null;
+      const state = now ? `${live.stats.health}/${live.stats.total_max_health}/${live.stats.mana}/${now.isDead}/${now.isGhost}/${now.combat}` : "";
+      const written = spawnJsonCache.get(spawnData.id);
+      if (written?.state === state) return written.json;
+      const json = JSON.stringify(withShownStats(now ? { ...spawnData, ...now } : spawnData));
+      spawnJsonCache.set(spawnData.id, { json, state });
       return json;
     });
 
@@ -2840,8 +2857,8 @@ export function constructMapMetadata(
   mapPropertiesCache: any[]
 ): any {
   const normalizedName = mapName.replace(".json", "");
-  const map = maps.find((m: MapData) => m.name === `${normalizedName}.json` || m.name === normalizedName);
-  const mapProps = mapPropertiesCache.find((m: any) => m.name === `${normalizedName}.json`);
+  const map = byMap(maps, normalizedName);
+  const mapProps = byMap(mapPropertiesCache, normalizedName);
   const assetServerUrl = process.env.ASSET_SERVER_URL || "http://localhost:8081";
 
   const worldsArr: WorldData[] = Array.isArray(worldsCache) ? worldsCache : (typeof worldsCache === "string" ? JSON.parse(worldsCache) : []);
@@ -2897,7 +2914,7 @@ export function isInteriorMap(mapName: string): boolean {
 /** One of the custom properties a map file has in Tiled, or undefined. */
 function mapProperty(mapName: string, property: string): unknown {
   const name = String(mapName ?? "").replace(".json", "");
-  const map = (maps as MapData[]).find((m: MapData) => m.name === `${name}.json` || m.name === name);
+  const map = byMap(maps as MapData[], name);
   return propertyOf((map?.data as any)?.properties, property);
 }
 
@@ -2906,9 +2923,9 @@ export function titleOfMap(mapName: string): string | null {
   return titleIn(mapProperty(mapName, "title"));
 }
 
-/** What a place is called for the players in it: a dungeon by its own name, any other map by its file's title. */
+/** What a place is called for the players in it: a dungeon or battleground by its own name, any other map by its file's title. */
 export async function mapTitle(mapName: string): Promise<string | null> {
-  return (await dungeonTitle(mapName)) ?? titleOfMap(mapName);
+  return (await dungeonTitle(mapName)) ?? (await battlegroundTitle(mapName)) ?? titleOfMap(mapName);
 }
 
 /** True when another cluster node owns this place: a move there is a handoff (transitionPlayerToMap), even on the same map. */
@@ -3681,7 +3698,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       }
     }
 
-    const default_map_properties = mapPropertiesCache.find((m: any) => m.name === `${defaultMap}.json`);
+    const default_map_properties = byMap(mapPropertiesCache, defaultMap);
     const spawnX = (settings as any).spawn_x;
     const spawnY = (settings as any).spawn_y;
     // A world names its own spawn (a town square): its centre may well be a lake
@@ -3696,7 +3713,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       : default_map_properties ? (default_map_properties.height * default_map_properties.tileHeight) / 2 : 0;
     const default_map_spawnpoint = { map: `${defaultMap}.json`, x: default_map_spawnpoint_x, y: default_map_spawnpoint_y, direction: "down" };
     const dbMap = playerData.location?.map;
-    const player_map_properties = dbMap ? mapPropertiesCache.find((m: any) => m.name === `${dbMap}.json`) : default_map_properties;
+    const player_map_properties = dbMap ? byMap(mapPropertiesCache, dbMap) : default_map_properties;
 
     const position = playerData.location?.position as PositionData;
     let spawnLocation = default_map_spawnpoint;
@@ -3739,7 +3756,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
           playerData.corpse = null;
           if (playerData.stats) {
             playerData.stats.health = playerData.stats.total_max_health ?? playerData.stats.max_health ?? playerData.stats.health;
-            playerData.stats.stamina = playerData.stats.total_max_stamina ?? playerData.stats.max_stamina ?? playerData.stats.stamina;
+            playerData.stats.mana = playerData.stats.total_max_mana ?? playerData.stats.max_mana ?? playerData.stats.mana;
           }
           await player.setDeadState(playerData.username, 0, null).catch((e: any) =>
             log.error(`Failed to clear death state for ${playerData.username}: ${e?.message || e}`));
@@ -3758,11 +3775,11 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     }
     if (loginDeadState !== 0 && playerData.stats) {
       playerData.stats.health = 0;
-      playerData.stats.stamina = 0;
+      playerData.stats.mana = 0;
     }
 
-    const savedMap = maps.find((m: MapData) => m.name === spawnLocation.map);
-    const map = savedMap || maps.find((m: MapData) => m.name === `${defaultMap}.json`);
+    const savedMap = byName(maps, spawnLocation.map);
+    const map = savedMap || byMap(maps, defaultMap);
     const resume = !!arrival?.resume && !!savedMap;
     if (map) {
       if (!savedMap) {
@@ -3785,6 +3802,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
         log.error(`Failed to toggle stealth: ${err}`)
       );
     }
+    // Whoever watches a battle from its map comes back to it as hidden as they left: nobody there may see them arrive.
+    if (watchesOn(playerData.username, spawnLocation.map)) playerData.isStealth = true;
 
     listener.emit(Events.PLAYER_AUTH_COMPLETE, { username: playerData.username, spawnLocation, playerData });
 
@@ -3851,10 +3870,9 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     }
 
     const inventorySlots = await getInventorySlots(playerData);
-    const limitedInventory = Array.isArray(playerData.inventory) ? playerData.inventory.slice(0, inventorySlots) : [];
-    const limitedFriends = Array.isArray(playerData.friends) ? playerData.friends.slice(0, 100) : [];
-    const limitedCollectables = Array.isArray(playerData.collectables) ? playerData.collectables.slice(0, 50) : [];
-    const limitedLearnedSpells = Array.isArray(playerData.learnedSpells) ? playerData.learnedSpells.slice(0, 100) : (playerData.learnedSpells || []);
+    // All of it, never cut to a number: worn gear is among the items, and one left out gives none of its stats.
+    const { inventory: ownInventory, friends: ownFriends, collectables: ownCollectables } = heldAtLogin(playerData);
+    const ownSpells = playerData.learnedSpells || [];
 
     if (arrivalState) seedArrival(playerData.username, arrivalState);
     const fields = arrivalState
@@ -3862,7 +3880,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       : { combat: false, last_attack: null as number | null, mounted: false, mount_type: null as string | null };
     // The mount is checked here as the MOUNT packet checks it: owned, alive, not inside a building.
     const mount = arrivalState
-      ? arrivalMount(fields, limitedCollectables, loginDeadState, isInteriorMap(spawnLocation.map))
+      ? arrivalMount(fields, ownCollectables, loginDeadState, isInteriorMap(spawnLocation.map))
       : { mounted: false, mount_type: null as string | null };
 
     playerCache.add(wt.data.id, {
@@ -3889,7 +3907,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       language: language || "en",
       wt,
       stats: playerData.stats || {},
-      friends: limitedFriends,
+      friends: ownFriends,
       attackDelay: 0,
       lastMovementPacket: null,
       permissions: typeof playerData.permissions === "string" ? (playerData.permissions as string).split(",") : playerData.permissions || [],
@@ -3911,7 +3929,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       lastUpdated: performance.now(),
       mounted: mount.mounted,
       mount_type: mount.mount_type,
-      collectables: limitedCollectables,
+      collectables: ownCollectables,
       spellCooldowns: cooldownManager.getActiveCooldowns(playerData.username),
       casting: false,
       lastInterruptTime: 0,
@@ -3929,8 +3947,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       isGhost: loginDeadState === 2,
       corpse: loginDeadState === 0 ? null : arrivalState ? arrivalState.corpse : playerData.corpse || null,
       reviveOffered: false,
-      learnedSpells: limitedLearnedSpells,
-      inventory: limitedInventory,
+      learnedSpells: ownSpells,
+      inventory: ownInventory,
       equipment: playerData.equipment || {},
       equipmentRevision: 0,
       questlog: { active: questActive, completed: questCompleted },
@@ -4065,7 +4083,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       // Sync stats with equipment bonuses before spawning
       const syncedStats = await player.synchronizeStats(playerData.username);
       if (syncedStats) {
-        if (syncedStats.stamina > syncedStats.total_max_stamina) syncedStats.stamina = syncedStats.total_max_stamina;
+        if (syncedStats.mana > syncedStats.total_max_mana) syncedStats.mana = syncedStats.total_max_mana;
         if (syncedStats.health > syncedStats.total_max_health) syncedStats.health = syncedStats.total_max_health;
         currentPlayer.stats = syncedStats;
         playerCache.set(currentPlayer.id, currentPlayer);
@@ -4454,9 +4472,18 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     sendPacket(wt, packetManager.bags(playerBags));
     sendPacket(wt, packetManager.collectables(collectablesWithIconUrls));
     sendPacket(wt, packetManager.spells(spellsWithSpriteUrls));
+    // Who leads the party they are still in, which the player's own data does not say.
+    if (playerData.party?.length) {
+      const partyId = Number(playerData.party_id);
+      sendPacket(wt, packetManager.updateParty({ members: playerData.party, leader: await parties.getPartyLeader(partyId), raid: await parties.isRaid(partyId) }));
+    }
     void sendSubclass(playerCache.get(wt.data.id))
       .then(() => sendPartyRoles(playerCache.get(wt.data.id), playerData.party ?? []))
       .catch((error) => log.error(`The subclass of ${playerData.username} could not be sent: ${error}`));
+    void import("./battlegrounds").then((battles) => battles.sendBattleStatus(playerData.username))
+      .catch((error) => log.error(`The battleground queue's status could not be sent to ${playerData.username}: ${error}`));
+    void import("./finder").then((finder) => finder.sendFinderStatus(playerData.username))
+      .catch((error) => log.error(`The group finder's status could not be sent to ${playerData.username}: ${error}`));
     sendPacket(wt, packetManager.spellParticles([...new Set([...await spellParticleList(), ...particlesOfLooks()])]));
     void sendProfessionsOf({ wt, username: playerData.username })
       .catch((error) => log.error(`The professions of ${playerData.username} could not be sent: ${error}`));
@@ -4643,7 +4670,7 @@ export default async function packetReceiver(
       const particlesCache = await assetCache.get("particles") as any[] | null;
       const resolved = typeof npc.particles === "string" && npc.particles && particlesCache
         ? (npc.particles as string).split(",")
-            .map((name: string) => particlesCache.find((p: any) => p.name === name.trim()))
+            .map((name: string) => byName(particlesCache, name.trim()))
             .filter(Boolean)
         : (Array.isArray(npc.particles) ? npc.particles : []);
 
@@ -4786,7 +4813,7 @@ export async function interruptPlayerCast(target: any) {
       packetManager.castSpell({ id: target.id, spell: 'interrupted', time: 1 })
     );
   }
-  clearGroundPreviewForAOI(target, packetManager.groundAoeDespawn({ id: target.id + "_casting" }));
+  clearGroundPreview(target, packetManager.groundAoeDespawn({ id: target.id + "_casting" }));
 
   restoreWalkingFacing(target);
   globalStateRevision++;
@@ -4824,7 +4851,8 @@ export const GHOST_TELEPORT_DELAY_MS = 3000;
 const REVIVE_OFFER_HIDE_RADIUS = 120;
 
 export function checkGhostReviveProximity(player: any): void {
-  if (!player.isGhost || !player.corpse) return;
+  // (in a battleground the dead rise together, at their graveyard)
+  if (!player.isGhost || !player.corpse || matchIdOf(player.username)) return;
   if (player.corpse.map !== player.location.map) {
     player.reviveOffered = false;
     return;
@@ -4844,7 +4872,7 @@ export function checkGhostReviveProximity(player: any): void {
 }
 
 const mapPropsOf = (mapName: string): any =>
-  mapPropertiesCache.find((m: any) => m.name === `${String(mapName).replace(".json", "")}.json`);
+  byMap(mapPropertiesCache, mapName);
 
 function nearestGraveyard(mapProps: any, x: number, y: number): { x: number; y: number } | null {
   const graveyards = Array.isArray(mapProps?.graveyards) ? mapProps.graveyards : [];
@@ -4925,12 +4953,13 @@ export async function handlePlayerDeath(target: any, killer: any, info: { damage
   const deathX = Math.round(target.location.position.x);
   const deathY = Math.round(target.location.position.y);
 
-  // Leave a skeleton marker where the player died.
+  // Leave a skeleton marker where the player died. (in a battle only the last one: battlefield.ts takes it away soon after they respawn)
+  if (matchIdOf(target.username)) skeletons.clear(deathMap, target.username);
   skeletons.spawn(deathMap, deathX, deathY, target.username, layerManager.getPlayerLayer(target.id));
 
   playerDied(target, killer);
   target.stats.health = 0;
-  target.stats.stamina = 0;
+  target.stats.mana = 0;
   target.mounted = false;
   await forceStopPlayerMovement(target);
   if (target.casting) {
@@ -4958,7 +4987,7 @@ export async function handlePlayerDeath(target: any, killer: any, info: { damage
     log.error(`Failed to persist death state for ${target.username}: ${e?.message || e}`);
   }
 
-  const deathStats = { ...target.stats, health: 0, stamina: 0 };
+  const deathStats = { ...target.stats, health: 0, mana: 0 };
 
   // A killer on another node (casterFor's stand-in) is not cached here: its own node updates it.
   if (killer && killer.id !== target.id && !killer.remote) {
@@ -5081,7 +5110,7 @@ export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: Sp
   if (!spell.can_move && currentPlayer.moving) return fail("moving");
 
   const manaCost = spellManaCost(spell.mana || 0, currentPlayer.stats);
-  if ((currentPlayer.stats.stamina || 0) < manaCost) return fail("mana");
+  if ((currentPlayer.stats.mana || 0) < manaCost) return fail("mana");
   const short = resourceRefusal(currentPlayer, spell) ?? worldRefusal(currentPlayer, spell);
   if (short) return fail("resource", short);
   if (!reaches(spell, stateOfCreature(creature, String(currentPlayer.id)))) return fail("invalid_target", "That does nothing to your target now.");
@@ -5143,11 +5172,11 @@ export async function castSpellOnCreature(wt: any, currentPlayer: any, spell: Sp
     resetCooldown();
     return fail(finalCheck || "invalid_target", finalCheck === "range" ? "Target is out of range" : finalCheck === "path_blocked" ? "Target is not in line of sight" : undefined);
   }
-  if ((after.stats.stamina || 0) < manaCost) {
+  if ((after.stats.mana || 0) < manaCost) {
     resetCooldown();
     return fail("mana");
   }
-  after.stats.stamina = Math.max(0, after.stats.stamina - manaCost);
+  after.stats.mana = Math.max(0, after.stats.mana - manaCost);
 
   if (after.isVanished) {
     const vanishId = spellEffects.getVanishedEffectId(after);
@@ -5762,14 +5791,15 @@ export async function inspectOnOwner(asker: any, targetId: unknown): Promise<boo
 async function applyRemotePlayerHit(targetId: string, hit: PlayerHit, caster: any): Promise<EffectResult> {
   const target = playerCache.get(targetId);
   const allowed: PvpAllowed = (position) => player.isInPvPZone(target.location.map, position as PositionData, PVP_BODY);
-  const harmAllowed = !target?.location || !hit.harmful ? true : await areaSpellHarms(hit.casterLocation?.position, target.location.position, allowed);
+  const harmAllowed = !target?.location || !hit.harmful ? true : await areaSpellHarms(hit.casterLocation?.position, target.location.position, allowed, pvpEnabled(target.username));
   const refused = refusalOf(target, hit, harmAllowed);
   if (refused) return { outcome: refused === "missing" ? "missing" : "refused", reason: refused };
   if (hit.spell && !hit.skipEffects) endPlayerStates(target, caster.id, endedStates(hit.spell, stateOfPlayer(target, caster.id)));
   const { damage, toHealth } = takeHit(target, Number(hit.damage) || 0, blowFrom(caster));
+  const missing = target.stats.total_max_health - target.stats.health;
   target.stats.health = Math.round(target.stats.health - toHealth);
   if (target.stats.health > target.stats.total_max_health) target.stats.health = target.stats.total_max_health;
-  if (damage < 0) listener.emit(Events.PLAYER_HEALED, { caster, target, amount: Math.abs(damage), source: hit.spell?.name } as any);
+  if (damage < 0) listener.emit(Events.PLAYER_HEALED, { caster, target, amount: Math.abs(damage), restored: restoredOf(-damage, missing), source: hit.spell?.name } as any);
   listener.emit(Events.PLAYER_DAMAGED, { attacker: caster, target, damage, isCrit: hit.isCrit });
   if (hit.harmful) recordAttack(caster.id, target.id);
   if (target.stats.health <= 0) {
@@ -5975,7 +6005,7 @@ export async function effectsChanged(p: any): Promise<void> {
   if (!synced) return;
   // As they are now, not as they were when the stats were asked for: a hit may have landed meanwhile.
   synced.health = Math.min(p.stats.health, synced.total_max_health);
-  synced.stamina = Math.min(p.stats.stamina, synced.total_max_stamina);
+  synced.mana = Math.min(p.stats.mana, synced.total_max_mana);
   synced.absorbtion = p.stats.absorbtion;
   p.stats = synced;
   playerCache.set(p.id, p);
@@ -6358,7 +6388,7 @@ tornadoes.setTornadoBridge({
   }),
   players: (map) => Array.from(mapIndex.getPlayersOnMap(map)).map((id) => playerCache.get(id)).filter((p: any) => p?.wt),
   size: (map) => {
-    const data = (maps as any[])?.find((m: any) => String(m?.name ?? "").replace(".json", "") === map)?.data;
+    const data = byMap(maps as any[], map)?.data;
     return data?.width && data?.tilewidth ? { width: data.width * data.tilewidth, height: data.height * data.tileheight } : null;
   },
   // (the body a walking player is tested with)

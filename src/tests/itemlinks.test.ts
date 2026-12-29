@@ -9,9 +9,9 @@ afterEach(clearItemNameCache);
 const item = (name: string, over: Record<string, unknown> = {}): any => ({
   name, quality: "common", type: "equipment", description: "", icon: `${name.toLowerCase().replace(/ /g, "_")}.png`,
   stat_armor: null, stat_damage: null, stat_critical_chance: null, stat_critical_damage: null,
-  stat_health: null, stat_stamina: null, stat_avoidance: null, level_requirement: null,
+  stat_health: null, stat_mana: null, stat_avoidance: null, level_requirement: null,
   equipable: true, equipment_slot: null, bag_slots: null,
-  sell_price: 5, buy_price: 50, restore_health: 10, restore_stamina: 10, no_combat: false, teleports_home: false, soulbound: false,
+  sell_price: 5, buy_price: 50, restore_health: 10, restore_mana: 10, no_combat: false, teleports_home: false, soulbound: false,
   ...over,
 });
 
@@ -71,7 +71,7 @@ describe("findItemLinks", () => {
       name: "Iron Sword", quality: "rare", type: "equipment", equipment_slot: "weapon", level_requirement: 3,
       stat_damage: 12, soulbound: true, sell_price: 5, icon: "iron_sword.png", iconUrl: "http://assets/icon?name=iron_sword.png",
     });
-    for (const field of ["description", "stat_armor", "stat_health", "stat_stamina", "stat_critical_chance", "stat_critical_damage", "stat_avoidance", "no_combat"]) {
+    for (const field of ["description", "stat_armor", "stat_health", "stat_mana", "stat_critical_chance", "stat_critical_damage", "stat_avoidance", "no_combat"]) {
       expect(field in sword).toBe(true);
     }
   });

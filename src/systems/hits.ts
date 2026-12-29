@@ -168,6 +168,12 @@ function sharedOut(target: any, amount: number, from: HitFrom | null): number {
   return Math.min(amount, out);
 }
 
+/** The percent a player's Resilience takes off what other players do to them. */
+export function resilienceOf(target: any): number {
+  const has = Number(target.stats?.stat_resilience) || 0;
+  return has > 0 ? Math.min(setting("resilienceMaxPercent"), has / setting("resiliencePerPercent")) : 0;
+}
+
 /** Told what a shield gives back to who struck it; set by aftermath.ts. */
 let onReturned: ((target: any, strikerId: string, amount: number, spell: string) => void) | null = null;
 export const setOnReturned = (fn: typeof onReturned): void => { onReturned = fn; };
@@ -185,6 +191,7 @@ export function takeHit(target: any, amount: number, from: HitFrom | null = null
   const passed = !!from?.passed;
   if (from && !from.periodic && !passed && from.id !== String(target.id)) rememberAttacker(target, from.id);
   let worth = modifierFlag(target, "no_damage") && !from?.body ? 0 : amount * modifierFactor(target, "damage_taken") * (from?.crit ? modifierFactor(target, "crit_taken") : 1) * Math.max(0, 1 + whenPercent(target, "damage_taken", from) / 100) * (1 - Math.min(100, passed ? 0 : sheltered(target, from)) / 100) * byItself(target) * (1 - Math.min(100, weakened(target, from)) / 100);
+  if (!passed && worth > 0 && fromPlayer(target, from)) worth *= 1 - resilienceOf(target) / 100;
   const whole = worth;
   if (!passed && worth > 0) worth -= sharedOut(target, worth, from);
   let damage = Math.round(worth);
@@ -222,6 +229,9 @@ export function takeHit(target: any, amount: number, from: HitFrom | null = null
   if (whole > 0) onTaken?.(target, whole, from, toHealth);
   return { damage, absorbed, toHealth };
 }
+
+/** How much of a heal a player who missed `missing` health got: what goes past full health is not in it. */
+export const restoredOf = (healing: number, missing: number): number => Math.max(0, Math.min(healing, Math.round(missing)));
 
 /** Heals a player outside a heal spell (a drain, an answer to a hit, a share of damage over time). What it restored. */
 export function healPlayer(target: any, amount: number, caster: any, source: string): number {

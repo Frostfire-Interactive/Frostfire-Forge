@@ -1,4 +1,5 @@
 import query, { transaction } from "../controllers/sqldatabase";
+import { byAnyCase } from "../modules/lookup";
 import assetCache from "../services/assetCache";
 import { rowCache, turns } from "../services/datacache";
 import type { Batch } from "../services/batch";
@@ -105,7 +106,7 @@ function updateRow(username: string, id: number, sql: string, values: unknown[],
  * (`fits`, in row order). Null for an item that stacks, which is acted on by its name.
  */
 async function copyOf(username: string, item: string, rowId: number | undefined, fits: (row: InventoryRow) => boolean): Promise<InventoryRow | null> {
-  const definition = (await getItems()).find((i) => sameName(i.name, item));
+  const definition = byAnyCase(await getItems(), item) as Item | undefined;
   if (!wearable(definition)) return null;
   const copies = ((await rows.get(username)) ?? []).filter((row) => sameName(row.item, item)).sort((a, b) => a.id - b.id);
   const named = rowId !== undefined ? copies.find((row) => row.id === Number(rowId)) : undefined;
@@ -135,10 +136,10 @@ async function pendingIn(batch: Batch, username: string): Promise<Pending> {
 /** Collect objectives treat the inventory as the source of truth: the total now held of `item` is theirs to count. */
 async function syncCollected(name: string, item: string) {
   try {
-    const { sync: syncObjective } = await import("./quests/objectives");
+    const { sync: syncObjective, reportProgress } = await import("./quests/objectives");
     const stacks = await inventory.find(name, { name: item, quantity: 0 });
     const total = stacks?.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0) ?? 0;
-    await syncObjective(name, "collect", item, total);
+    await reportProgress(name, await syncObjective(name, "collect", item, total));
   } catch {
     // Quest sync is best-effort on the inventory path.
   }
@@ -157,7 +158,7 @@ const inventory = {
     const copies = (await pendingIn(batch, name)).held.filter((held) => sameName(held.item, item));
     if (copies.length === 0) return null;
     const held = { quantity: copies.reduce((sum, row) => sum + Number(row.quantity), 0), equipped: copies.some((row) => Number(row.equipped) === 1) };
-    const definition = (await getItems()).find((i) => sameName(i.name, item));
+    const definition = byAnyCase(await getItems(), item) as Item | undefined;
     if (!wearable(definition)) return held;
     const unequipped = copies.filter((row) => Number(row.equipped) !== 1);
     return { ...held, giveable: unequipped.filter((row) => Number(row.bound) !== 1).length, unequipped: unequipped.length };
@@ -166,7 +167,7 @@ const inventory = {
     if (!name || !item?.quantity || !item?.name) return;
     if (Number(item.quantity) <= 0) return;
     const items = await getItems();
-    const matchedItem = items.find((i) => i.name.toLowerCase() === item.name.toLowerCase());
+    const matchedItem = byAnyCase(items, item.name) as Item | undefined;
     if (!matchedItem) return;
     const resolvedName = matchedItem.name;
 
@@ -247,7 +248,7 @@ const inventory = {
     const copy = await copyOf(name, item, rowId, (row) => (Number(row.equipped) === 1) !== equipped);
     if (copy) {
       if (equipped) {
-        const definition = (await getItems()).find((i) => sameName(i.name, item));
+        const definition = byAnyCase(await getItems(), item) as Item | undefined;
         const binds = bindingOf(definition) === "equip";
         return await updateRow(name, copy.id,
           binds ? "UPDATE inventory SET equipped = 1, bound = 1 WHERE id = ? AND character_id = ?" : "UPDATE inventory SET equipped = 1 WHERE id = ? AND character_id = ?",
@@ -315,7 +316,7 @@ const inventory = {
     if (!name || !item?.quantity || !item?.name) return;
     if (Number(item.quantity) <= 0) return;
     const items = await getItems();
-    const matchedItem = items.find((i) => i.name.toLowerCase() === item.name.toLowerCase());
+    const matchedItem = byAnyCase(items, item.name) as Item | undefined;
     if (!matchedItem) return;
     const resolvedName = matchedItem.name;
 
@@ -380,7 +381,7 @@ const inventory = {
   /** Deletes an item: for worn equipment one copy, the row `rowId` names (else the first `takenFirst` gives). */
   async delete(name: string, item: InventoryItem, rowId?: number) {
     if (!name || !item.name) return;
-    const definition = (await getItems()).find((i) => sameName(i.name, item.name));
+    const definition = byAnyCase(await getItems(), item.name) as Item | undefined;
     if (wearable(definition)) {
       return await change(name, () => settledThen(name, async () => {
         const held = (await rows.get(name)) ?? [];

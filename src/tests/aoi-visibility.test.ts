@@ -37,6 +37,7 @@ const {
   broadcastToAOI,
   broadcastToAOIBestEffort,
   broadcastStatsUpdateToAOI,
+  canSee,
 } = await import("../socket/aoi");
 
 function decode(packet: Uint8Array): any {
@@ -664,4 +665,19 @@ test("two players moved to another map one after the other still see each other"
   expect(spawn.get("B")?.has("A")).toBe(true);
   expect(despawn.get("B")?.has("A") ?? false).toBe(false);
   expectReverseIndexConsistent(["A", "B"]);
+});
+
+test("a player in admin stealth is hidden from their party too, one who vanished is not", async () => {
+  const map = `vistest${++mapSeq}`;
+  const login = async (id: string, over: object) => { const p = makePlayer(id, id, map, 500, 500); Object.assign(p, over); p.wt = recordingWt(); return loginPlayer(p); };
+  const mate = await login("mate", { party: ["mate", "sneak"] }), other = await login("other", {}), admin = await login("admin", { isAdmin: true });
+  const sneak = await login("sneak", { party: ["mate", "sneak"] });
+  const hearing = () => { for (const p of [mate, other, admin]) p.wt.sent.length = 0; broadcastToAOI(playerCache.get("sneak"), [new TextEncoder().encode('{"type":"X"}')], false); return [mate, other, admin].filter((p) => p.wt.sent.length > 0).map((p) => p.id); };
+  const seeing = () => [mate, other, admin].filter((p) => canSee(p, playerCache.get("sneak"))).map((p) => p.id);
+  for (const [state, seen] of [[{}, ["mate", "other", "admin"]], [{ isVanished: true }, ["mate", "admin"]], [{ isStealth: true }, ["admin"]], [{ isStealth: true, isVanished: true }, ["admin"]]] as const) {
+    Object.assign(sneak, { isStealth: false, isVanished: false }, state);
+    playerCache.set("sneak", sneak);
+    expect(seeing()).toEqual([...seen]);
+    expect(hearing()).toEqual([...seen]);
+  }
 });

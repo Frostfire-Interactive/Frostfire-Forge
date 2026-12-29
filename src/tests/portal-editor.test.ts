@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { characterDatabaseModule } from "./setup";
 import type { DungeonPortalObject } from "../systems/dungeons/types";
 
-// The portal editor (systems/portaleditor.ts): its checks and list edits, and the links the dungeon editor makes.
+// The portal editor (systems/portaleditor.ts): its checks and list edits, and the links the instance editor makes.
 
 // Dungeon 1 leads into the template map "crypt"; players arrive in a copy at (200, 300).
 const dungeonRows = [{ id: 1, name: "Crypt", map: "crypt", type: "dungeon", sizes: "5", multipliers: null, entrance_x: 200, entrance_y: 300, enabled: 1, portal_color: null }];
@@ -22,7 +22,7 @@ const base = (name: string, over: Partial<DungeonPortalObject> = {}): DungeonPor
 const form = (over: any = {}) => ({ original: null, name: "Gate", mirror: true, destination: "none", position: { x: 100, y: 120 }, size: { width: 32, height: 48 }, ...over });
 
 describe("permission", () => {
-    test("the portal editor asks the dungeon editor's permission: admins in, guests and the public out", async () => {
+    test("the portal editor asks the instance editor's permission: admins in, guests and the public out", async () => {
         const { DENIED } = await import("../systems/dungeoneditor");
         const denied = async (who: any) => ((await handlePortalEditorPacket(who, "PORTAL_EDITOR_LIST", {})) as any);
         expect((await denied({ username: "a", isAdmin: true, location: { map: "town.json" } })).kind).toBe("data");
@@ -84,7 +84,7 @@ describe("portalDelete", () => {
     });
 });
 
-describe("linking from the dungeon editor", () => {
+describe("linking from the instance editor", () => {
     const all = [
         { map: "town", portals: [base("A", { dungeonId: 1 }), base("B"), base("T", { kind: "teleport", target: { map: "town", x: 1, y: 1 } })] },
         { map: "fields", portals: [base("C", { dungeonId: 2 })] },

@@ -1,4 +1,5 @@
 import { poseOf, type Pose } from "../systems/activities/animations";
+import { byMap } from "../modules/lookup";
 import { ARRIVAL_TTL_MS } from "../cluster/handoff";
 import { bareMapName } from "../cluster/handoffwatch";
 import { tableOf } from "../cluster/layerkey";
@@ -621,7 +622,7 @@ export function adminMoveOf(args: any, maps: ReadonlyArray<{ name: string; data?
   if (typeof args.admins !== "boolean") return "no admins flag";
   if (typeof args.map !== "string" || args.map.length === 0) return "no map";
   const map = args.map.replace(/\.json$/, "");
-  const known = maps.find((m) => m?.name === `${map}.json`);
+  const known = byMap(maps, map);
   if (!known) return `an unknown map ${JSON.stringify(map)}`;
   if (typeof args.x !== "number" || typeof args.y !== "number" || !Number.isFinite(args.x) || !Number.isFinite(args.y)) return "no point";
   const data = known.data;

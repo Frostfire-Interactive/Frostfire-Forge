@@ -1,4 +1,5 @@
 import log from "../modules/logger";
+import { byMap } from "../modules/lookup";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
 import { dungeonDefs } from "../systems/dungeons/definitions";
 import type { PortalSpot } from "../systems/dungeons/types";
@@ -22,7 +23,7 @@ async function farSide(way: NearWay, username: string): Promise<PortalSpot | nul
 async function sendAhead(player: any, hereMap: string, spot: PortalSpot): Promise<void> {
   const map = spot.map.replace(/\.json$/i, "");
   const live = isCopyKey(map) ? templateOf(map) : map;
-  const dest = (maps as MapData[]).find((m) => m.name === `${live}.json` || m.name === live);
+  const dest = byMap(maps as MapData[], live);
   if (!dest?.data) return;
   const data = dest.data as any;
   const tilewidth = data.tilewidth || 32;
@@ -31,7 +32,7 @@ async function sendAhead(player: any, hereMap: string, spot: PortalSpot): Promis
     sendPacket(player.wt, packetManager.preloadMapChunks({
       mapName: clientMapName(live), chunks, tilewidth, tileheight: data.tileheight || 32, chunkSize: chunkSizeFor(tilewidth),
       width: data.width || 0, height: data.height || 0, tilesets: data.tilesets || [],
-      mapVersion: mapPropertiesCache.find((m: any) => m.name === `${live}.json`)?.version || "",
+      mapVersion: byMap(mapPropertiesCache, live)?.version || "",
     }));
   }
   // (a dungeon's copy has its own, and those of this map are already on their way)
@@ -49,7 +50,7 @@ export async function preloadNearWays(player: any): Promise<void> {
   const range = Number(setting("warpPreloadRange")) || 0;
   if (range <= 0 || !player?.wt || !player.location?.position) return;
   const here = String(player.location.map).replace(/\.json$/i, "");
-  const warps = mapPropertiesCache.find((m: any) => m.name === `${here}.json`)?.warps;
+  const warps = byMap(mapPropertiesCache, here)?.warps;
   const wasNear: Set<string> = player._nearWays ?? new Set();
   const nowNear = new Set<string>();
   const come: NearWay[] = [];

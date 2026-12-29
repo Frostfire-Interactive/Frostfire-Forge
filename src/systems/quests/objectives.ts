@@ -477,11 +477,11 @@ export async function tickRadiusObjectives(): Promise<Map<string, ObjectiveUpdat
 }
 
 /**
- * Tells an online player about explore progress credited off a packet of theirs (on a map change or on the radius
- * tick): the progress, quest by quest, then the quest marks over the NPCs of their map, which change when a quest
- * becomes ready to turn in. Kills and talks send theirs where they are credited.
+ * Tells an online player about progress credited off a packet of theirs (on a map change, on the radius tick, or by what
+ * their bags hold): the progress, quest by quest, then the quest marks over the NPCs of their map, which change when a
+ * quest becomes ready to turn in. Kills and talks send theirs where they are credited.
  */
-async function reportExplore(username: string, updates: ObjectiveUpdate[]): Promise<void> {
+export async function reportProgress(username: string, updates: ObjectiveUpdate[]): Promise<void> {
   if (updates.length === 0) return;
   const player = findCachedPlayer(username);
   const wt = player?.wt;
@@ -522,7 +522,7 @@ export function registerExploreHooks(): void {
       if (pos) {
         updates.push(...(await checkExplorePosition(username, normalized, Number(pos.x) || 0, Number(pos.y) || 0)));
       }
-      await reportExplore(username, updates);
+      await reportProgress(username, updates);
     } catch (error) {
       log.warn(`Quest map-enter explore credit failed: ${error}`);
     }
@@ -530,7 +530,7 @@ export function registerExploreHooks(): void {
   // Point+radius objectives tick once per second, not in the 30Hz path.
   listener.on(Events.SERVER_TICK, async () => {
     try {
-      for (const [username, updates] of await tickRadiusObjectives()) await reportExplore(username, updates);
+      for (const [username, updates] of await tickRadiusObjectives()) await reportProgress(username, updates);
     } catch (error) {
       log.warn(`Quest radius tick failed: ${error}`);
     }

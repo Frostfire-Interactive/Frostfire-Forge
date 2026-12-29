@@ -185,6 +185,14 @@ describe("strandedPlayers", () => {
         expect(strandedPlayers([{ username: "ann", partyId: 1 }, { username: "bob", partyId: 2 }])).toEqual(["ann", "bob"]);
         expect(strandedPlayers([])).toEqual([]);
     });
+
+    test("an admin who visits a copy stays, and does not make a player alone in it stranded", () => {
+        const admin = { username: "gm", partyId: null, admin: true };
+        expect(strandedPlayers([{ username: "ann", partyId: 1 }, { username: "bob", partyId: 1 }, admin])).toEqual([]);
+        expect(strandedPlayers([{ username: "ann", partyId: 1 }, { username: "bob", partyId: 1 }, { ...admin, partyId: 2 }])).toEqual([]);
+        expect(strandedPlayers([{ username: "ann", partyId: null }, admin])).toEqual([]);
+        expect(strandedPlayers([{ username: "ann", partyId: 1 }, { ...admin, partyId: 1 }, { username: "cy", partyId: null }])).toEqual(["cy"]);
+    });
 });
 
 describe("portalEntered", () => {

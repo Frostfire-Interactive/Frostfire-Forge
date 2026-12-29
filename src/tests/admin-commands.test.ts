@@ -45,7 +45,7 @@ const NAMES = [
   "restartState", "toggleRestart", "shutdownEverywhere", "sendServerOrder",
   "resetCooldowns", "assetCache", "inventory", "getIconUrl", "settleStoreAttached", "settleForAdmin", "settlingNotice", "noticeRegion",
   "MAX_SPEED_OVERRIDE", "MIN_SPEED_OVERRIDE", "MAX_BODY_SIZE", "MIN_BODY_SIZE", "bodySizeOf", "broadcastBodySize",
-  "summonMove", "isCopyKey", "copyEntrance", "placePlayer",
+  "summonMove", "isCopyKey", "copyRespawn", "battleGraveyard", "placePlayer",
 ];
 /** Functions beside the commands that they call, which use the same names. */
 const HELPERS = ["serverOrderDeps", "respawnPlayer", "endCooldowns", "killRefusal", "giveItem", "notSent"];
@@ -246,7 +246,8 @@ function names(name: string, args: string[], over: Row = {}): Row {
     resyncNpcChunks: async () => {},
     summonMove: async () => true,
     isCopyKey,
-    copyEntrance: async (key: string) => (key === "crypt~a" ? { x: 500, y: 600 } : null),
+    battleGraveyard: () => null,
+    copyRespawn: async (key: string) => (key === "crypt~a" ? { x: 500, y: 600 } : null),
     // As the receiver's: to another map through its transition, on the same one at once.
     placePlayer: async (who: any, map: string, x: number, y: number) => {
       placed.push([who.username, who.isDead ?? false, map, x, y]);

@@ -104,7 +104,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (used.kind === "learn") {
           sendPacket(wt, packetManager.notify({ message: `You learned ${used.recipe}.` }));
           await sendBelongingsOf(user);
-          listener.emit(Events.ITEM_USED, { player: user, item: used.item, health: 0, stamina: 0, home: null });
+          listener.emit(Events.ITEM_USED, { player: user, item: used.item, health: 0, mana: 0, home: null });
           break;
         }
         currentPlayer.stats = user.stats;
@@ -117,7 +117,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (used.effect) await effectsChanged(user);
         if (used.cooldown > 0) sendPacket(wt, packetManager.itemCooldown({ kind: "consumable", remaining: used.cooldown, total: consumableCooldownMs() }));
         if (used.health > 0) listener.emit(Events.PLAYER_HEALED, { caster: user, target: user, amount: used.health, source: used.item } as any);
-        listener.emit(Events.ITEM_USED, { player: user, item: used.item, health: used.health, stamina: used.stamina, home: null });
+        listener.emit(Events.ITEM_USED, { player: user, item: used.item, health: used.health, mana: used.mana, home: null });
         break;
       }
 
@@ -237,12 +237,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const stats = await player.synchronizeStats(currentPlayer.username);
           if (stats) {
             const currentHealth = currentPlayer.stats.health;
-            const currentStamina = currentPlayer.stats.stamina;
+            const currentMana = currentPlayer.stats.mana;
 
             currentPlayer.stats = stats;
 
             currentPlayer.stats.health = Math.min(currentHealth, stats.total_max_health);
-            currentPlayer.stats.stamina = Math.min(currentStamina, stats.total_max_stamina);
+            currentPlayer.stats.mana = Math.min(currentMana, stats.total_max_mana);
 
             playerCache.set(currentPlayer.id, currentPlayer);
 
@@ -373,12 +373,12 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const stats = await player.synchronizeStats(currentPlayer.username);
           if (stats) {
             const currentHealth = currentPlayer.stats.health;
-            const currentStamina = currentPlayer.stats.stamina;
+            const currentMana = currentPlayer.stats.mana;
 
             currentPlayer.stats = stats;
 
             currentPlayer.stats.health = Math.min(currentHealth, stats.total_max_health);
-            currentPlayer.stats.stamina = Math.min(currentStamina, stats.total_max_stamina);
+            currentPlayer.stats.mana = Math.min(currentMana, stats.total_max_mana);
 
             playerCache.set(currentPlayer.id, currentPlayer);
 

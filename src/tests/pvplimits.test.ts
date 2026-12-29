@@ -6,7 +6,7 @@ import { databaseModule } from "./setup";
 mock.module("../controllers/sqldatabase", () => databaseModule({ default: async () => [] }));
 
 const { loadGameSettings } = await import("../systems/gamesettings/store");
-const { healingTaken, healPlayer, takeHit } = await import("../systems/hits");
+const { healingTaken, healPlayer, restoredOf, takeHit } = await import("../systems/hits");
 
 const settings = (values: Record<string, string>) =>
   loadGameSettings({ read: async () => Object.entries(values).map(([setting_key, value]) => ({ setting_key, value, updated_by: null, updated_at: 0 })) });
@@ -68,4 +68,26 @@ describe("healing in a fight with players", () => {
     takeHit(me, 100, { id: "foe" });
     expect(healingTaken(me, 100)).toBe(100);
   });
+});
+
+describe("Resilience", () => {
+  const armored = (resilience: number) => { const me = make(); me.stats.stat_resilience = resilience; return me; };
+
+  test("takes its percent off what other players do, up to the most a developer allows", async () => {
+    await settings({ resiliencePerPercent: "10", resilienceMaxPercent: "30" });
+    expect(takeHit(armored(200), 500, { id: "foe" }).toHealth).toBe(400);
+    expect(takeHit(armored(200), 500, { id: "foe", periodic: true }).toHealth).toBe(400);
+    expect(takeHit(armored(900), 500, { id: "foe" }).toHealth).toBe(350);
+    expect(takeHit(armored(0), 500, { id: "foe" }).toHealth).toBe(500);
+  });
+
+  test("does nothing against creatures, falls and oneself, and nothing to heals", async () => {
+    await settings({ resiliencePerPercent: "10", resilienceMaxPercent: "30" });
+    for (const from of [{ id: "creature:7" }, { id: "me" }, null]) expect(takeHit(armored(200), 500, from).toHealth).toBe(500);
+    expect(takeHit(armored(200), -100, { id: "foe" }).toHealth).toBe(-100);
+  });
+});
+
+test("what a heal restored leaves out what goes past full health", () => {
+  expect([restoredOf(500, 200), restoredOf(500, 900), restoredOf(500, 0), restoredOf(500, -20)]).toEqual([200, 500, 0, 0]);
 });

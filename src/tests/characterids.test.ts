@@ -21,21 +21,24 @@ await standInFor("../services/playermanager", () => ({
   default: { getByUsername: (name: string) => online.get(name) },
 }));
 
+const { clearCaches, forgetPlayer } = await import("../services/datacache");
 const { characterIdOf, needCharacterId, NoSuchCharacter } = await import("../systems/characterids");
 
-beforeEach(() => {
+beforeEach(async () => {
+  await clearCaches();
   asked.length = 0;
   characters.clear();
   online.clear();
 });
 
 describe("characterIdOf", () => {
-  test("is the database's id for the name, whatever its case", async () => {
+  test("is the database's id for the name, whatever its case, asked for once", async () => {
     characters.set("hero", { id: 42, deleted_at: null });
     expect(await characterIdOf("Hero")).toBe(42);
     expect(await characterIdOf("HERO")).toBe(42);
+    expect(asked).toHaveLength(1);
     const ask = { sql: "SELECT id FROM characters WHERE name_key = ? AND deleted_at IS NULL LIMIT 1", values: ["hero"] };
-    expect(asked).toEqual([ask, ask]);
+    expect(asked).toEqual([ask]);
   });
 
   test("an online player's own id is taken without asking", async () => {
@@ -49,7 +52,25 @@ describe("characterIdOf", () => {
     expect(await characterIdOf("hero")).toBe(42);
     characters.delete("hero");
     characters.set("hero", { id: 43, deleted_at: null });
-    expect(await characterIdOf("hero")).toBe(43);
+    // asked afresh, or once the player comes into the world
+    expect(await characterIdOf("hero", true)).toBe(43);
+    characters.set("hero", { id: 44, deleted_at: null });
+    await forgetPlayer("Hero");
+    expect(await characterIdOf("hero")).toBe(44);
+  });
+
+  test("a character deleted meanwhile is gone for whoever asks afresh, and for everyone after", async () => {
+    characters.set("hero", { id: 42, deleted_at: null });
+    expect(await characterIdOf("hero")).toBe(42);
+    characters.set("hero", { id: 42, deleted_at: 1 });
+    expect(await characterIdOf("hero", true)).toBeNull();
+    expect(await characterIdOf("hero")).toBeNull();
+  });
+
+  test("a name that was no character's is asked for again", async () => {
+    expect(await characterIdOf("hero")).toBeNull();
+    characters.set("hero", { id: 42, deleted_at: null });
+    expect(await characterIdOf("hero")).toBe(42);
   });
 
   test("a player who went offline is asked of the database, not taken from when it was online", async () => {

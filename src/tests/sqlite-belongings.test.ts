@@ -98,7 +98,7 @@ describe("the rest of a character's rows on SQLite, for two characters of one ac
 
   test("each row is the character's it was written for, by its id", () => {
     expect(out.perCharacter).toEqual({
-      // setStats writes health and stamina; the other character's level was raised.
+      // setStats writes health and mana; the other character's level was raised.
       stats: [{ owner: "rider", health: 50, level: 1 }, { owner: "rider_alt", health: 100, level: 2 }],
       // The unicorn register gave rider was taken away; the horse is the other character's.
       collectables: [{ owner: "rider_alt", type: "mount", item: "horse" }],

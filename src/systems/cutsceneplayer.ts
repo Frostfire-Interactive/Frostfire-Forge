@@ -575,7 +575,12 @@ export function indexTriggers(list: ReadonlyArray<Pick<CutsceneDoc, "name" | "ma
 
 /** Reads the cached scenes and indexes their triggers. */
 export async function reindex(): Promise<void> {
-  indexTriggers(await allScenes());
+  indexTriggers((indexed = await allScenes()));
+}
+/** The scenes last indexed. A write of them indexes them again by itself: the timer is for a list another node wrote. */
+let indexed: readonly unknown[] | null = null;
+async function reindexChanged(): Promise<void> {
+  if ((await allScenes()) !== indexed) await reindex();
 }
 
 async function tryEntry(player: any, entry: IndexEntry): Promise<boolean> {
@@ -829,6 +834,6 @@ export async function init(): Promise<void> {
   let ticks = 0;
   listener.on(Events.SERVER_TICK, () => {
     tickAreas().catch(quiet("The area scenes' look"));
-    if (++ticks % 15 === 0) reindex().catch(quiet("Indexing the triggers"));
+    if (++ticks % 15 === 0) reindexChanged().catch(quiet("Indexing the triggers"));
   });
 }

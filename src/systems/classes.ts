@@ -20,7 +20,7 @@ export interface CharacterClass {
   name: string;
   description: string;
   max_health: number;
-  max_stamina: number;
+  max_mana: number;
   stat_damage: number;
   stat_healing: number;
   stat_armor: number;
@@ -37,7 +37,7 @@ export interface CharacterClass {
 }
 
 /** The base stats a class sets, as the stats table names them. */
-export const STAT_COLUMNS = ["max_health", "max_stamina", "stat_damage", "stat_healing", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance"] as const;
+export const STAT_COLUMNS = ["max_health", "max_mana", "stat_damage", "stat_healing", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance"] as const;
 
 /** The items column, read as the spells column is. Unreadable or wrong entries are dropped. */
 export function parseItems(raw: unknown): ClassItem[] {
@@ -57,7 +57,7 @@ function toClass(row: any): CharacterClass {
     name: String(row.name ?? ""),
     description: String(row.description ?? ""),
     max_health: Number(row.max_health) || 0,
-    max_stamina: Number(row.max_stamina) || 0,
+    max_mana: Number(row.max_mana) || 0,
     stat_damage: Number(row.stat_damage) || 0,
     stat_healing: Number(row.stat_healing) || 0,
     stat_armor: Number(row.stat_armor) || 0,

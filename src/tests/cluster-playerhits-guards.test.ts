@@ -40,6 +40,15 @@ test("setPlayerCombat leaves a mirror alone: no flag, no event", () => {
   }
 });
 
+test("a mate on the very spot of the caster can be healed, whichever way the caster looks", async () => {
+  for (const direction of ["up", "down", "left", "right", "upleft"]) {
+    const at = () => ({ map: "overworld", position: { x: 320, y: 480, direction } });
+    const self: any = { id: "1", username: "healer", stats: { health: 10 }, location: at() };
+    const target: any = { id: "2", username: "mate", stats: { health: 5 }, location: at() };
+    expect((await playerSystem.canAttack(self, target, { width: 24, height: 40 }, 300, false)).reason).not.toBe("direction");
+  }
+});
+
 test("canAttack reads the same map whether its name ends in .json or not", async () => {
   const self: any = { id: "a", username: "A", stats: { health: 10 }, location: { map: "forest.json", position: { x: 0, y: 0, direction: "up" } } };
   const target: any = { id: "b", username: "B", stats: { health: 10 }, location: { map: "forest", position: { x: 50, y: 0 } } };

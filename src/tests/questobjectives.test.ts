@@ -120,6 +120,30 @@ function seedActive(questIds: number[]) {
   });
 }
 
+describe("what is said of progress", () => {
+  test("a picked up quest item tells the player's client the new count, and that the quest is ready", async () => {
+    resetDb();
+    defs.setCachedQuestsSync([{ ...multiQuest, objectives: [multiQuest.objectives[1]!] }]);
+    defs.setIndexesForTests(defs.buildIndexes([{ ...multiQuest, objectives: [multiQuest.objectives[1]!] }], npcLinks));
+    seedActive([2]);
+    const sent: any[] = [];
+    players.get("conn1").wt = { readyState: 1, send: (packet: any) => { sent.push(JSON.parse(typeof packet === "string" ? packet : new TextDecoder().decode(packet))); } };
+    const told = () => sent.filter((p) => p.type === "QUEST_PROGRESS").map((p) => p.data.updates[0]);
+    await objectives.reportProgress("hero", await objectives.sync("hero", "collect", "gem", 1));
+    expect(told()).toMatchObject([{ objectiveId: 202, count: 1, required: 2, questReady: false }]);
+    await objectives.reportProgress("hero", await objectives.sync("hero", "collect", "gem", 2));
+    expect(told()[1]).toMatchObject({ count: 2, questReady: true });
+    // (the same count again is nothing new)
+    const before = sent.length;
+    await objectives.reportProgress("hero", await objectives.sync("hero", "collect", "gem", 2));
+    expect(sent.length).toBe(before);
+  });
+
+  test("the bags tell of what they counted", async () => {
+    expect(await Bun.file(`${import.meta.dir}/../systems/inventory.ts`).text()).toContain('await reportProgress(name, await syncObjective(name, "collect", item, total));');
+  });
+});
+
 describe("objective credit funnel", () => {
   test("kill credit clamps at the cap and flips the quest to ready", async () => {
     resetDb();

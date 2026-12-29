@@ -48,12 +48,12 @@ mock.module("../controllers/sqldatabase", () => characterDatabaseModule({
 
 const item = (name: string, over: Row = {}): any => ({
   name, quality: "common", type: "consumable", description: "", icon: "vial.png", level_requirement: null,
-  restore_health: 0, restore_stamina: 0, no_combat: false, teleports_home: false, teaches_recipe: null, effect_seconds: 0, effect_group: null, ...over,
+  restore_health: 0, restore_mana: 0, no_combat: false, teleports_home: false, teaches_recipe: null, effect_seconds: 0, effect_group: null, ...over,
 });
 const ITEMS = [
   item("Strong Brew", { effect_seconds: 600, effect_group: "Elixir", stat_damage: 12, stat_critical_chance: 2 }),
   item("Stone Brew", { effect_seconds: 600, effect_group: "elixir", stat_armor: 5 }),
-  item("Big Dinner", { effect_seconds: 1200, effect_group: "Meal", stat_health: 40, stat_stamina: 20, restore_health: 50, no_combat: true }),
+  item("Big Dinner", { effect_seconds: 1200, effect_group: "Meal", stat_health: 40, stat_mana: 20, restore_health: 50, no_combat: true }),
   item("Lone Tonic", { effect_seconds: 60, stat_avoidance: 3 }),
   item("Health Potion", { restore_health: 30 }),
 ];
@@ -75,13 +75,13 @@ const { default: itemEffects, effectOf, effectWords, setOnItemEffectsChange, EFF
 const { getEffectsPayload } = await import("../systems/spelleffects");
 const { normalizeItem, validateItem } = await import("../systems/itemeditor");
 
-const hero = (over: Row = {}): any => ({ id: "h1", username: "hero", combat: false, stats: { health: 100, max_health: 100, total_max_health: 100, stamina: 50, max_stamina: 50, total_max_stamina: 50, level: 5, ...over } });
+const hero = (over: Row = {}): any => ({ id: "h1", username: "hero", combat: false, stats: { health: 100, max_health: 100, total_max_health: 100, mana: 50, max_mana: 50, total_max_mana: 50, level: 5, ...over } });
 const bonus = () => {
-  const stats = { total_max_health: 100, total_max_stamina: 50, stat_damage: 10, stat_healing: 0, stat_armor: 1, stat_critical_chance: 5, stat_critical_damage: 0, stat_avoidance: 0 };
+  const stats = { total_max_health: 100, total_max_mana: 50, stat_damage: 10, stat_healing: 0, stat_armor: 1, stat_critical_chance: 5, stat_critical_damage: 0, stat_avoidance: 0 };
   itemEffects.addTo(stats, "Hero");
   return stats;
 };
-const plain = { total_max_health: 100, total_max_stamina: 50, stat_damage: 10, stat_healing: 0, stat_armor: 1, stat_critical_chance: 5, stat_critical_damage: 0, stat_avoidance: 0 };
+const plain = { total_max_health: 100, total_max_mana: 50, stat_damage: 10, stat_healing: 0, stat_armor: 1, stat_critical_chance: 5, stat_critical_damage: 0, stat_avoidance: 0 };
 
 beforeEach(async () => {
   failing = null;
@@ -119,7 +119,7 @@ describe("what gives an effect", () => {
 describe("using an item that gives an effect", () => {
   test("takes one, keeps the effect, and adds its stats", async () => {
     const player = hero(), now = Date.now();
-    expect(await consumables.use(player, "Strong Brew", { now })).toEqual({ ok: true, kind: "restore", item: "Strong Brew", health: 0, stamina: 0, cooldown: 0, effect: true });
+    expect(await consumables.use(player, "Strong Brew", { now })).toEqual({ ok: true, kind: "restore", item: "Strong Brew", health: 0, mana: 0, cooldown: 0, effect: true });
     expect(inventoryRows[0]!.quantity).toBe(4);
     expect(effectRows).toEqual([{ who: "hero", effect_group: "elixir", item: "Strong Brew", expires_at: now + 600_000 }]);
     expect(bonus()).toEqual({ ...plain, stat_damage: 22, stat_critical_chance: 7 });
@@ -144,7 +144,7 @@ describe("using an item that gives an effect", () => {
 
   test("a meal is eaten at full health for its effect, and one that restores starts the wait", async () => {
     expect(await consumables.use(hero(), "Big Dinner")).toMatchObject({ ok: true, health: 0, effect: true });
-    expect(bonus()).toEqual({ ...plain, total_max_health: 140, total_max_stamina: 70 });
+    expect(bonus()).toEqual({ ...plain, total_max_health: 140, total_max_mana: 70 });
     expect(await consumables.use(hero(), "Big Dinner")).toEqual({ ok: false, message: "You cannot use another item yet." });
   });
 
@@ -187,7 +187,7 @@ describe("how long it lasts", () => {
     await itemEffects.load(player);
     await Bun.sleep(120);
     expect(told).toEqual(["hero"]);
-    expect(bonus()).toEqual({ ...plain, total_max_health: 140, total_max_stamina: 70 });
+    expect(bonus()).toEqual({ ...plain, total_max_health: 140, total_max_mana: 70 });
     playerCache.remove(player.id);
   });
 
@@ -210,7 +210,7 @@ describe("the item editor", () => {
     expect(check({ effect_seconds: 600 })).toEqual(["An effect needs at least one stat (the Stats tab)."]);
     expect(check({ effect_seconds: EFFECT_SECONDS_MAX + 1, stat_damage: 3 })).toEqual([`An effect lasts from 0 to ${EFFECT_SECONDS_MAX} seconds.`]);
     expect(check({ effect_seconds: 60, stat_damage: 3, effect_group: "x".repeat(65) })).toEqual(["An effect's group must be 64 characters or fewer."]);
-    expect(check({})).toEqual(["A consumable must restore health or stamina, give an effect, or be the home item."]);
+    expect(check({})).toEqual(["A consumable must restore health or mana, give an effect, or be the home item."]);
   });
 
   test("keeps an effect only on an item that can give one", () => {

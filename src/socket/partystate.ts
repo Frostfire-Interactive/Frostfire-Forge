@@ -1,5 +1,6 @@
 import log from "../modules/logger";
 import { hasName } from "../modules/names";
+import { allies } from "../systems/battlegrounds/sides";
 
 /** Sets the player's party list and party id together. No members: no party, so party_id is null. */
 export async function applyPartyMembers(p: any, members: string[], partyIdOf: (username: string) => Promise<number | null>): Promise<void> {
@@ -20,11 +21,12 @@ export async function applyPartyMembers(p: any, members: string[], partyIdOf: (u
 }
 
 /**
- * Whether `username` is on the player's party list, in any case: the list holds names lowercased (parties.add/create),
- * a player's username keeps its own case.
+ * Whether `username` is a friend of the player's: on their party list, in any case (the list holds names lowercased by
+ * parties.add/create, a player's username keeps its own case). In a battleground its sides decide instead: a party
+ * member on the other side is a foe, and everyone on their own side a friend.
  */
-export function inParty(p: { party?: unknown } | null | undefined, username: unknown): boolean {
-  return hasName(p?.party, username);
+export function inParty(p: { username?: unknown; party?: unknown } | null | undefined, username: unknown): boolean {
+  return allies(p?.username, username) ?? hasName(p?.party, username);
 }
 
 /** The player's party members (not the player) that none of `viewers` is: they hear of the player's stats only by name. */

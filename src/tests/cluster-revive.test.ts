@@ -6,7 +6,7 @@ function fakeDeps(over: Partial<ReviveDeps> = {}) {
   const steps: string[] = [];
   const deps: ReviveDeps = {
     clearSickness: () => { steps.push("sickness"); },
-    synchronizeStats: async () => { steps.push("sync"); return { health: 1, stamina: 1, total_max_health: 120, total_max_stamina: 80 }; },
+    synchronizeStats: async () => { steps.push("sync"); return { health: 1, mana: 1, total_max_health: 120, total_max_mana: 80 }; },
     setDeadState: async (name) => { steps.push(`dead-state:${name}`); },
     keep: () => { steps.push("keep"); },
     bumpStateRevision: () => { steps.push("revision"); },
@@ -25,7 +25,7 @@ function fakeDeps(over: Partial<ReviveDeps> = {}) {
 
 const deadHero = () => ({
   id: "7", username: "hero", isDead: true, isGhost: true, corpse: { map: "main", x: 1, y: 2 },
-  reviveOffered: true, ghostTeleportPending: true, location: { map: "main.json" }, stats: { health: 0, stamina: 0 },
+  reviveOffered: true, ghostTeleportPending: true, location: { map: "main.json" }, stats: { health: 0, mana: 0 },
 });
 
 test("a dead player is revived in place at full health, and the map is told", async () => {
@@ -38,7 +38,7 @@ test("a dead player is revived in place at full health, and the map is told", as
   expect(hero.reviveOffered).toBe(false);
   expect(hero.ghostTeleportPending).toBe(false);
   expect(hero.stats.health).toBe(120);
-  expect(hero.stats.stamina).toBe(80);
+  expect(hero.stats.mana).toBe(80);
   expect(steps).toEqual([
     "sickness", "sync", "keep", "dead-state:hero", "revision", "viewers:main.json",
     "send:v1:ghost", "send:v1:revive", "send:v2:ghost", "send:v2:revive", "relay:7:ghost,revive",
@@ -85,9 +85,9 @@ test("a failed death-state write is logged and the revive goes on", async () => 
 
 test("stats that could not be synchronized keep the player's own, filled to the totals", async () => {
   const { deps } = fakeDeps({ synchronizeStats: async () => null });
-  const hero = { ...deadHero(), stats: { health: 0, stamina: 0, total_max_health: 50, total_max_stamina: 40 } };
+  const hero = { ...deadHero(), stats: { health: 0, mana: 0, total_max_health: 50, total_max_mana: 40 } };
   await revivePlayer(hero, deps);
-  expect(hero.stats).toEqual({ health: 50, stamina: 40, total_max_health: 50, total_max_stamina: 40 });
+  expect(hero.stats).toEqual({ health: 50, mana: 40, total_max_health: 50, total_max_mana: 40 });
 });
 
 test("the REVIVE command and the cells-revive action both call revivePlayer", async () => {

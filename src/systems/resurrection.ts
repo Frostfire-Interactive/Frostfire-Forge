@@ -57,9 +57,9 @@ export function applySicknessToStats(stats: any, player?: any): any {
     1,
     Math.floor((stats.total_max_health || 0) * given.healthMult)
   );
-  stats.total_max_stamina = Math.max(
+  stats.total_max_mana = Math.max(
     1,
-    Math.floor((stats.total_max_stamina || 0) * given.statMult)
+    Math.floor((stats.total_max_mana || 0) * given.statMult)
   );
   for (const key of [
     "stat_damage",
@@ -68,11 +68,12 @@ export function applySicknessToStats(stats: any, player?: any): any {
     "stat_critical_chance",
     "stat_critical_damage",
     "stat_avoidance",
+    "stat_resilience",
   ]) {
     stats[key] = Math.floor((stats[key] || 0) * given.statMult);
   }
   stats.health = Math.min(stats.health ?? 0, stats.total_max_health);
-  stats.stamina = Math.min(stats.stamina ?? 0, stats.total_max_stamina);
+  stats.mana = Math.min(stats.mana ?? 0, stats.total_max_mana);
   return stats;
 }
 

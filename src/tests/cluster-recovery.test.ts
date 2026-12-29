@@ -21,12 +21,12 @@ const row = () => ({
   username: "Hero",
   isDead: 0,
   location: { map: "main", position: { x: 10, y: 20, direction: "up" } },
-  stats: { health: 100, max_health: 100, stamina: 50, max_stamina: 50, level: 3 },
+  stats: { health: 100, max_health: 100, mana: 50, max_mana: 50, level: 3 },
 });
 
 const snap = (over: Partial<SavedSnapshot> = {}): SavedSnapshot => ({
   epoch: 4, at: 2_000, username: "hero", map: "forest", x: 300, y: 400, direction: "left",
-  stats: { health: 30, max_health: 120, stamina: 5, max_stamina: 60 },
+  stats: { health: 30, max_health: 120, mana: 5, max_mana: 60 },
   ...over,
 });
 
@@ -41,20 +41,20 @@ test("a snapshot newer than the last save sets the location and the stats", asyn
   const data: any = row();
   expect(await recoverLogin(data, deps())).toEqual(snap());
   expect(data.location).toEqual({ map: "forest", position: { x: 300, y: 400, direction: "left" } });
-  // The row's maximums stay (controller ruling on review I1): only health and stamina come from the snapshot.
-  expect(data.stats).toEqual({ health: 30, max_health: 100, stamina: 5, max_stamina: 50, level: 3 });
+  // The row's maximums stay (controller ruling on review I1): only health and mana come from the snapshot.
+  expect(data.stats).toEqual({ health: 30, max_health: 100, mana: 5, max_mana: 50, level: 3 });
 });
 
 test("a level-up after the snapshot keeps the row's higher maximums", async () => {
   // Guard: the row's maximums are kept. A level-up writes them to the row without moving saved_at.
   const data: any = row();
-  data.stats = { health: 140, max_health: 140, stamina: 70, max_stamina: 70, level: 4 };
-  await recoverLogin(data, deps({ snapshot: async () => snap({ stats: { health: 110, max_health: 120, stamina: 55, max_stamina: 60 } }) }));
-  expect(data.stats).toEqual({ health: 110, max_health: 140, stamina: 55, max_stamina: 70, level: 4 });
+  data.stats = { health: 140, max_health: 140, mana: 70, max_mana: 70, level: 4 };
+  await recoverLogin(data, deps({ snapshot: async () => snap({ stats: { health: 110, max_health: 120, mana: 55, max_mana: 60 } }) }));
+  expect(data.stats).toEqual({ health: 110, max_health: 140, mana: 55, max_mana: 70, level: 4 });
   // Health above the level's maximum (gear adds to it) is taken as it was: the spawn holds it to the whole maximum.
-  data.stats = { health: 140, max_health: 140, stamina: 70, max_stamina: 70, level: 4 };
-  await recoverLogin(data, deps({ snapshot: async () => snap({ stats: { health: 130, max_health: 120, stamina: 65, max_stamina: 60 } }) }));
-  expect(data.stats).toEqual({ health: 130, max_health: 140, stamina: 65, max_stamina: 70, level: 4 });
+  data.stats = { health: 140, max_health: 140, mana: 70, max_mana: 70, level: 4 };
+  await recoverLogin(data, deps({ snapshot: async () => snap({ stats: { health: 130, max_health: 120, mana: 65, max_mana: 60 } }) }));
+  expect(data.stats).toEqual({ health: 130, max_health: 140, mana: 65, max_mana: 70, level: 4 });
 });
 
 test("a snapshot whose maximums are 0 or less is not used", async () => {
@@ -62,9 +62,9 @@ test("a snapshot whose maximums are 0 or less is not used", async () => {
   const warns = spyOn(log, "warn").mockImplementation(() => {});
   spies.push(warns);
   for (const stats of [
-    { health: 30, max_health: 0, stamina: 5, max_stamina: 60 },
-    { health: 30, max_health: 120, stamina: 5, max_stamina: -1 },
-    { health: 30, max_health: -5, stamina: 5, max_stamina: 0 },
+    { health: 30, max_health: 0, mana: 5, max_mana: 60 },
+    { health: 30, max_health: 120, mana: 5, max_mana: -1 },
+    { health: 30, max_health: -5, mana: 5, max_mana: 0 },
   ]) {
     const data: any = row();
     expect(await recoverLogin(data, deps({ snapshot: async () => snap({ stats }) }))).toBeNull();
@@ -73,11 +73,11 @@ test("a snapshot whose maximums are 0 or less is not used", async () => {
   expect(warns).toHaveBeenCalledTimes(3);
 });
 
-test("a negative stamina in the snapshot is floored at 0", async () => {
+test("a negative mana in the snapshot is floored at 0", async () => {
   // Guard: the floor of the clamp.
   const data: any = row();
-  await recoverLogin(data, deps({ snapshot: async () => snap({ stats: { health: 30, max_health: 120, stamina: -5, max_stamina: 60 } }) }));
-  expect(data.stats.stamina).toBe(0);
+  await recoverLogin(data, deps({ snapshot: async () => snap({ stats: { health: 30, max_health: 120, mana: -5, max_mana: 60 } }) }));
+  expect(data.stats.mana).toBe(0);
   expect(data.stats.health).toBe(30);
 });
 
@@ -138,27 +138,27 @@ test("a snapshot of another account is not used", async () => {
 test("a snapshot at 0 health moves the player but keeps the row's stats", async () => {
   // Guard: the health > 0 check. The death was not saved, so the row's living stats are kept.
   const data: any = row();
-  expect(await recoverLogin(data, deps({ snapshot: async () => snap({ stats: { health: 0, max_health: 120, stamina: 0, max_stamina: 60 } }) }))).not.toBeNull();
+  expect(await recoverLogin(data, deps({ snapshot: async () => snap({ stats: { health: 0, max_health: 120, mana: 0, max_mana: 60 } }) }))).not.toBeNull();
   expect(data.location.map).toBe("forest");
   expect(data.stats).toEqual(row().stats);
 });
 
 test("a geared player at full health comes back at full health, not at the level's maximum", async () => {
-  // Six pieces of gear raise 114 health to 329 and 108 stamina to 228: the snapshot's full bars are kept.
+  // Six pieces of gear raise 114 health to 329 and 108 mana to 228: the snapshot's full bars are kept.
   const data: any = row();
-  data.stats = { health: 329, max_health: 114, stamina: 228, max_stamina: 108, level: 2 };
-  await recoverLogin(data, deps({ snapshot: async () => snap({ stats: { health: 329, max_health: 114, stamina: 228, max_stamina: 108 } }) }));
+  data.stats = { health: 329, max_health: 114, mana: 228, max_mana: 108, level: 2 };
+  await recoverLogin(data, deps({ snapshot: async () => snap({ stats: { health: 329, max_health: 114, mana: 228, max_mana: 108 } }) }));
   expect(data.stats.health).toBe(329);
-  expect(data.stats.stamina).toBe(228);
+  expect(data.stats.mana).toBe(228);
 });
 
-test("the spawn holds health and stamina to the whole maximum, gear counted", () => {
+test("the spawn holds health and mana to the whole maximum, gear counted", () => {
   const receiver = readFileSync(join(import.meta.dir, "..", "socket", "receiver.ts"), "utf8");
   const sync = receiver.indexOf("const syncedStats = await player.synchronizeStats(playerData.username);");
   expect(sync).toBeGreaterThan(-1);
   const after = receiver.slice(sync, sync + 600);
   expect(after).toContain("if (syncedStats.health > syncedStats.total_max_health) syncedStats.health = syncedStats.total_max_health;");
-  expect(after).toContain("if (syncedStats.stamina > syncedStats.total_max_stamina) syncedStats.stamina = syncedStats.total_max_stamina;");
+  expect(after).toContain("if (syncedStats.mana > syncedStats.total_max_mana) syncedStats.mana = syncedStats.total_max_mana;");
 });
 
 test("a snapshot with no stats moves the player only", async () => {

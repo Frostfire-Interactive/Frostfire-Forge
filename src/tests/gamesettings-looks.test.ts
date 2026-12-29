@@ -14,7 +14,7 @@ describe("game settings that are names and colors", () => {
     await loadGameSettings({ read: async () => [] });
     expect(gameLooks()).toEqual({
       healerName: "Spirit Healer",
-      icons: { dungeon: "#1448be", raid: "#0e7a2c", house: "#c8553d", cave: "#5b6270", inn: "#d99a2b", merchant: "#3d8f62" },
+      icons: { dungeon: "#1448be", raid: "#0e7a2c", house: "#c8553d", cave: "#5b6270", inn: "#d99a2b", merchant: "#3d8f62", group: "#d8362a" },
       zoneKinds: { grassland: "#6f9a45", forest: "#3f7440", rock: "#8a6848", desert: "#dcb96e", snow: "#dfe8ee" },
     });
   });

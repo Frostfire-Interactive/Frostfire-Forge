@@ -40,11 +40,6 @@ function run(sql: string, params: any[]): any {
       partiesTable.push({ id, leader, members });
       return reportsInsertId ? { lastInsertRowid: id, affectedRows: 1 } : { affectedRows: 1 };
     }
-    case "UPDATE parties SET members = ? WHERE id = ?": {
-      const [members, id] = params;
-      for (const row of partiesTable) if (row.id === id) row.members = members;
-      return { affectedRows: 1 };
-    }
     case "UPDATE parties SET members = ? WHERE id = ? AND members = ?": {
       const [members, id, was] = params;
       let changed = 0;
@@ -54,10 +49,11 @@ function run(sql: string, params: any[]): any {
     case "UPDATE parties SET raid = 1 WHERE id = ?":
       for (const row of partiesTable) if (row.id === params[0]) row.raid = 1;
       return { affectedRows: 1 };
-    case "UPDATE parties SET leader = ?, leader_id = ?, members = ? WHERE id = ?": {
-      const [leader, , members, id] = params;
-      for (const row of partiesTable) if (row.id === id) { row.leader = leader; row.members = members; }
-      return { affectedRows: 1 };
+    case "UPDATE parties SET leader = ?, leader_id = ?, members = ? WHERE id = ? AND members = ?": {
+      const [leader, , members, id, was] = params;
+      let changed = 0;
+      for (const row of partiesTable) if (row.id === id && row.members === was) { row.leader = leader; row.members = members; changed++; }
+      return { affectedRows: changed };
     }
     case "DELETE FROM parties WHERE id = ?":
       partiesTable = partiesTable.filter((row) => row.id !== params[0]);
@@ -313,7 +309,7 @@ describe("a party change is written to the database, then to the table held", ()
     expect(await parties.remove("user6")).toEqual(["user4", "user5"]);
     expect(writes()).toEqual([
       ["UPDATE accounts SET party_id = NULL WHERE username = ?", ["user6"]],
-      ["UPDATE parties SET members = ? WHERE id = ?", ["user4, user5", 2]],
+      ["UPDATE parties SET members = ? WHERE id = ? AND members = ?", ["user4, user5", 2, "user4, user5, user6"]],
     ]);
     expect(accountsDropped()).toEqual(["user6"]);
 
@@ -336,7 +332,7 @@ describe("a party change is written to the database, then to the table held", ()
     expect(await parties.remove("user2")).toBe(true);
     expect(writes()).toEqual([
       ["UPDATE accounts SET party_id = NULL WHERE username = ?", ["user2"]],
-      ["UPDATE parties SET members = ? WHERE id = ?", ["user1", 1]],
+      ["UPDATE parties SET members = ? WHERE id = ? AND members = ?", ["user1", 1, "user1, user2"]],
       ["DELETE FROM parties WHERE id = ?", [1]],
       ["UPDATE accounts SET party_id = NULL WHERE party_id = ?", [1]],
     ]);
@@ -369,7 +365,7 @@ describe("a party change is written to the database, then to the table held", ()
   test("leave by the leader of three writes the new leader and the members in one UPDATE and keeps the party", async () => {
     expect(await parties.leave("user4")).toEqual(["user5", "user6"]);
     const leaderWrites = writes().filter(([sql]) => sql.startsWith("UPDATE parties SET leader"));
-    expect(leaderWrites).toEqual([["UPDATE parties SET leader = ?, leader_id = ?, members = ? WHERE id = ?", ["user5", expect.anything(), "user5, user6", 2]]]);
+    expect(leaderWrites).toEqual([["UPDATE parties SET leader = ?, leader_id = ?, members = ? WHERE id = ? AND members = ?", ["user5", expect.anything(), "user5, user6", 2, "user4, user5, user6"]]]);
     expect(writes().some(([sql]) => sql.startsWith("DELETE"))).toBe(false);
     expect(await parties.getPartyId("user6")).toBe(2);
   });
@@ -436,7 +432,7 @@ describe("a party change is written to the database, then to the table held", ()
     expect(await parties.leave("user5")).toEqual(["user4", "user6"]);
     expect(writes()).toEqual([
       ["UPDATE accounts SET party_id = NULL WHERE username = ?", ["user5"]],
-      ["UPDATE parties SET members = ? WHERE id = ?", ["user4, user6", 2]],
+      ["UPDATE parties SET members = ? WHERE id = ? AND members = ?", ["user4, user6", 2, "user4, user5, user6"]],
     ]);
     expect(await parties.getPartyMembers(2)).toEqual(["user4", "user6"]);
 
@@ -445,7 +441,7 @@ describe("a party change is written to the database, then to the table held", ()
     expect(await parties.leave("user6")).toBe(true);
     expect(writes().map(([sql]) => sql)).toEqual([
       "UPDATE accounts SET party_id = NULL WHERE username = ?",
-      "UPDATE parties SET members = ? WHERE id = ?",
+      "UPDATE parties SET members = ? WHERE id = ? AND members = ?",
       "DELETE FROM parties WHERE id = ?",
       "UPDATE accounts SET party_id = NULL WHERE party_id = ?",
     ]);
@@ -959,4 +955,44 @@ test("parties.getAllParties returns all parties", async () => {
   const result = await parties.getAllParties();
   expect(Array.isArray(result)).toBe(true);
   expect(result.length).toBeGreaterThan(0);
+});
+
+// ------------------------------------------------- several leave at once
+
+describe("players who leave or join at the same moment", () => {
+  const raid = (n: number) => Array.from({ length: n }, (_, i) => `raider${i + 1}`);
+  beforeEach(async () => {
+    partiesTable = [{ id: 9, leader: "raider1", members: raid(20).join(", "), raid: 1 }];
+    accountsTable = [...raid(20), "late1", "late2"].map((username) => ({ username, party_id: username.startsWith("raider") ? 9 : null }));
+    await datacache.clearCaches();
+  });
+
+  test("everyone who left is off the list, whoever wrote last", async () => {
+    await Promise.all(raid(20).slice(0, 15).map((name) => parties.leave(name)));
+    expect(inDatabase()).toEqual([{ id: 9, leader: "raider16", members: raid(20).slice(15) }]);
+    for (const name of raid(20)) expect(partyIdOf(name)).toBe(raid(20).indexOf(name) < 15 ? null : 9);
+    expect(await parties.getPartyId("raider3")).toBe(null);
+  });
+
+  test("a whole raid leaving at once leaves no party behind", async () => {
+    await Promise.all(raid(20).map((name) => parties.leave(name)));
+    expect(inDatabase()).toEqual([]);
+    for (const name of raid(20)) expect([await parties.getPartyId(name), partyIdOf(name)]).toEqual([null, null]);
+  });
+
+  test("one who joins while others leave is on the list", async () => {
+    partiesTable[0]!.members = raid(15).join(", ");
+    await datacache.clearCaches();
+    await Promise.all([parties.leave("raider2"), parties.add("late1", 9), parties.leave("raider3"), parties.leave("raider4"), parties.add("late2", 9)]);
+    const [party] = inDatabase();
+    expect(party!.members.some((name: string) => ["raider2", "raider3", "raider4"].includes(name))).toBe(false);
+    for (const name of ["late1", "late2"]) expect([party!.members.includes(name), partyIdOf(name)]).toEqual([true, 9]);
+  });
+
+  test("a list another node changed meanwhile is read again, not written over", async () => {
+    await parties.getPartyMembers(9);
+    partiesTable[0]!.members = raid(20).filter((name) => name !== "raider7").join(", ");
+    expect(await parties.leave("raider5")).toEqual(raid(20).filter((name) => name !== "raider7" && name !== "raider5"));
+    expect(inDatabase()[0]!.members).toEqual(raid(20).filter((name) => name !== "raider7" && name !== "raider5"));
+  });
 });

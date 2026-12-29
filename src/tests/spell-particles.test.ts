@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import assetCache from "../services/assetCache";
 import { itemsReceived } from "../systems/lootview";
-import { namesOfSpell, spellParticleList } from "../systems/spellparticles";
+import { namesOfSpell, onTheWay, spellParticleList } from "../systems/spellparticles";
 import { applyVisual, auraStatePayload, aurasPayload, aurasState, clearAuras, createAuras, hasAuras, type AuraLooks } from "../systems/creatures/auras";
 
 const spells = [
@@ -18,6 +18,11 @@ beforeEach(async () => {
 });
 
 describe("the particles spells show", () => {
+  test("a spell that lies on the ground leaves nothing from its caster on: the ground shows it", () => {
+    expect(onTheWay({ particles: "Trail, Spark", ground_duration: 0 })).toEqual(["Trail", "Spark"]);
+    expect(onTheWay({ particles: "Trail, Spark", ground_duration: 6 })).toEqual([]);
+  });
+
   test("are a spell's own and those its effects put on the target", () => {
     expect(namesOfSpell(spells[0]!)).toEqual(["Trail", "Spark", "Burst"]);
     expect(namesOfSpell(spells[1]!)).toEqual([]);
@@ -35,7 +40,7 @@ describe("a visual effect on a creature", () => {
   test("shows its particles by name until it ends", () => {
     const auras = createAuras();
     expect(applyVisual(auras, "ember", 1000, 0)).toBe(true);
-    expect(aurasPayload(auras, 400, looks)).toEqual([{ id: "visual:ember", kind: "visual", spell: "ember", debuff: false, icon: "icon", particles: ["Burst"], remainingMs: 600, stacks: 1 }]);
+    expect(aurasPayload(auras, 400, looks)).toEqual([{ id: "visual:ember", kind: "visual", spell: "ember", debuff: false, icon: "icon", particles: ["Burst"], remainingMs: 600, hit: 1000, stacks: 1 }]);
     expect(aurasPayload(auras, 1000, looks)).toEqual([]);
     expect(hasAuras(auras, 999)).toBe(true);
     expect(hasAuras(auras, 1000)).toBe(false);

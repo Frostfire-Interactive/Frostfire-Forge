@@ -152,10 +152,8 @@ const recipeRows = tableCache<Recipe>("crafting_recipes", async () => {
   return found.map(recipeFromRow).filter((recipe): recipe is Recipe => recipe !== null);
 });
 
-/** Every recipe, by name. */
-export async function recipes(): Promise<Recipe[]> {
-  return (await recipeRows.all()).sort((a, b) => a.name.localeCompare(b.name));
-}
+/** Every recipe, by name. The same list for everyone until one is changed: only to be read. */
+export const recipes = recipeRows.view((list) => [...list].sort((a, b) => a.name.localeCompare(b.name)));
 
 /** Reads the recipes again: after the editor saved or deleted one. */
 export async function forgetRecipes(): Promise<void> {

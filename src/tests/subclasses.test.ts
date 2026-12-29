@@ -76,7 +76,7 @@ beforeEach(async () => {
   await ensureClassSchema();
   expect(await ensureSubclassSchema()).toBe(true);
   await classes.save({
-    name: "Mage", description: "", max_health: 1, max_stamina: 1, stat_damage: 0, stat_healing: 0, stat_armor: 0, stat_critical_chance: 0, stat_critical_damage: 0,
+    name: "Mage", description: "", max_health: 1, max_mana: 1, stat_damage: 0, stat_healing: 0, stat_armor: 0, stat_critical_chance: 0, stat_critical_damage: 0,
     stat_avoidance: 0, spells: [{ spell: "bolt", level: 1 }], items: [], look: "", look_style: { name: "", color: "", strength: 0, transparency: 0, edge: "", edge_strength: 0 },
   });
   await subclasses.save(subclass());
@@ -242,7 +242,7 @@ describe("the default subclass of a class", () => {
   test("is set in the class editor, from the subclasses of the class, and goes when it is deleted", async () => {
     const [mage] = await classes.list();
     // (the editor's own checks want more than a class of the test has)
-    const sound = { ...mage!, max_health: 100, max_stamina: 100 };
+    const sound = { ...mage!, max_health: 100, max_mana: 100 };
     const save = (over: object) => editor.handleEditorPacket(ADMIN, "CLASS_EDITOR_SAVE", { ...sound, ...over }) as Promise<any>;
     expect((await save({ default_subclass: 99 })).fields).toHaveProperty("default_subclass");
     expect((await save({ default_subclass: 2 })).data.classes[0].default_subclass).toBe(2);

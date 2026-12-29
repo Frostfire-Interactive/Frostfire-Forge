@@ -3,6 +3,7 @@ import log from "../../modules/logger";
 import assetCache from "../../services/assetCache";
 import { DEFAULT_POOL_SPACING_YD, MAX_POOL_SPACING_YD } from "./constants";
 import { AREA_SHAPES } from "./areas";
+import { asMode } from "../dungeons/modes";
 import { addColumn, type Ask, type Engine } from "../craftingtables";
 import type {
   CreatureAbility,
@@ -91,6 +92,8 @@ export function normalizeTemplate(row: any): CreatureTemplate {
     regen_ooc: row.regen_ooc === undefined ? true : bool(row.regen_ooc),
     xp_mult: Math.max(0, num(row.xp_mult, 1)),
     loot_table_id: nullableNum(row.loot_table_id),
+    heroic_loot_table_id: nullableNum(row.heroic_loot_table_id),
+    mythic_loot_table_id: nullableNum(row.mythic_loot_table_id),
     gold_min: Math.max(0, num(row.gold_min, 0)),
     gold_max: Math.max(0, num(row.gold_max, 0)),
     sprite_type: oneOf(row.sprite_type, SPRITE_TYPES, row.sprite ? "animated" : "none"),
@@ -113,7 +116,7 @@ export function normalizeTemplate(row: any): CreatureTemplate {
   };
 }
 
-/** The columns of an ability's strength and area, added to a table made before abilities had them. */
+/** The columns of an ability's strength, area, phase and adds, added to a table made before abilities had them. */
 const AREA_COLUMNS: Array<[name: string, mysql: string, sqlite: string]> = [
   ["damage_pct", "DECIMAL(7,2) NOT NULL DEFAULT 100", "REAL NOT NULL DEFAULT 100"],
   ["area_shape", "VARCHAR(20) NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"],
@@ -126,6 +129,12 @@ const AREA_COLUMNS: Array<[name: string, mysql: string, sqlite: string]> = [
   ["area_tick_ms", "INT NOT NULL DEFAULT 1000", "INTEGER NOT NULL DEFAULT 1000"],
   ["area_tick_pct", "DECIMAL(6,2) NOT NULL DEFAULT 0", "REAL NOT NULL DEFAULT 0"],
   ["warning", "VARCHAR(160) NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"],
+  ["health_from", "DECIMAL(5,2) NOT NULL DEFAULT 100", "REAL NOT NULL DEFAULT 100"],
+  ["health_to", "DECIMAL(5,2) NOT NULL DEFAULT 0", "REAL NOT NULL DEFAULT 0"],
+  ["summon_template_id", "INT NULL", "INTEGER NULL"],
+  ["summon_count", "INT NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0"],
+  ["summon_health_pct", "DECIMAL(7,2) NOT NULL DEFAULT 100", "REAL NOT NULL DEFAULT 100"],
+  ["rage_pct", "DECIMAL(7,2) NOT NULL DEFAULT 100", "REAL NOT NULL DEFAULT 100"],
 ];
 
 export async function ensureAreaColumns(ask: Ask = query, engine: Engine = process.env.DATABASE_ENGINE === "sqlite" ? "sqlite" : "mysql"): Promise<void> {
@@ -141,6 +150,7 @@ export function normalizeAbility(row: any): CreatureAbility {
     id: num(row.id, 0),
     template_id: num(row.template_id, 0),
     spell_id: num(row.spell_id, 0),
+    min_mode: asMode(row.min_mode) ?? "normal",
     trigger: String(row.trigger ?? "combat_timer"),
     trigger_value: num(row.trigger_value, 0),
     initial_cd_min_ms: Math.max(0, num(row.initial_cd_min_ms, 0)),
@@ -163,6 +173,12 @@ export function normalizeAbility(row: any): CreatureAbility {
     area_tick_ms: Math.max(MIN_AREA_TICK_MS, num(row.area_tick_ms, 1000)),
     area_tick_pct: Math.max(0, num(row.area_tick_pct, 0)),
     warning: String(row.warning ?? "").slice(0, MAX_WARNING_LENGTH),
+    health_from: Math.min(100, Math.max(0, num(row.health_from, 100))),
+    health_to: Math.min(100, Math.max(0, num(row.health_to, 0))),
+    summon_template_id: nullableNum(row.summon_template_id) || null,
+    summon_count: Math.max(0, Math.trunc(num(row.summon_count, 0))),
+    summon_health_pct: Math.max(0, num(row.summon_health_pct, 100)),
+    rage_pct: Math.max(0, num(row.rage_pct, 100)),
   };
 }
 
@@ -226,13 +242,14 @@ const TEMPLATE_COLUMNS = [
   "name", "subname", "level_min", "level_max", "rank", "creature_type", "stance", "health_base", "health_per_level",
   "armor", "resist_json", "damage_min", "damage_max", "attack_speed_ms", "ranged", "move_speed_walk", "move_speed_run", "can_move",
   "aggro_radius_override", "assist_radius", "call_for_help_radius", "flee_at_hp_pct", "flee_duration_ms",
-  "leash_override", "regen_ooc", "xp_mult", "loot_table_id", "gold_min", "gold_max", "sprite_type", "sprite", "sprite_head", "sprite_helmet", "sprite_shoulderguards", "sprite_neck", "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "sprite_off_hand_weapon", "sprite_belt", "sprite_cape", "sprite_wristguards", "scale", "flags",
+  "leash_override", "regen_ooc", "xp_mult", "loot_table_id", "heroic_loot_table_id", "mythic_loot_table_id", "gold_min", "gold_max", "sprite_type", "sprite", "sprite_head", "sprite_helmet", "sprite_shoulderguards", "sprite_neck", "sprite_hands", "sprite_chest", "sprite_feet", "sprite_legs", "sprite_weapon", "sprite_off_hand_weapon", "sprite_belt", "sprite_cape", "sprite_wristguards", "scale", "flags",
 ] as const;
 
 const ABILITY_COLUMNS = [
-  "template_id", "spell_id", "trigger", "trigger_value", "initial_cd_min_ms", "initial_cd_max_ms",
+  "template_id", "spell_id", "min_mode", "trigger", "trigger_value", "initial_cd_min_ms", "initial_cd_max_ms",
   "cooldown_min_ms", "cooldown_max_ms", "chance_pct", "target_mode", "max_range", "interruptible", "priority", "damage_pct",
   "area_shape", "area_size", "area_width", "area_count", "area_follows", "area_health_pct", "area_lasts_ms", "area_tick_ms", "area_tick_pct", "warning",
+  "health_from", "health_to", "summon_template_id", "summon_count", "summon_health_pct", "rage_pct",
 ] as const;
 
 const SPAWN_COLUMNS = [
@@ -251,16 +268,17 @@ function templateValues(t: CreatureTemplate): any[] {
     t.name, t.subname, t.level_min, t.level_max, t.rank, t.creature_type, t.stance, t.health_base, t.health_per_level,
     t.armor, JSON.stringify(t.resist || {}), t.damage_min, t.damage_max, t.attack_speed_ms, t.ranged ? 1 : 0,
     t.move_speed_walk, t.move_speed_run, t.can_move ? 1 : 0, t.aggro_radius_override, t.assist_radius, t.call_for_help_radius,
-    t.flee_at_hp_pct, t.flee_duration_ms, t.leash_override, t.regen_ooc ? 1 : 0, t.xp_mult, t.loot_table_id,
+    t.flee_at_hp_pct, t.flee_duration_ms, t.leash_override, t.regen_ooc ? 1 : 0, t.xp_mult, t.loot_table_id, t.heroic_loot_table_id ?? null, t.mythic_loot_table_id ?? null,
     t.gold_min, t.gold_max, t.sprite_type, t.sprite, t.sprite_head, t.sprite_helmet, t.sprite_shoulderguards, t.sprite_neck, t.sprite_hands, t.sprite_chest, t.sprite_feet, t.sprite_legs, t.sprite_weapon, t.sprite_off_hand_weapon, t.sprite_belt, t.sprite_cape, t.sprite_wristguards, t.scale, t.flags,
   ];
 }
 
 function abilityValues(a: CreatureAbility): any[] {
   return [
-    a.template_id, a.spell_id, a.trigger, a.trigger_value, a.initial_cd_min_ms, a.initial_cd_max_ms,
+    a.template_id, a.spell_id, a.min_mode ?? "normal", a.trigger, a.trigger_value, a.initial_cd_min_ms, a.initial_cd_max_ms,
     a.cooldown_min_ms, a.cooldown_max_ms, a.chance_pct, a.target_mode, a.max_range, a.interruptible ? 1 : 0, a.priority, a.damage_pct ?? 100,
     a.area_shape, a.area_size, a.area_width, a.area_count, a.area_follows ? 1 : 0, a.area_health_pct, a.area_lasts_ms, a.area_tick_ms, a.area_tick_pct, a.warning,
+    a.health_from ?? 100, a.health_to ?? 0, a.summon_template_id ?? null, a.summon_count ?? 0, a.summon_health_pct ?? 100, a.rage_pct ?? 100,
   ];
 }
 

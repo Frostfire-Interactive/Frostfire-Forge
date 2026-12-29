@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { asShown, castable, firstRank, highestRanks, hotbarAsShown, learnedBook, ranksDown } from "../systems/spellranks";
+import { allAsShown, asShown, castable, firstRank, highestRanks, hotbarAsShown, learnedBook, ranksDown } from "../systems/spellranks";
 
 const spell = (id: number, name: string, replaces: string | null = null, over: Partial<SpellData> = {}) => ({ id, name, replaces, damage: id * 10, cooldown: 5, ...over }) as SpellData;
 const LIST = [spell(3, "bolt_iii", "bolt_ii"), spell(1, "bolt"), spell(2, "bolt_ii", "Bolt"), spell(4, "ward"), spell(5, "bolt_slow")];
@@ -25,6 +25,8 @@ describe("ranks of a spell", () => {
     expect(asShown(LIST, LIST[0]!)).toMatchObject({ id: 3, name: "bolt", damage: 30 });
     expect(asShown(LIST, LIST[3]!)).toBe(LIST[3]!);
     expect(LIST[0]!.name).toBe("bolt_iii");
+    const odd = [...LIST, spell(6, "x", "y"), spell(7, "y", "x"), spell(8, "lost", "gone")];
+    expect(allAsShown(odd)).toEqual(odd.map((one) => asShown(odd, one)));
   });
 });
 

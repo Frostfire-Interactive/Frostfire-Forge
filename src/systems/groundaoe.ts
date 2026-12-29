@@ -7,7 +7,7 @@ import log from "../modules/logger";
 import { setPlayerCombat, listener, Events } from "./events";
 import { broadcastToAOIBestEffort, getPlayersNearPoint } from "../socket/aoi";
 import playerSystem from "./player";
-import { areaSpellHarms, PVP_BODY } from "./pvpzone";
+import { areaSpellHarms, PVP_BODY, pvpEnabled } from "./pvpzone";
 import { isHeld } from "./cutsceneheld";
 import { healingTaken, healPlayer, setSheltered, takeHit } from "./hits";
 import { armorOf, modifierFlag } from "./modifiers";
@@ -627,7 +627,7 @@ export async function processZoneTicks(): Promise<void> {
             if (isHeld(player) || modifierFlag(player, "no_ground")) continue;
             // A hostile zone harms nobody standing in a no-PvP zone, nor anyone while its caster stands in one.
             const allowed = (position: { x: number; y: number }) => playerSystem.isInPvPZone(mapName, position as PositionData, PVP_BODY);
-            if (!(await areaSpellHarms(caster?.location?.position, pPos, allowed))) continue;
+            if (!(await areaSpellHarms(caster?.location?.position, pPos, allowed, pvpEnabled(player.username)))) continue;
           }
           affectedPlayers.push(player);
         }
@@ -664,7 +664,7 @@ export async function processZoneTicks(): Promise<void> {
             } else {
               if (inParty) continue;
               const allowed = (position: { x: number; y: number }) => playerSystem.isInPvPZone(mapName, position as PositionData, PVP_BODY);
-              if (!(await areaSpellHarms(caster.location?.position, mPos, allowed))) continue;
+              if (!(await areaSpellHarms(caster.location?.position, mPos, allowed, pvpEnabled(mirror.username)))) continue;
             }
             let tickDamage = zone.damagePerTick;
             if (tickDamage > 0 && !isHeal) {

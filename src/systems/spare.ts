@@ -1,4 +1,5 @@
 import assetCache from "../services/assetCache";
+import { byAnyCase } from "../modules/lookup";
 import type { Batch } from "../services/batch";
 import bags from "./bags";
 import equipment, { EQUIPMENT_SLOTS } from "./equipment";
@@ -16,7 +17,7 @@ export async function inUse(username: string, item: string, marked: boolean): Pr
 /** Whether copies of an item are a row each, the worn one marked. */
 async function wornByCopy(item: string): Promise<boolean> {
   const all = ((await assetCache.get("items")) as Item[] | null) ?? [];
-  return wearable(all.find((one) => one.name.toLowerCase() === item.toLowerCase()));
+  return wearable(byAnyCase(all, item));
 }
 
 /** How many of an item a player holds that may be used up: not the copy worn, nor a bag in use. */

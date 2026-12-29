@@ -1,3 +1,8 @@
+import type { BattleResult, BattleView, ScoreRow, WatchedBattle } from "./battlefield";
+import type { BattleOffer, BattleRunning, BattleWaiting, BattleStatus } from "./battlegrounds";
+import type { BattleDetails } from "./battledetails";
+import type { Board as FinderBoardView } from "../systems/finder/board";
+import type { FinderOffer, FinderStatus } from "../systems/finder";
 import packet from "../modules/packet";
 import type { TradeView } from "../systems/trades";
 import type { NodeTicket } from "./ticket";
@@ -1760,11 +1765,28 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "DUNGEON_EDITOR_RESULT", data })),
     ] as any[];
   },
-  dungeonSizeChoice: (data: { dungeonId: number; name: string; sizes: number[]; authorization: string; expiresInMs: number }) => {
+  dungeonSizeChoice: (data: { dungeonId: number; name: string; sizes: number[]; modes?: Array<{ mode: string; label: string; locked: string | null }>; authorization: string; expiresInMs: number }) => {
     return [
       packet.encode(JSON.stringify({ type: "DUNGEON_SIZE_CHOICE", data })),
     ] as any[];
   },
+  battlegroundEditorData: (data: any) => [packet.encode(JSON.stringify({ type: "BATTLEGROUND_EDITOR_DATA", data }))] as any[],
+  battlegroundEditorResult: (data: { ok: boolean; errors: string[]; fields?: Record<string, string>; name?: string; id?: number; action?: string; data: any }) => [packet.encode(JSON.stringify({ type: "BATTLEGROUND_EDITOR_RESULT", data }))] as any[],
+  battleOffer: (data: BattleOffer) => [packet.encode(JSON.stringify({ type: "BATTLE_OFFER", data }))] as any[],
+  battleStatus: (data: BattleStatus) => [packet.encode(JSON.stringify({ type: "BATTLE_STATUS", data }))] as any[],
+  battleWaiting: (data: BattleWaiting) => [packet.encode(JSON.stringify({ type: "BATTLE_WAITING", data }))] as any[],
+  battleDetails: (data: BattleDetails) => [packet.encode(JSON.stringify({ type: "BATTLE_DETAILS", data }))] as any[],
+  battleState: (data: BattleView | null) => [packet.encode(JSON.stringify({ type: "BATTLE_STATE", data }))] as any[],
+  battleMates: (data: Array<{ n: string; x: number; y: number; d: number }>) => [packet.encode(JSON.stringify({ type: "BATTLE_MATES", data }))] as any[],
+  battleNews: (data: { text: string; color: string | null }) => [packet.encode(JSON.stringify({ type: "BATTLE_NEWS", data }))] as any[],
+  battleScore: (data: ScoreRow[]) => [packet.encode(JSON.stringify({ type: "BATTLE_SCORE", data }))] as any[],
+  battleResult: (data: BattleResult) => [packet.encode(JSON.stringify({ type: "BATTLE_RESULT", data }))] as any[],
+  liveBattleData: (data: { battles: BattleRunning[]; inside: string | null }) => [packet.encode(JSON.stringify({ type: "LIVE_BATTLE_DATA", data }))] as any[],
+  liveBattleView: (data: WatchedBattle) => [packet.encode(JSON.stringify({ type: "LIVE_BATTLE_VIEW", data }))] as any[],
+  liveBattleResult: (data: { ok: boolean; errors: string[] }) => [packet.encode(JSON.stringify({ type: "LIVE_BATTLE_RESULT", data }))] as any[],
+  finderOffer: (data: FinderOffer) => [packet.encode(JSON.stringify({ type: "FINDER_OFFER", data }))] as any[],
+  finderBoard: (data: FinderBoardView) => [packet.encode(JSON.stringify({ type: "FINDER_BOARD", data }))] as any[],
+  finderStatus: (data: FinderStatus) => [packet.encode(JSON.stringify({ type: "FINDER_STATUS", data }))] as any[],
   dungeonPortalPreview: (data: PortalPreviewData) => {
     return [
       packet.encode(JSON.stringify({ type: "DUNGEON_PORTAL_PREVIEW_DATA", data })),
@@ -1790,7 +1812,7 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "PORTAL_EDITOR_RESULT", data })),
     ] as any[];
   },
-  /** A map's portals after a save in the portal or dungeon editor: its players draw them at once. */
+  /** A map's portals after a save in the portal or instance editor: its players draw them at once. */
   mapPortals: (data: { mapName: string; portals: any[] }) => {
     return [
       packet.encode(JSON.stringify({ type: "MAP_PORTALS", data })),
@@ -1877,11 +1899,11 @@ export const packetManager = {
 export function observerStats(stats: any): Record<string, number> {
   const out: Record<string, number> = {
     health: stats.health,
-    stamina: stats.stamina,
+    mana: stats.mana,
     total_max_health: stats.total_max_health,
-    total_max_stamina: stats.total_max_stamina,
+    total_max_mana: stats.total_max_mana,
   };
-  for (const key of ["level", "stat_damage", "stat_healing", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance", "absorbtion"]) {
+  for (const key of ["level", "stat_damage", "stat_healing", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance", "stat_resilience", "absorbtion"]) {
     if (stats[key] !== undefined) out[key] = stats[key];
   }
   return out;

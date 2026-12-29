@@ -1,3 +1,5 @@
+import { matchIdOf } from "./battlegrounds/sides";
+import { byName } from "../modules/lookup";
 import log from "../modules/logger";
 import { getSpriteUrl } from "../modules/spriteSheetManager";
 import assetCache from "../services/assetCache";
@@ -27,7 +29,7 @@ const notify = (who: any, message: string) => send(who, packetManager.notify({ m
 /** What the window shows: every tree of the character's class, the build it has of each and the points for one. */
 export async function talentView(who: any) {
   const all = ((await assetCache.get("spells")) as SpellData[] | null) || [];
-  const named = (name: unknown) => all.find((s) => s.name === name);
+  const named = (name: unknown) => byName(all, String(name));
   const shown = (o: TalentOption) => {
     const taught = named(o.spells[0]?.spell);
     // Without an icon of its own: that of the spell it teaches or is about.
@@ -57,7 +59,7 @@ export async function sendTalents(who: any): Promise<void> {
 export function talentRefusal(who: any, now: number = Date.now()): string | null {
   if (who.isDead || who.isGhost) return "You cannot do that while dead.";
   if (who.combat) return "You cannot do that in combat.";
-  if (isCopyKey(String(who.location?.map ?? ""))) return "You cannot do that in a dungeon or raid.";
+  if (isCopyKey(String(who.location?.map ?? ""))) return matchIdOf(who.username) ? "You cannot do that in a battleground." : "You cannot do that in a dungeon or raid.";
   if ((who.stunnedUntil ?? 0) > now) return "You cannot do that while stunned.";
   if (who.casting) return "You are already casting.";
   return null;

@@ -10,7 +10,7 @@ export const SNAPSHOT_TTL_MS = 600_000;
 
 export const snapshotKey = (username: string) => `cells:snap:${username.toLowerCase()}`;
 
-export interface SnapshotStats { health: number; max_health: number; stamina: number; max_stamina: number }
+export interface SnapshotStats { health: number; max_health: number; mana: number; max_mana: number }
 
 export interface SavedSnapshot {
   epoch: number;
@@ -25,7 +25,7 @@ export interface SavedSnapshot {
 }
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
-const STAT_FIELDS = ["health", "max_health", "stamina", "max_stamina"] as const;
+const STAT_FIELDS = ["health", "max_health", "mana", "max_mana"] as const;
 
 /** The directions a player can face (the movement and editor code's eight). */
 export const SNAPSHOT_DIRECTIONS: ReadonlySet<string> = new Set(["down", "up", "left", "right", "downleft", "downright", "upleft", "upright"]);
@@ -62,7 +62,7 @@ function inside(map: SnapshotMap | undefined, x: number, y: number): boolean {
 
 function statsOf(stats: any): SnapshotStats | null {
   if (!stats || !STAT_FIELDS.every((field) => finite(stats[field]))) return null;
-  return { health: stats.health, max_health: stats.max_health, stamina: stats.stamina, max_stamina: stats.max_stamina };
+  return { health: stats.health, max_health: stats.max_health, mana: stats.mana, max_mana: stats.max_mana };
 }
 
 /** The snapshot of a player this node owns now, or null (no owner epoch, a handoff under way, no point). */

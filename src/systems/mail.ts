@@ -288,7 +288,7 @@ async function settle(what: string, work: () => Promise<string>): Promise<MailAn
   }
 }
 
-const isCharacter = async (name: string): Promise<boolean> => (await characterIdOf(lower(name))) !== null;
+const isCharacter = async (name: string): Promise<boolean> => (await characterIdOf(lower(name), true)) !== null;
 
 /** Text a player wrote, without control characters (a body keeps its line breaks). */
 const cleaned = (text: unknown, lines: boolean) =>

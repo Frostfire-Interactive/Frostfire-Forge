@@ -14,6 +14,7 @@ const combatRolls = await import("../systems/creatures/combat");
 const { CreatureCombatSystem, UNREACHABLE_DROP_MS, meleeRangePx } = await import("../systems/creatures/engine");
 const { CreatureRegistry } = await import("../systems/creatures/registry");
 const { NavGrid, FOOT_H } = await import("../systems/creatures/navgrid");
+const { copyKey } = await import("../systems/dungeons/copykey");
 const { normalizeTemplate, normalizeSpawn } = await import("../systems/creatures/repository");
 const { CreatureFlags, chaseSpeedOf, yards } = await import("../systems/creatures/constants");
 const { createAuras } = await import("../systems/creatures/auras");
@@ -596,6 +597,49 @@ describe("creature combat engine", () => {
     expect(c.state).toBe("evading");
   });
 
+  test("what a player left before they died starts no fight, so a boss that let go stays home", () => {
+    const { registry, system, addPlayer } = setup();
+    const c = makeCreature(1, tile(10, 10).x, tile(10, 10).y);
+    registry.add(c);
+    const a = addPlayer("a", tile(11, 10));
+    let hits = 0;
+    const burn = (laidAt: number, now: number) => system.lingering(c, "a", laidAt, () => { hits++; system.damageCreature(c, "a", 5, now); });
+    burn(0, 50);
+    expect(c.state).toBe("combat");
+    system.unitGone("a", 100);
+    // Back on their feet, far off.
+    a.x = tile(55, 10).x;
+    run(system, c, 100, 2000);
+    expect(c.state).toBe("idle");
+    burn(0, 2100);
+    expect([c.state, hits, c.combat.threat.has("a")]).toEqual(["idle", 1, false]);
+    // What they lay down after they came back pulls it as ever.
+    burn(2200, 2300);
+    expect([c.state, hits, c.combat.threat.has("a")]).toEqual(["combat", 2, true]);
+  });
+
+  test("what a dead player left still hurts a creature others fight, but it does not go after them", () => {
+    const { registry, system, addPlayer } = setup();
+    const c = makeCreature(1, tile(10, 10).x, tile(10, 10).y, { health: 1000, maxHealth: 1000 });
+    registry.add(c);
+    addPlayer("a", tile(11, 10));
+    addPlayer("b", tile(11, 11));
+    system.damageCreature(c, "a", 10, 0);
+    system.damageCreature(c, "b", 1, 0);
+    auraOps.applyDot(c.auras, "poison", "a", { type: "dot", value: 5, duration: 10, interval: 1 } as any, 0);
+    system.unitGone("a", 100);
+    const before = c.health;
+    system.lingering(c, "a", 0, () => system.damageCreature(c, "a", 5, 150));
+    expect([c.health, c.combat.threat.has("a")]).toEqual([before - 5, false]);
+    run(system, c, 200, 2100);
+    expect(c.health).toBeLessThan(before - 5);
+    expect([c.combat.threat.has("a"), c.combat.threat.has("b")]).toEqual([false, true]);
+    // Hitting it again themselves, they are in the fight, and what they left does not take them out of it.
+    system.damageCreature(c, "a", 1, 2200);
+    system.lingering(c, "a", 0, () => system.damageCreature(c, "a", 5, 2250));
+    expect(c.combat.threat.has("a")).toBe(true);
+  });
+
   test("ranged spells land after projectile flight, scaled by distance and capped", () => {
     const { registry, system, addPlayer, events, spells, abilities } = setup();
     const c = makeCreature(1, tile(10, 10).x, tile(10, 10).y);
@@ -888,6 +932,22 @@ describe("social aggro and tapping", () => {
     expect(buddy.state).toBe("combat");
     expect(buddy.combat.threat.has("p")).toBe(true);
     expect(beast.state).not.toBe("combat");
+    expect(far.state).not.toBe("combat");
+  });
+
+  test("in a dungeon a group of different kinds joins as a whole, and others stay where they are", () => {
+    const { registry, system, addPlayer } = setup({ stance: "neutral", assist_radius: 10, creature_type: "humanoid" }, undefined, {
+      2: { stance: "aggressive", creature_type: "beast" },
+      3: { stance: "passive", creature_type: "critter" },
+    });
+    const map = copyKey("dungeon_raid_test", "1"), at = (id: number, x: number, templateId = 1) => makeCreature(id, tile(x, 10).x, tile(x, 10).y, { templateId, map });
+    const puller = at(1, 10), beast = at(2, 12, 2), critter = at(3, 11, 3), far = at(4, 30, 2);
+    for (const c of [puller, beast, critter, far]) registry.add(c);
+    addPlayer("p", tile(9, 10), { map });
+    system.damageCreature(puller, "p", 5, 0);
+    expect(beast.state).toBe("combat");
+    expect(beast.combat.threat.has("p")).toBe(true);
+    expect(critter.state).not.toBe("combat");
     expect(far.state).not.toBe("combat");
   });
 

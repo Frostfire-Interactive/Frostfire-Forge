@@ -41,9 +41,9 @@ function helperCode(): string {
 const NAMES = [
   "filterPlayersByDistance", "playerCache", "layerManager", "mirrorPlayers", "mirrorsNearPoint", "playerLayer", "parsePos",
   "sendPlayerHit", "setPlayerCombat", "broadcastStatsUpdateToAOI", "findPlayersWithTargetInAOI", "sendPacketBestEffort",
-  "packetManager", "listener", "Events", "player", "PVP_BODY", "areaSpellHarms", "refusalOf", "spellEffects",
+  "packetManager", "listener", "Events", "player", "PVP_BODY", "pvpEnabled", "areaSpellHarms", "refusalOf", "spellEffects",
   "handlePlayerDeath", "recordAttack", "sendStatsToPartyMembers", "cancelEffect", "hasName",
-  "takeHit", "blowFrom", "endPlayerStates", "endedStates", "stateOfPlayer",
+  "takeHit", "restoredOf", "blowFrom", "endPlayerStates", "endedStates", "stateOfPlayer",
 ];
 const compiled: (given: Row) => any = new Function(`"use strict";\n${transpiler.transformSync(
   `function make({ ${NAMES.join(", ")} }: any) { ${helperCode()}\nreturn { withMirrors, remoteHit, hitRemotePlayer, applyRemotePlayerHit }; }`,
@@ -107,6 +107,7 @@ const helpers = () => compiled({
   Events,
   player: { isInPvPZone: () => false },
   PVP_BODY: {},
+  pvpEnabled: () => true,
   areaSpellHarms: async () => harmAllowed,
   refusalOf,
   spellEffects: {
@@ -125,6 +126,7 @@ const helpers = () => compiled({
   cancelEffect: () => {},
   hasName,
   blowFrom: (caster: any) => ({ id: String(caster.id), at: null }),
+  restoredOf: (healing: number, missing: number) => Math.max(0, Math.min(healing, missing)),
   takeHit: (_target: any, amount: number) => {
     const absorbed = amount > 0 ? Math.min(barrier, amount) : 0;
     return { damage: amount, absorbed, toHealth: amount - absorbed };

@@ -3,15 +3,16 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isCopyKey } from "../systems/dungeons/copykey";
 import { releasePlan } from "../systems/dungeons/rules";
+import { revivePlayer } from "../socket/revive";
 
 // The RELEASE_SPIRIT case of socket/handlers/death.ts, run as a function of the names it uses (the handler imports receiver.ts).
 const death = readFileSync(join(import.meta.dir, "..", "socket", "handlers", "death.ts"), "utf8");
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 const names = [
-  "type", "currentPlayer", "isCopyKey", "copyEntrance", "log", "releasePlan", "forceStopPlayerMovement", "player", "playerCache",
+  "type", "currentPlayer", "isCopyKey", "copyRespawn", "log", "releasePlan", "forceStopPlayerMovement", "player", "playerCache",
   "bumpStateRevision", "packetManager", "filterPlayersByMap", "sendPacket", "relayToMirrorViewers", "spellEffects",
   "sendStatsToPartyMembers", "listener", "Events", "placePlayer", "sendToPortal", "findGraveyardSpawn", "resyncNpcChunks",
-  "stateRevision", "GHOST_TELEPORT_DELAY_MS", "setTimeout",
+  "stateRevision", "battleGraveyard", "reviveWhole", "GHOST_TELEPORT_DELAY_MS", "setTimeout",
 ];
 
 function releaseCase(): (given: Record<string, unknown>) => Promise<void> {
@@ -30,13 +31,13 @@ function setup(over: Record<string, unknown> = {}) {
   const currentPlayer: any = {
     id: "s1", username: "ann", isDead: true, isGhost: false, corpse, wt: {},
     location: { map: "crypt~a", position: { x: 3, y: 4, direction: "down" } },
-    stats: { health: 0, stamina: 0, total_max_health: 100, total_max_stamina: 50 },
+    stats: { health: 0, mana: 0, total_max_health: 100, total_max_mana: 50 },
   };
   /** What waits for the client's release to have played, and how long. */
   const waiting: Array<{ run: () => Promise<void>; ms: number }> = [];
   const given: Record<string, unknown> = {
     type: "RELEASE_SPIRIT", currentPlayer, isCopyKey, releasePlan,
-    copyEntrance: async () => ({ x: 10, y: 20 }),
+    copyRespawn: async () => ({ x: 10, y: 20 }),
     log: { error: (m: string) => calls.push(`error ${m}`), warn: (m: string) => calls.push(`warn ${m}`) },
     forceStopPlayerMovement: async () => { calls.push("stop"); },
     player: { synchronizeStats: async () => null, setDeadState: async (_u: string, state: number) => { calls.push(`dead state ${state}`); } },
@@ -55,6 +56,18 @@ function setup(over: Record<string, unknown> = {}) {
     sendToPortal: async () => { calls.push("portal"); },
     findGraveyardSpawn: () => ({ x: 0, y: 0 }),
     resyncNpcChunks: async () => {},
+    // socket/wholerevive.ts, over what the test gives
+    battleGraveyard: () => null,
+    reviveWhole: (p: any) => {
+      const on = given as any;
+      return revivePlayer(p, {
+        clearSickness: () => {}, keep: (one) => on.playerCache.set(one.id, one), bumpStateRevision: on.bumpStateRevision, viewersOn: on.filterPlayersByMap, send: on.sendPacket,
+        synchronizeStats: (username) => on.player.synchronizeStats(username).catch((e: any) => { on.log.warn(`Stats of ${username} could not be read on release: ${e?.message || e}`); return null; }),
+        setDeadState: (username) => on.player.setDeadState(username, 0, null), ghostPacket: on.packetManager.playerGhost, revivePacket: on.packetManager.revive,
+        relay: on.relayToMirrorViewers, broadcastEffects: on.spellEffects.broadcastEffectsUpdate, sendPartyStats: on.sendStatsToPartyMembers,
+        revived: (one) => on.listener.emit(on.Events.PLAYER_REVIVED, { player: one }),
+      });
+    },
     stateRevision: () => 1,
     GHOST_TELEPORT_DELAY_MS: 3000,
     ...over,

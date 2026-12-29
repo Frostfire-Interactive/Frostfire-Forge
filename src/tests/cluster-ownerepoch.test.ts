@@ -94,7 +94,7 @@ afterEach(() => {
   alone.length = 0;
 });
 
-const stats = { health: 7, max_health: 10, stamina: 5, max_stamina: 10 } as any;
+const stats = { health: 7, max_health: 10, mana: 5, max_mana: 10 } as any;
 const here = { map: "main", position: { x: 10, y: 20, direction: "down" } } as any;
 
 test("a claim raises the owner epoch", async () => {

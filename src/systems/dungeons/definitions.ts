@@ -2,7 +2,9 @@ import query from "../../controllers/sqldatabase";
 import log from "../../modules/logger";
 import { tableCache } from "../../services/datacache";
 import { DEFAULT_MULTIPLIERS, PORTAL_COLOR_PATTERN, type DungeonDef, type DungeonSize } from "./types";
-import { isCopyKey, templateOf } from "./copykey";
+import { bareName, isCopyKey, templateOf } from "./copykey";
+import { copyBook } from "./copybook";
+import { MODE_LABELS, modeOf, parseModes } from "./modes";
 
 const SIZES: DungeonSize[] = [5, 10, 20];
 
@@ -41,6 +43,7 @@ function toDef(row: any): DungeonDef {
         entranceY: Number(row.entrance_y ?? row.entranceY) || 0,
         enabled: row.enabled === true || Number(row.enabled) === 1,
         portalColor: typeof row.portal_color === "string" && PORTAL_COLOR_PATTERN.test(row.portal_color) ? row.portal_color.toLowerCase() : null,
+        modes: parseModes(row.modes),
     };
 }
 
@@ -58,9 +61,8 @@ const rows = tableCache<DungeonDef>("dungeons", async () => {
 });
 
 export const dungeonDefs = {
-    async all(): Promise<DungeonDef[]> {
-        return (await rows.all()).sort((a, b) => a.name.localeCompare(b.name));
-    },
+    /** Every dungeon, by name. The same list for everyone until one is changed: only to be read. */
+    all: rows.view((list) => [...list].sort((a, b) => a.name.localeCompare(b.name))),
     async get(id: number): Promise<DungeonDef | null> {
         const wanted = Number(id);
         if (!Number.isInteger(wanted)) return null;
@@ -73,8 +75,8 @@ export const dungeonDefs = {
     },
     /** Insert (id null) or update, then the cache. Returns the id. */
     async save(def: Omit<DungeonDef, "id"> & { id: number | null }): Promise<number> {
-        const columns = ["name", "map", "type", "sizes", "multipliers", "entrance_x", "entrance_y", "enabled", "portal_color"];
-        const values = [def.name, def.map, def.type, [...def.sizes].sort((a, b) => a - b).join(","), JSON.stringify(def.multipliers), def.entranceX, def.entranceY, def.enabled ? 1 : 0, def.portalColor ?? null];
+        const columns = ["name", "map", "type", "sizes", "multipliers", "entrance_x", "entrance_y", "enabled", "portal_color", "modes"];
+        const values = [def.name, def.map, def.type, [...def.sizes].sort((a, b) => a - b).join(","), JSON.stringify(def.multipliers), def.entranceX, def.entranceY, def.enabled ? 1 : 0, def.portalColor ?? null, JSON.stringify(parseModes(def.modes))];
         let id = def.id;
         try {
             if (id !== null) {
@@ -112,7 +114,11 @@ export const dungeonDefs = {
     },
 };
 
-/** The name a dungeon goes by, for a player in a copy of its map; null on any other map. */
+/** The name a dungeon goes by, with its difficulty when that is not normal, for a player in a copy of its map; null on any other map. */
 export async function dungeonTitle(map: string): Promise<string | null> {
-    return isCopyKey(map) ? (await dungeonDefs.byMap(map))?.name || null : null;
+    const name = isCopyKey(map) ? (await dungeonDefs.byMap(map))?.name : null;
+    if (!name) return null;
+    const copy = await copyBook().get(bareName(map));
+    const mode = copy ? modeOf(copy) : "normal";
+    return mode === "normal" ? name : `${name} (${MODE_LABELS[mode]})`;
 }

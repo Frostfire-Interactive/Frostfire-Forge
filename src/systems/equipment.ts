@@ -1,4 +1,5 @@
 import query from "../controllers/sqldatabase";
+import { byAnyCase } from "../modules/lookup";
 import assetCache from "../services/assetCache";
 import type { Batch } from "../services/batch";
 import { rowCache, turns } from "../services/datacache";
@@ -60,8 +61,8 @@ const equipment = {
         try {
             const equipmentItems = await assetCache.get("items") as Item[];
             if (item) {
-                const itemObj = equipmentItems.find((i) => i.name.toLowerCase() === item.toLowerCase() && i.equipment_slot?.toLowerCase() === slot.toLowerCase());
-                if (!itemObj) {
+                const itemObj = byAnyCase(equipmentItems, item) as Item | undefined;
+                if (itemObj?.equipment_slot?.toLowerCase() !== slot.toLowerCase()) {
                     log.error(`Item ${item} cannot be equipped in slot ${slot} for user ${username}`);
                     return false;
                 }

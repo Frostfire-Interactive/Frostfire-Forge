@@ -1,4 +1,5 @@
 import assetCache from "../services/assetCache";
+import { byAnyCase } from "../modules/lookup";
 import classes from "./classes";
 import { asShown, castable, ranksDown } from "./spellranks";
 import subclasses from "./subclasses";
@@ -52,14 +53,14 @@ async function isHelper(list: readonly SpellData[], asked: SpellData): Promise<b
 /** Whether a spell is one that nobody can learn. */
 export async function isNobodys(name: unknown): Promise<boolean> {
   const list = ((await assetCache.get("spells")) as SpellData[] | null) ?? [];
-  const asked = list.find((s) => key(s.name) === key(name));
+  const asked = byAnyCase(list, key(name));
   return !!asked && isHelper(list, asked);
 }
 
 /** The spell of a name as the caster has it: the rank they know, or their rank of a helper spell. Null for one they could learn and did not. */
 export async function heldSpell(caster: any, name: unknown): Promise<SpellData | null> {
   const list = ((await assetCache.get("spells")) as SpellData[] | null) ?? [];
-  const asked = list.find((s) => key(s.name) === key(name));
+  const asked = byAnyCase(list, key(name));
   if (!asked) return null;
   const known = castable(list, asked, caster.learnedSpells);
   if (known) return asShown(list, known.spell);
@@ -71,5 +72,5 @@ export async function anySpell(caster: any, name: unknown): Promise<SpellData | 
   const held = await heldSpell(caster, name);
   if (held) return held;
   const list = ((await assetCache.get("spells")) as SpellData[] | null) ?? [];
-  return list.find((s) => key(s.name) === key(name)) ?? null;
+  return byAnyCase(list, key(name)) ?? null;
 }

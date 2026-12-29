@@ -99,6 +99,19 @@ const choices = rowCache<CharacterChoice>("character_class", async (username) =>
   return row ? { classId: number(row.class_id), subclassId: number(row.subclass_id), given: Number(row.subclass_given) === 1 } : null;
 }, { perPlayer: true });
 
+/** The hotbar a character left each subclass with, by the subclass's id. */
+const hotbars = rowCache<Record<string, string | null>>("subclass_hotbars", async (username) => {
+  const id = ready ? await characterIdOf(String(username)) : null;
+  if (id === null) return null;
+  const found = ((await query("SELECT subclass_id, hotbar_config FROM subclass_hotbars WHERE character_id = ?", [id])) as any[]) || [];
+  return Object.fromEntries(found.map((row) => [String(row.subclass_id), row.hotbar_config ?? null]));
+}, { perPlayer: true });
+
+/** The hotbar `username` left the subclass with, or null. */
+export const hotbarLeft = async (username: string, subclassId: number): Promise<string | null> => (await hotbars.get(username))?.[String(subclassId)] ?? null;
+/** After it was written: `username` left the subclass with this hotbar. */
+export const keepHotbarLeft = (username: string, subclassId: number, hotbar: string | null): Promise<void> => hotbars.patch(username, { [String(subclassId)]: hotbar });
+
 const COLUMNS = ["class_id", "name", "role", "description", "passive_name", "passive_text", "passives", "resource", "spells", "look", "look_style", "talents"] as const;
 
 export async function ensureSubclassSchema(): Promise<boolean> {
@@ -133,7 +146,9 @@ const subclasses = {
   async get(id: unknown): Promise<Subclass | null> {
     const wanted = Number(id);
     if (id === null || id === undefined || !Number.isInteger(wanted)) return null;
-    return (await subclasses.list()).find((s) => s.id === wanted) ?? null;
+    const one = ready ? await rows.find((s) => s.id === wanted) : null;
+    if (one) held.set(wanted, one);
+    return one;
   },
   async of(classId: unknown): Promise<Subclass[]> {
     if (classId === null || classId === undefined) return [];

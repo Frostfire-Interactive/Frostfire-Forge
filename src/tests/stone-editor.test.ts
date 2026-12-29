@@ -68,14 +68,14 @@ describe("maps", () => {
 });
 
 describe("permission", () => {
-    test("tools.dungeon_editor opens the stone, portal and dungeon editors; tools.portal_editor alone opens nothing", async () => {
+    test("tools.dungeon_editor opens the stone, portal and instance editors; tools.portal_editor alone opens nothing", async () => {
         const builder = { username: "b", location: { map: "town.json", position: { x: 1, y: 2 } } };
         held = "tools.portal_editor";
         const s: any = await handleStoneEditorPacket(builder, "SUMMON_STONE_EDITOR_LIST", {});
         const p: any = await handlePortalEditorPacket(builder, "PORTAL_EDITOR_LIST", {});
         expect(s.errors).toEqual([DENIED]);
         expect(p.errors).toEqual([DENIED]);
-        expect(DENIED).toBe("You don't have permission to use the dungeon tool.");
+        expect(DENIED).toBe("You don't have permission to use the instance editor.");
         held = "tools.dungeon_editor";
         expect(((await handleStoneEditorPacket(builder, "SUMMON_STONE_EDITOR_LIST", {})) as any).kind).toBe("data");
         expect(((await handlePortalEditorPacket(builder, "PORTAL_EDITOR_LIST", {})) as any).kind).toBe("data");

@@ -4,12 +4,14 @@ import { join } from "node:path";
 import { COPY_EDITOR_NOTICE, COPY_EDITOR_REFUSED, dueStranded, editorRefusedInCopy, releasePlan, strandedSince } from "../systems/dungeons/rules";
 import { memoryCopyBook } from "../systems/dungeons/copybook";
 import {
+    enterFrom, LFG_REFUSALS,
     PORTAL_COMBAT_NOTICE, PORTAL_FAILED_NOTICE, SIZE_CHOICE_MS, copyKilled, dungeonTick, leaveCopy, loginSpot, pickSize, portalCrossing, portalStep,
     type LeaveDeps, type PortalDeps, type TickDeps, type TickInside,
 } from "../systems/dungeons/glue";
 import type { EntryRequest, EntryResult } from "../systems/dungeons/entry";
 import type { CopyRecord, DungeonPortalObject } from "../systems/dungeons/types";
 import { WARP_COOLDOWN_MS } from "../systems/warpcooldown";
+import { respawnSpot } from "../systems/dungeons/respawn";
 
 const record = (over: Partial<CopyRecord> = {}): CopyRecord => ({
     key: "crypt~a", dungeonId: 1, size: 5, entered: ["ann"], nodeId: null, openedAt: 0, bossTotal: 1, cleared: false, emptySince: null, ...over,
@@ -65,6 +67,34 @@ function portalSetup(results: EntryResult[]) {
     return { deps, calls, requests, tick: (ms: number) => { clock += ms; } };
 }
 
+describe("enterFrom", () => {
+    const at = { inside: false, battle: false };
+    const walker = (over: object = {}): any => ({ username: "ann", location: { map: "town.json", position: { x: 40.4, y: 60.6 } }, ...over });
+
+    test("a player is taken into their group's instance from where they stand, and the way out leads back there", async () => {
+        const { deps, calls, requests } = portalSetup([{ kind: "enter", copy: record({ size: 20 }), paid: true }]);
+        deps.madeFor = async () => ({ mode: "normal", size: 20 });
+        expect(await enterFrom({ ...deps, outside: async () => ({ map: "road", x: 1, y: 2 }) }, walker(), 1, at)).toBe(true);
+        expect(requests).toEqual([{ username: "ann", party: ["ann", "bob"], leader: "ann", dungeonId: 1, size: 20, mode: "normal", made: true }]);
+        expect(calls.filter((call) => /^(portal|into)/.test(call))).toEqual(["portal ann town 40 61", "into crypt~a 10 7"]);
+    });
+
+    test("one who is in another dungeon comes back to its door", async () => {
+        const { deps, calls } = portalSetup([{ kind: "enter", copy: record(), paid: true }]);
+        await enterFrom({ ...deps, outside: async () => ({ map: "road", x: 1, y: 2 }) }, walker({ location: { map: "cave~b", position: { x: 5, y: 5 } } }), 1, at);
+        expect(calls).toContain("portal ann road 1 2");
+    });
+
+    test("the dead, those in combat or in a battle, and those who are inside already stay where they are", async () => {
+        const { deps, calls, requests } = portalSetup([]), all = { ...deps, outside: async () => ({ map: "road", x: 1, y: 2 }) };
+        for (const [p, where] of [[walker({ isDead: true }), at], [walker({ combat: true }), at], [walker(), { inside: false, battle: true }], [walker(), { inside: true, battle: false }]] as const) {
+            expect(await enterFrom(all, p, 1, where)).toBe(false);
+        }
+        expect(calls).toEqual([`notify ${LFG_REFUSALS.dead}`, `notify ${LFG_REFUSALS.combat}`, `notify ${LFG_REFUSALS.battle}`]);
+        expect(requests).toEqual([]);
+    });
+});
+
 describe("portalStep", () => {
     test("dead, ghost and in-combat players are refused like warps; one in combat is told why", async () => {
         const { deps, calls } = portalSetup([]);
@@ -118,7 +148,7 @@ describe("portalStep", () => {
         const copy = record();
         const { deps, calls, requests } = portalSetup([{ kind: "enter", copy, paid: true }]);
         expect(await portalStep(deps, { username: "ann" }, "town.json", [portal], outside, inside)).toBe(true);
-        expect(requests).toEqual([{ username: "ann", party: ["ann", "bob"], leader: "ann", dungeonId: 1, size: undefined }]);
+        expect(requests).toEqual([{ username: "ann", party: ["ann", "bob"], leader: "ann", dungeonId: 1, size: undefined, mode: undefined, made: false }]);
         expect(calls).toEqual(["stop", "portal ann town 110 156", "cooldown ann", "into crypt~a 10 7"]);
     });
 
@@ -159,7 +189,7 @@ describe("portalStep", () => {
 
         tick(SIZE_CHOICE_MS - 1);
         expect(await pickSize(deps, p, { authorization: "tok", size: 10 })).toBe(true);
-        expect(requests[1]).toEqual({ username: "ann", party: ["ann", "bob"], leader: "ann", dungeonId: 1, size: 10 });
+        expect(requests[1]).toEqual({ username: "ann", party: ["ann", "bob"], leader: "ann", dungeonId: 1, size: 10, mode: undefined, made: false });
         expect(calls.slice(2)).toEqual(["portal ann town 110 156", "cooldown ann", "into crypt~a 10 7"]);
         expect(p._dungeonChoice).toBeUndefined();
         expect(await pickSize(deps, p, { authorization: "tok", size: 10 })).toBe(false);
@@ -544,6 +574,33 @@ describe("copyKilled", () => {
         expect(await copyKilled(none.deps, "crypt", "boss")).toBe(false);
         expect(none.dropped).toEqual([]);
         expect((await none.book.get("crypt~b"))!.cleared).toBe(false);
+    });
+});
+
+describe("where the dead come back", () => {
+    const killed = (book: ReturnType<typeof memoryCopyBook>, living: number, at: { x: number; y: number } | null, rank = "boss") =>
+        copyKilled({ book, livingBosses: () => living, dropChests: () => {}, openWaysOut: async () => {}, respawn: async () => at }, "crypt~a.json", rank);
+
+    test("each boss that falls moves it, the last one as well; other creatures, and a boss with no free place, do not", async () => {
+        const book = memoryCopyBook();
+        await book.put(record({ bossTotal: 2 }));
+        const at = async () => (await book.get("crypt~a"))!.respawn;
+        await killed(book, 2, { x: 1, y: 1 }, "elite");
+        expect(await at()).toBeUndefined();
+        await killed(book, 1, { x: 300, y: 400 });
+        expect(await at()).toEqual({ x: 300, y: 400 });
+        await killed(book, 1, null);
+        expect(await at()).toEqual({ x: 300, y: 400 });
+        expect(await killed(book, 0, { x: 700, y: 800 })).toBe(true);
+        expect(await book.get("crypt~a")).toMatchObject({ respawn: { x: 700, y: 800 }, cleared: true });
+    });
+
+    test("a player stands where the boss fell, beside it when that is blocked, else where the boss stood", async () => {
+        const home = { x: 1000, y: 1000 };
+        expect(await respawnSpot({ x: 100.4, y: 50 }, home, async () => true)).toEqual({ x: 100, y: 50 });
+        expect(await respawnSpot({ x: 100, y: 50 }, home, async (s) => s.x >= 130)).toEqual({ x: 132, y: 50 });
+        expect(await respawnSpot({ x: 100, y: 50 }, home, async (s) => s.x > 900)).toEqual(home);
+        expect(await respawnSpot({ x: 100, y: 50 }, null, async () => false)).toBeNull();
     });
 });
 

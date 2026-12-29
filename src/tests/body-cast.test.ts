@@ -92,13 +92,13 @@ beforeEach(async () => {
   db.run("CREATE TABLE inventory (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL DEFAULT 1, equipped INTEGER NOT NULL DEFAULT 0)");
   db.run("CREATE TABLE equipment (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, weapon TEXT DEFAULT NULL)");
   db.run("CREATE TABLE bags (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, slot_1 TEXT DEFAULT NULL, slot_2 TEXT DEFAULT NULL, slot_3 TEXT DEFAULT NULL, slot_4 TEXT DEFAULT NULL)");
-  db.run("CREATE TABLE stats (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, health INTEGER, max_health INTEGER, stamina INTEGER, max_stamina INTEGER, xp INTEGER, max_xp INTEGER, level INTEGER)");
+  db.run("CREATE TABLE stats (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, health INTEGER, max_health INTEGER, mana INTEGER, max_mana INTEGER, xp INTEGER, max_xp INTEGER, level INTEGER)");
   await ensureInventoryBoundColumn();
   await ensureCraftingSchema();
   for (const sql of ACTIVITY_TABLES.sqlite) db.run(sql);
   db.run("INSERT INTO professions (id, name, ranks, gains) VALUES (1, 'Skinning', ?, ?)", [JSON.stringify(DEFAULT_RANKS), JSON.stringify(DEFAULT_GAINS)]);
   for (const name of ["hero", "rita"]) {
-    db.run("INSERT INTO stats (username, health, max_health, stamina, max_stamina, xp, max_xp, level) VALUES (?, 50, 100, 50, 100, 0, 100, 5)", [name]);
+    db.run("INSERT INTO stats (username, health, max_health, mana, max_mana, xp, max_xp, level) VALUES (?, 50, 100, 50, 100, 0, 100, 5)", [name]);
     db.run("INSERT INTO equipment (username, weapon) VALUES (?, 'Knife')", [name]);
     db.run("INSERT INTO character_professions (username, profession_id, skill, ranks_trained) VALUES (?, 1, 1, 1)", [name]);
     give(name, "Knife", 1, 1);

@@ -14,9 +14,9 @@ function baseStats() {
     health: 1000,
     max_health: 1000,
     total_max_health: 1000,
-    stamina: 500,
-    max_stamina: 500,
-    total_max_stamina: 500,
+    mana: 500,
+    max_mana: 500,
+    total_max_mana: 500,
     stat_damage: 100,
     stat_armor: 50,
     stat_critical_chance: 20,
@@ -28,7 +28,7 @@ function baseStats() {
 test("sickness cuts max HP by 20% and other stats by 10%", () => {
   const stats = resurrection.applySicknessToStats(baseStats());
   expect(stats.total_max_health).toBe(800);
-  expect(stats.total_max_stamina).toBe(450);
+  expect(stats.total_max_mana).toBe(450);
   expect(stats.stat_damage).toBe(90);
   expect(stats.stat_armor).toBe(45);
   expect(stats.stat_critical_chance).toBe(18);
@@ -36,7 +36,7 @@ test("sickness cuts max HP by 20% and other stats by 10%", () => {
   expect(stats.stat_avoidance).toBe(9);
   // Current values clamp into the reduced maximums.
   expect(stats.health).toBe(800);
-  expect(stats.stamina).toBe(450);
+  expect(stats.mana).toBe(450);
 });
 
 test("isSick follows the wall clock", () => {

@@ -1,4 +1,5 @@
 import assetCache from "../services/assetCache";
+import { byName } from "../modules/lookup";
 import layerManager from "../services/layermanager";
 import playerCache from "../services/playermanager";
 import { listener } from "../modules/event_bus";
@@ -14,12 +15,12 @@ import { addEcho, copyDot, dotLeft, dotsBy, dropDot, holdDots } from "../systems
 import "./losetarget";
 import { Events, setPlayerCombat } from "../systems/events";
 import { areaOf, closedIn, findZoneById, getZonesOnMap, inZone, removeZone, setPassHandler, setSeekHandler, setTrapHandler, spanOf, spawnZone, type GroundAoeZone } from "../systems/groundaoe";
-import { healPlayer, misses, refuses, takeHit, type HitFrom } from "../systems/hits";
+import { healPlayer, misses, refuses, restoredOf, takeHit, type HitFrom } from "../systems/hits";
 import { anySpell, heldSpell, isNobodys } from "../systems/helperspells";
 import { cleanse, cleanseFirst, giveModifier, giveReadied, type TakenOff } from "../systems/modifiereffects";
 import { addCarried, addReadied, armorOf, carriedBy, endModifier, modifierFlag, type Carried, type ModifierInstance } from "../systems/modifiers";
 import player from "../systems/player";
-import { areaSpellHarms, PVP_BODY, type PvpAllowed } from "../systems/pvpzone";
+import { areaSpellHarms, PVP_BODY, pvpEnabled, type PvpAllowed } from "../systems/pvpzone";
 import { gainResource } from "../systems/resources";
 import { applyBarrier, cancelEffect, dropDebuff, getVanishedEffectId, applySpellEffects, broadcastEffectsUpdate, setOnBarrierBroken } from "../systems/spelleffects";
 import { tieCreature } from "../systems/spellextras";
@@ -391,7 +392,7 @@ const showStats = (caster: any) => (p: any) =>
 // A shield that damage used up: the next cast of who had it is faster, or the enemies near them are slowed.
 setOnBarrierBroken(async (player, { spell, breaks }) => {
   if (player.isDead || player.isGhost) return;
-  const made = ((await assetCache.get("spells")) as SpellData[] | null)?.find((s) => s.name === spell);
+  const made = byName((await assetCache.get("spells")) as SpellData[] | null, spell);
   await runBreaks(player, spell, made, breaks);
 });
 
@@ -545,7 +546,7 @@ export async function hitPlayer(caster: any, cast: SpellCast, target: any, remot
   target.stats.health = Math.min(Math.round(target.stats.health - taken.toHealth), target.stats.total_max_health);
   if (heals) await overheal(caster, target, spell, full);
   if (amount < 0) {
-    listener.emit(Events.PLAYER_HEALED, { caster, target, amount: -amount, source: spell.name } as any);
+    listener.emit(Events.PLAYER_HEALED, { caster, target, amount: -amount, restored: restoredOf(-amount, -amount - full), source: spell.name } as any);
     echoHeal(caster, target, -taken.damage);
   }
   listener.emit(Events.PLAYER_DAMAGED, { attacker: caster, target, damage: taken.damage, isCrit });
@@ -608,7 +609,7 @@ export async function playersReached(caster: any, x: number, y: number, radius: 
     const at = p.location?.position;
     if (!at || Math.hypot(at.x - x, at.y - y) > radius) continue;
     // A player held in a cutscene is out of harm's way, and nobody in a no-PvP zone is harmed, nor anyone while the caster is in one.
-    if (!helps && (isHeld(p) || !(await areaSpellHarms(caster.location.position, at, allowed)))) continue;
+    if (!helps && (isHeld(p) || !(await areaSpellHarms(caster.location.position, at, allowed, pvpEnabled(p.username))))) continue;
     out.push(p);
   }
   return out;

@@ -1,5 +1,6 @@
 import { canSpend, lockoutWaitMs, type Lockout } from "./lockout";
 import { isCopyKey } from "./copykey";
+import { modeLock, modeOf, modeOffers, type DungeonMode, type ModeCharacter } from "./modes";
 import type { CopyRecord, DungeonDef, DungeonPortalObject, DungeonSize, EntryDecision, PortalSpot } from "./types";
 
 export const EMPTY_CLOSE_MS = 300_000;
@@ -12,8 +13,17 @@ const newest = (copies: CopyRecord[]): CopyRecord | null =>
 export function decideEntry(input: {
     username: string; party: string[]; leader: string | null; def: DungeonDef;
     copies: CopyRecord[]; lockout: Lockout; now: number; size?: DungeonSize;
+    /** The difficulty picked, or the one the group was made for; asked for when absent and there is a choice. */
+    mode?: DungeonMode;
+    /** The group finder made the group, for a size and a difficulty: anyone of it may go in first. */
+    made?: boolean;
+    /** Level and clears of the player; without them only normal is open. */
+    who?: ModeCharacter;
 }): EntryDecision {
-    const { username, party, leader, def, copies, lockout, now, size } = input;
+    const { username, party, leader, def, lockout, now, size, mode } = input;
+    // A group made for a difficulty goes to a copy of that one, whatever its players have been in before.
+    const copies = mode === undefined ? input.copies : input.copies.filter((c) => modeOf(c) === mode);
+    const who = input.who ?? { level: 0 };
 
     // Names compare without case: parties store them lowercase.
     const me = username.toLowerCase();
@@ -34,6 +44,8 @@ export function decideEntry(input: {
 
     if (partyCopy) {
         if (partyCopy.entered.length >= partyCopy.size) return { kind: "refuse", reason: "copy_full" };
+        const lock = modeLock(def, modeOf(partyCopy), who);
+        if (lock) return { kind: "refuse", ...lock };
         if (!spendable) return noEntries();
         return { kind: "join", copy: partyCopy };
     }
@@ -41,18 +53,21 @@ export function decideEntry(input: {
     if (def.type === "dungeon" && party.length > DUNGEON_PARTY_LIMIT) {
         return { kind: "refuse", reason: "party_too_big", limit: DUNGEON_PARTY_LIMIT };
     }
-    if (def.type === "raid" && party.length > 0 && leader?.toLowerCase() !== me) {
+    if (def.type === "raid" && !input.made && party.length > 0 && leader?.toLowerCase() !== me) {
         return { kind: "refuse", reason: "leader_must_open" };
     }
 
-    let chosen: DungeonSize;
-    if (size !== undefined) chosen = size;
-    else if (def.sizes.length === 1) chosen = def.sizes[0]!;
-    else return { kind: "choose_size", sizes: def.sizes };
+    const modes = mode === undefined ? modeOffers(def, who) : [];
+    if (modes.length && party.length > 1 && leader?.toLowerCase() !== me) return { kind: "refuse", reason: "leader_picks_mode" };
+
+    const chosen = size ?? (def.sizes.length === 1 ? def.sizes[0]! : null);
+    if (chosen === null || modes.length) return { kind: "choose_size", sizes: def.sizes, ...(modes.length ? { modes } : {}) };
+    const lock = modeLock(def, mode ?? "normal", who);
+    if (lock) return { kind: "refuse", ...lock };
 
     if (party.length > chosen) return { kind: "refuse", reason: "party_too_big", limit: chosen };
     if (!spendable) return noEntries();
-    return { kind: "open", size: chosen };
+    return { kind: "open", size: chosen, ...(mode && mode !== "normal" ? { mode } : {}) };
 }
 
 export function refusalMessage(d: Extract<EntryDecision, { kind: "refuse" }>): string {
@@ -61,6 +76,9 @@ export function refusalMessage(d: Extract<EntryDecision, { kind: "refuse" }>): s
         case "copy_full": return "This dungeon is full.";
         case "party_too_big": return `Your group is too large for this dungeon (limit ${d.limit}).`;
         case "leader_must_open": return "Your party leader must open this raid.";
+        case "leader_picks_mode": return "Your party leader must go in first and choose the difficulty.";
+        case "mode_closed": return "This difficulty is closed.";
+        case "mode_level": return `You must be level ${d.level} for this difficulty.`;
         case "no_entries": return `You have used all 10 dungeon entries this hour. Next entry in ${Math.ceil((d.waitMs ?? 0) / 60000)} min.`;
     }
 }
@@ -71,12 +89,16 @@ export function closeDue(copy: CopyRecord, playersInside: number, now: number): 
     return copy.emptySince !== null && now - copy.emptySince >= EMPTY_CLOSE_MS;
 }
 
-/** Players with no one else in the copy in a party with them. A player alone in the copy is never stranded. */
-export function strandedPlayers(inside: Array<{ username: string; partyId: number | null }>): string[] {
-    if (inside.length <= 1) return [];
+/**
+ * Players with no one else in the copy in a party with them. A player alone in the copy is never stranded.
+ * An admin with no party member inside is a visitor: free to stay, and not counted as company for the others.
+ */
+export function strandedPlayers(inside: Array<{ username: string; partyId: number | null; admin?: boolean }>): string[] {
     const counts = new Map<number, number>();
     for (const p of inside) if (p.partyId !== null) counts.set(p.partyId, (counts.get(p.partyId) ?? 0) + 1);
-    return inside.filter((p) => p.partyId === null || (counts.get(p.partyId) ?? 0) < 2).map((p) => p.username);
+    const accompanied = (p: { partyId: number | null }) => p.partyId !== null && (counts.get(p.partyId) ?? 0) > 1;
+    const played = inside.filter((p) => !p.admin || accompanied(p));
+    return played.length <= 1 ? [] : played.filter((p) => !accompanied(p)).map((p) => p.username);
 }
 
 /** When each stranded player was first seen stranded; anyone not stranded now is dropped. */
@@ -90,7 +112,7 @@ export function dueStranded(since: Map<string, number>, now: number): string[] {
     return [...since].filter(([, at]) => now - at >= STRANDED_MS).map(([name]) => name);
 }
 
-/** Where a released spirit goes: the graveyard outside copies, the entrance inside one, the portal when the entrance is not known. */
+/** Where a released spirit goes: the graveyard outside copies, inside one the place its dead come back (the last boss killed, else the entrance), the portal when that is not known. */
 export function releasePlan(map: string, entrance: { x: number; y: number } | null):
     { kind: "graveyard" } | { kind: "entrance"; x: number; y: number } | { kind: "portal" } {
     if (!isCopyKey(map)) return { kind: "graveyard" };

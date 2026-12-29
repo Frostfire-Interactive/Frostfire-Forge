@@ -270,7 +270,7 @@ export function createMockItem(overrides: any = {}) {
     stat_critical_chance: 0,
     stat_critical_damage: 0,
     stat_health: 0,
-    stat_stamina: 0,
+    stat_mana: 0,
     stat_avoidance: 0,
     equipment_slot: "helmet",
     ...overrides,

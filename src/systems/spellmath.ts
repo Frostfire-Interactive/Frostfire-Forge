@@ -64,8 +64,8 @@ export function withPeriodicBonus<T extends { type?: string; value?: unknown; du
   return { ...effect, value: Math.sign(value) * (Math.abs(value) + bonus) };
 }
 
-/** Mana a spell costs: its `mana` percentage of the caster's base stamina. */
-export function spellManaCost(manaPct: number, stats: { max_stamina?: number; total_max_stamina?: number } | undefined): number {
-  const base = Number(stats?.max_stamina) || Number(stats?.total_max_stamina) || 0;
+/** Mana a spell costs: its `mana` percentage of the caster's base mana. */
+export function spellManaCost(manaPct: number, stats: { max_mana?: number; total_max_mana?: number } | undefined): number {
+  const base = Number(stats?.max_mana) || Number(stats?.total_max_mana) || 0;
   return Math.floor(base * (Math.max(0, Number(manaPct) || 0) / 100));
 }

@@ -50,6 +50,7 @@ function node() {
     },
     getWorldMap: (name: string) => (name === "w" ? world : undefined),
     clearMapCache: (name: string) => done.push(["clearMapCache", name]),
+    waysChanged: () => done.push(["waysChanged"]),
     tiles: { forgetMap: (name: string) => done.push(["forgetMap", name]) },
     refreshWorldMap: async (name: string) => { done.push(["refreshWorldMap", name]); },
     syncMapFromAssetServer: async (name: string) => { done.push(["sync", name]); return true; },
@@ -78,7 +79,7 @@ describe("a world saved in the map editor", () => {
     const here = node();
     await make(here)({ world: "w", mapName: "w", changed: [], graveyards: ["new"] });
     expect(here.world.properties).toEqual({ graveyards: ["new"], warps: ["old"] });
-    expect(here.done).toEqual([["clearMapCache", "w"], ["refreshWorldMap", "w"]]);
+    expect(here.done).toEqual([["clearMapCache", "w"], ["waysChanged"], ["refreshWorldMap", "w"]]);
     expect(Object.values(here.sent).flat()).toEqual([]);
   });
 

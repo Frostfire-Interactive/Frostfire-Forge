@@ -347,7 +347,7 @@ function standsOpen(p: any, now: number): boolean {
 /** Whether a player may harm a minion: as they may harm its owner, where it stands. */
 export function mayHarm(p: any, c: CreatureInstance, now: number = Date.now()): boolean {
   const owner = playerCache.get(c.owner!);
-  return pvpEnabled() && !!owner && String(p.id) !== c.owner && !inParty(p, owner.username) && !!c.minion?.open && standsOpen(p, now);
+  return !!owner && pvpEnabled(owner.username) && String(p.id) !== c.owner && !inParty(p, owner.username) && !!c.minion?.open && standsOpen(p, now);
 }
 
 setGuarded((p) => standing(String(p.id)).some((c) => c.minion!.draws));
@@ -428,7 +428,7 @@ export function tickMinion(c: CreatureInstance, now: number, dtMs: number = TICK
   if ((c.state as AIState) === AIState.DEAD) return;
   if (now - m.openAt > OPEN_CHECK_MS) {
     m.openAt = now;
-    if (pvpEnabled()) player.isInPvPZone(c.map, { x: c.x, y: c.y, direction: c.dir } as any, PVP_BODY).then((ok) => { m.open = ok && standsOpen(owner, Date.now()); }).catch(() => {});
+    if (pvpEnabled(owner.username)) player.isInPvPZone(c.map, { x: c.x, y: c.y, direction: c.dir } as any, PVP_BODY).then((ok) => { m.open = ok && standsOpen(owner, Date.now()); }).catch(() => {});
   }
   if (m.leads && now >= m.leads.until) {
     m.leads = undefined;

@@ -58,7 +58,7 @@ const holds = (username: string) => {
   return counted;
 };
 const give = (item: string, quantity: number) => db.run("INSERT INTO inventory (username, item, quantity) VALUES ('hero', ?, ?)", [item, quantity]);
-const hero = (over: Record<string, any> = {}) => ({ username: "hero", stats: { health: 50, max_health: 100, stamina: 50, max_stamina: 100, level: 1 }, ...over }) as any;
+const hero = (over: Record<string, any> = {}) => ({ username: "hero", stats: { health: 50, max_health: 100, mana: 50, max_mana: 100, level: 1 }, ...over }) as any;
 
 beforeEach(async () => {
   db = new Database(":memory:");
@@ -97,7 +97,7 @@ describe("learning a recipe from a recipe item", () => {
 
   test("learning is not held up by full health, nor by a consumable just used", async () => {
     give("Recipe: Steel", 1);
-    const full = hero({ stats: { health: 100, max_health: 100, stamina: 100, max_stamina: 100, level: 1 } });
+    const full = hero({ stats: { health: 100, max_health: 100, mana: 100, max_mana: 100, level: 1 } });
     expect((await consumables.use(full, "Recipe: Steel")).ok).toBe(true);
   });
 

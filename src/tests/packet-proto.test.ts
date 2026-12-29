@@ -359,13 +359,17 @@ describe("pose packet selection", () => {
     expect(missing).toEqual([]);
   });
 
-  test("a stealthed source reaches only admins and party members, with the same selection", () => {
+  test("a vanished source reaches only admins and party members, with the same selection, a stealthed one only admins", () => {
     const { source, got } = world(3);
-    source.isStealth = true;
+    source.isVanished = true;
     playerCache.get("100").isAdmin = true;
     playerCache.get("101").party = [source.username];
     broadcastPoseToAOI(source, look());
     expect(got.map((g) => g.viewer).sort()).toEqual(["100", "101"]);
+    got.length = 0;
+    source.isStealth = true;
+    broadcastPoseToAOI(source, look());
+    expect(got.map((g) => g.viewer)).toEqual(["100"]);
   });
 
   test("the signature follows the sheet names and urls only, not the pose or the shape of the data", () => {

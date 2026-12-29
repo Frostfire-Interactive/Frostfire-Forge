@@ -13,7 +13,7 @@ const mapIndex = (await import("../services/mapindex")).default;
 const layerManager = (await import("../services/layermanager")).default;
 const spatialGrid = (await import("../services/spatialgrid")).default;
 const aoiReverse = await import("../services/aoiReverseIndex");
-const { initializePlayerAOI, updatePlayerAOI, releasePlayerAOI, broadcastGroundPreviewToAOI, clearGroundPreviewForAOI } = await import("../socket/aoi");
+const { initializePlayerAOI, updatePlayerAOI, releasePlayerAOI } = await import("../socket/aoi");
 const resurrection = await import("../systems/resurrection");
 const { trackPresence } = await import("../cluster/presence");
 const { PlayerDirectory } = await import("../cluster/directory");
@@ -72,9 +72,6 @@ test("release takes the player out of every local index, and its viewers keep it
     expect(leaver.aoi.playersInAOI.has("880001")).toBe(true);
     expect(mapIndex.getPlayerMap("880002")).toBe(map);
     expect(spatialGrid.hasPlayer("880002")).toBe(true);
-    // The leaver casts a ground preview the viewer gets: who got it is remembered, to clear it later.
-    const preview = new TextEncoder().encode(JSON.stringify({ type: "GROUND_PREVIEW" }));
-    broadcastGroundPreviewToAOI(leaver, [preview]);
     viewer.wt.sent.length = 0;
     const revision = leaver.aoi.revision || 0;
 
@@ -93,10 +90,6 @@ test("release takes the player out of every local index, and its viewers keep it
     expect(mapIndex.getPlayerMap("880002")).toBeUndefined();
     expect(layerManager.getPlayerLayer("880002")).toBeNull();
     expect(spatialGrid.hasPlayer("880002")).toBe(false);
-    aoiReverse.clearViewer("880001");
-    const clear = new TextEncoder().encode(JSON.stringify({ type: "GROUND_PREVIEW_CLEAR" }));
-    clearGroundPreviewForAOI({ id: "880002" }, [clear]);
-    expect(viewer.wt.sent.some((p: any) => p?.type === "GROUND_PREVIEW_CLEAR")).toBe(false);
   } finally {
     playerCache.remove("880001");
     playerCache.remove("880002");
@@ -132,7 +125,7 @@ test("a handed-off player is not put back by playerCache.set", () => {
   }
 });
 
-const sickStats = () => ({ health: 100, total_max_health: 100, stamina: 50, total_max_stamina: 50 });
+const sickStats = () => ({ health: 100, total_max_health: 100, mana: 50, total_max_mana: 50 });
 
 test("a forgotten sickness is not restored at a later login here", () => {
   const arrived: any = { id: "880020", username: "Sicky", stats: sickStats() };

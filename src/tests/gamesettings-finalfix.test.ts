@@ -44,7 +44,7 @@ describe("I1: party and raid sizes are checked against the rows being loaded", (
   });
 });
 
-describe("I2: a level cap change is held to the saved health and stamina formulas", () => {
+describe("I2: a level cap change is held to the saved health and mana formulas", () => {
   test("raising the cap past where the saved max health fits is refused, naming the formula", async () => {
     expect((await save("maxLevel", 50)).ok).toBe(true);
     expect((await save("maxHealth", "100 + 2 ^ (level / 3)")).ok).toBe(true);
@@ -57,12 +57,12 @@ describe("I2: a level cap change is held to the saved health and stamina formula
     await expect(store.saveSetting("maxLevel", 150, "t")).rejects.toThrow(/Max health/);
   });
 
-  test("removing the cap is refused for a stamina formula that only fits under it", async () => {
+  test("removing the cap is refused for a mana formula that only fits under it", async () => {
     await store.saveSetting("maxLevel", 50, "t");
-    await store.saveSetting("maxStamina", "100 + 2 ^ (level / 3)", "t");
+    await store.saveSetting("maxMana", "100 + 2 ^ (level / 3)", "t");
     const answer = await save("maxLevel", 0);
     expect(answer.ok).toBe(false);
-    expect(answer.fields.maxLevel).toContain("Max stamina");
+    expect(answer.fields.maxLevel).toContain("Max mana");
     expect(store.setting("maxLevel")).toBe(50);
   });
 

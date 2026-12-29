@@ -3,6 +3,9 @@ import assetCache from "../services/assetCache";
 /** The particle names in a comma list, as spells and their effects hold them. */
 export const particleNames = (value: unknown): string[] => String(value ?? "").split(",").map((name) => name.trim()).filter(Boolean);
 
+/** What a spell leaves from its caster on: nothing when it lies on the ground, which shows it for as long as it lasts. */
+export const onTheWay = (spell: { particles?: unknown; ground_duration?: unknown }): string[] => (Number(spell.ground_duration) > 0 ? [] : particleNames(spell.particles));
+
 /** Every particle name a spell shows: its own, and those its effects put on their target. */
 export function namesOfSpell(spell: { particles?: unknown; effects?: unknown }): string[] {
   const names = particleNames(spell.particles);

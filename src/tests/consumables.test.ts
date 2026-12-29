@@ -88,12 +88,12 @@ mock.module("../controllers/sqldatabase", () => characterDatabaseModule({
 
 const item = (name: string, over: Row = {}): any => ({
   name, quality: "common", type: "consumable", description: "", icon: `${fold(name).replace(/ /g, "_")}.png`, equipment_slot: null, bag_slots: null,
-  level_requirement: null, restore_health: 0, restore_stamina: 0, no_combat: false, teleports_home: false, ...over,
+  level_requirement: null, restore_health: 0, restore_mana: 0, no_combat: false, teleports_home: false, ...over,
 });
 const STONE = item("Home Stone", { teleports_home: true });
 const ITEMS = [
-  item("Health Potion", { restore_health: 50 }), item("Stamina Draught", { restore_stamina: 30 }),
-  item("Hearty Stew", { restore_health: 20, restore_stamina: 20, no_combat: true }), item("Elder Elixir", { restore_health: 500, level_requirement: 10 }),
+  item("Health Potion", { restore_health: 50 }), item("Mana Draught", { restore_mana: 30 }),
+  item("Hearty Stew", { restore_health: 20, restore_mana: 20, no_combat: true }), item("Elder Elixir", { restore_health: 500, level_requirement: 10 }),
   item("Empty Vial"), item("Iron Ore", { type: "material", restore_health: 50 }), STONE,
   ...Array.from({ length: 30 }, (_, index) => item(`Gem ${index + 1}`, { type: "material" })),
 ];
@@ -134,7 +134,7 @@ const person = (username = "hero", over: Row = {}): any => ({
   username, isDead: false, isGhost: false, combat: false, stunnedUntil: 0,
   location: { map: "harbor", position: { x: 430, y: 340 } },
   ...over,
-  stats: { health: 40, max_health: 100, total_max_health: 100, stamina: 10, max_stamina: 50, total_max_stamina: 50, level: 5, ...(over.stats ?? {}) },
+  stats: { health: 40, max_health: 100, total_max_health: 100, mana: 10, max_mana: 50, total_max_mana: 50, level: 5, ...(over.stats ?? {}) },
 });
 const use = (player: any, name: string, state: Row = {}) => consumables.use(player, name, { now: NOW, ...state });
 
@@ -147,7 +147,7 @@ beforeEach(async () => {
   tables = {
     inventory: [
       { id: 1, username: "hero", item: "Health Potion", quantity: 3, equipped: 0, slot: 0, bag_slot: 0 },
-      { id: 2, username: "hero", item: "Stamina Draught", quantity: 1, equipped: 0, slot: 1, bag_slot: 0 },
+      { id: 2, username: "hero", item: "Mana Draught", quantity: 1, equipped: 0, slot: 1, bag_slot: 0 },
       { id: 3, username: "hero", item: "Hearty Stew", quantity: 2, equipped: 0, slot: 2, bag_slot: 0 },
       { id: 4, username: "hero", item: "Elder Elixir", quantity: 1, equipped: 0, slot: 3, bag_slot: 0 },
       { id: 5, username: "hero", item: "Empty Vial", quantity: 1, equipped: 0, slot: 4, bag_slot: 0 },
@@ -168,16 +168,16 @@ beforeEach(async () => {
 describe("using a consumable", () => {
   test("restores its health, takes one from the bags and starts the cooldown", async () => {
     const hero = person();
-    expect(await use(hero, "health potion")).toEqual({ ok: true, kind: "restore", item: "Health Potion", health: 50, stamina: 0, cooldown: consumableCooldownMs() });
+    expect(await use(hero, "health potion")).toEqual({ ok: true, kind: "restore", item: "Health Potion", health: 50, mana: 0, cooldown: consumableCooldownMs() });
     expect(hero.stats.health).toBe(90);
-    expect(hero.stats.stamina).toBe(10);
+    expect(hero.stats.mana).toBe(10);
     expect(holds("hero")["Health Potion"]).toBe(2);
     expect(consumables.cooldownLeft("HERO", NOW + 1000)).toBe(consumableCooldownMs() - 1000);
   });
 
   test("never restores past the most the player can have, and says what it did restore", async () => {
     const hero = person("hero", { stats: { health: 80 } });
-    expect(await use(hero, "Health Potion")).toMatchObject({ ok: true, health: 20, stamina: 0 });
+    expect(await use(hero, "Health Potion")).toMatchObject({ ok: true, health: 20, mana: 0 });
     expect(hero.stats.health).toBe(100);
   });
 
@@ -187,20 +187,20 @@ describe("using a consumable", () => {
     expect(hero.stats.health).toBe(130);
   });
 
-  test("restores stamina, and both when the item has both", async () => {
+  test("restores mana, and both when the item has both", async () => {
     const hero = person();
-    expect(await use(hero, "Stamina Draught")).toMatchObject({ ok: true, health: 0, stamina: 30 });
-    expect(hero.stats).toMatchObject({ health: 40, stamina: 40 });
-    expect(holds("hero")["Stamina Draught"]).toBeUndefined();
+    expect(await use(hero, "Mana Draught")).toMatchObject({ ok: true, health: 0, mana: 30 });
+    expect(hero.stats).toMatchObject({ health: 40, mana: 40 });
+    expect(holds("hero")["Mana Draught"]).toBeUndefined();
 
     const other = person();
-    expect(await consumables.use(other, "Hearty Stew", { now: NOW + consumableCooldownMs() })).toMatchObject({ ok: true, health: 20, stamina: 20 });
-    expect(other.stats).toMatchObject({ health: 60, stamina: 30 });
+    expect(await consumables.use(other, "Hearty Stew", { now: NOW + consumableCooldownMs() })).toMatchObject({ ok: true, health: 20, mana: 20 });
+    expect(other.stats).toMatchObject({ health: 60, mana: 30 });
   });
 
   test("works when only one of the two it restores is full", async () => {
     const hero = person("hero", { stats: { health: 100 } });
-    expect(await use(hero, "Hearty Stew")).toMatchObject({ ok: true, health: 0, stamina: 20 });
+    expect(await use(hero, "Hearty Stew")).toMatchObject({ ok: true, health: 0, mana: 20 });
     expect(holds("hero")["Hearty Stew"]).toBe(1);
   });
 });
@@ -253,8 +253,8 @@ describe("a use is refused, and nothing is taken", () => {
 
   test("when everything it restores is already full", async () => {
     await refused(person("hero", { stats: { health: 100 } }), "Health Potion", "Your health is already full.");
-    await refused(person("hero", { stats: { stamina: 50 } }), "Stamina Draught", "Your stamina is already full.");
-    await refused(person("hero", { stats: { health: 100, stamina: 50 } }), "Hearty Stew", "Your health and stamina are already full.");
+    await refused(person("hero", { stats: { mana: 50 } }), "Mana Draught", "Your mana is already full.");
+    await refused(person("hero", { stats: { health: 100, mana: 50 } }), "Hearty Stew", "Your health and mana are already full.");
   });
 
   test("when the write fails: the player is told, and can try again at once", async () => {
@@ -272,9 +272,9 @@ describe("the cooldown every consumable shares", () => {
   test("refuses any other consumable until it is over", async () => {
     const hero = person();
     expect(await use(hero, "Health Potion")).toMatchObject({ ok: true });
-    expect(await consumables.use(hero, "Stamina Draught", { now: NOW + consumableCooldownMs() - 1 })).toEqual({ ok: false, message: "You cannot use another item yet." });
-    expect(holds("hero")["Stamina Draught"]).toBe(1);
-    expect(await consumables.use(hero, "Stamina Draught", { now: NOW + consumableCooldownMs() })).toMatchObject({ ok: true });
+    expect(await consumables.use(hero, "Mana Draught", { now: NOW + consumableCooldownMs() - 1 })).toEqual({ ok: false, message: "You cannot use another item yet." });
+    expect(holds("hero")["Mana Draught"]).toBe(1);
+    expect(await consumables.use(hero, "Mana Draught", { now: NOW + consumableCooldownMs() })).toMatchObject({ ok: true });
   });
 
   test("is each player's own, and is not lost when they leave", async () => {

@@ -115,7 +115,7 @@ mock.module("../controllers/sqldatabase", () => characterDatabaseModule({
 const item = (name: string, over: Partial<Item> = {}): Item => ({
   name, quality: "common", type: "equipment", description: "", icon: name.toLowerCase().replaceAll(" ", "_"),
   stat_armor: null, stat_damage: null, stat_critical_chance: null, stat_critical_damage: null, stat_health: null,
-  stat_stamina: null, stat_avoidance: null, level_requirement: 1, equipable: true, equipment_slot: null,
+  stat_mana: null, stat_avoidance: null, level_requirement: 1, equipable: true, equipment_slot: null,
   bag_slots: null, ...over,
 });
 
@@ -169,8 +169,8 @@ const account = (id: number, username: string, over: Row = {}): Row => ({
   guild_id: null, is_dead: 0, corpse_map: null, corpse_x: null, corpse_y: null, map: "overworld", position: "320,480", direction: "down", ...over,
 });
 const stats = (username: string): Row => ({
-  username, health: 80, max_health: 100, stamina: 60, max_stamina: 100, xp: 40, max_xp: 100, level: 1,
-  stat_critical_damage: 10, stat_critical_chance: 10, stat_armor: 0, stat_damage: 0, stat_health: 0, stat_stamina: 0, stat_avoidance: 0,
+  username, health: 80, max_health: 100, mana: 60, max_mana: 100, xp: 40, max_xp: 100, level: 1,
+  stat_critical_damage: 10, stat_critical_chance: 10, stat_armor: 0, stat_damage: 0, stat_health: 0, stat_mana: 0, stat_avoidance: 0,
 });
 const equipmentRow = (username: string): Row => ({
   id: 1, username, head: "player_head_default", body: "player_body_default",
@@ -234,7 +234,7 @@ function login(username: string, sessionId: string, over: Row = {}) {
     id: sessionId, userid: row.id, username,
     wt: { readyState: 1, data: { id: sessionId }, send: (frame: Uint8Array) => sent.push(JSON.parse(new TextDecoder().decode(frame))) },
     location: { map: "overworld", position: { x: 900, y: 700, direction: "left" } },
-    stats: { ...base, total_max_health: base.max_health, total_max_stamina: base.max_stamina },
+    stats: { ...base, total_max_health: base.max_health, total_max_mana: base.max_mana },
     equipment: { helmet: null, weapon: null }, inventory: [], collectables: [], learnedSpells: {}, friends: [],
     currency: { copper: 0, silver: 0, gold: 0 }, permissions: [], party: [], guild: [], questlog: { active: [], completed: [] },
     ...over,
@@ -412,7 +412,7 @@ describe("player editor snapshot", () => {
       expect(snapshot.stats).toEqual({
         level: Number(data.stats.level) || 1, xp: Number(data.stats.xp) || 0, max_xp: Number(data.stats.max_xp) || 0,
         health: Number(data.stats.health) || 0, max_health: Number(data.stats.max_health) || 0,
-        stamina: Number(data.stats.stamina) || 0, max_stamina: Number(data.stats.max_stamina) || 0,
+        mana: Number(data.stats.mana) || 0, max_mana: Number(data.stats.max_mana) || 0,
         stat_damage: Number(data.stats.stat_damage) || 0, stat_healing: Number(data.stats.stat_healing) || 0, stat_armor: Number(data.stats.stat_armor) || 0,
         stat_critical_chance: Number(data.stats.stat_critical_chance) || 0, stat_critical_damage: Number(data.stats.stat_critical_damage) || 0,
         stat_avoidance: Number(data.stats.stat_avoidance) || 0,

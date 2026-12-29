@@ -1,4 +1,5 @@
 import assetCache from "../services/assetCache";
+import { byAnyCase } from "../modules/lookup";
 import { atomically, nothingWritten } from "../services/batch";
 import log from "../modules/logger";
 import bags from "./bags";
@@ -14,7 +15,7 @@ export const consumableCooldownMs = (): number => setting("consumableWaitSeconds
 /** What a use answers: what it gave back, that a cast home starts, or why nothing happened. */
 export type UseAnswer =
   /** `cooldown`: 0 for an item that gives nothing back. `effect`: it gave its stats for a time. */
-  | { ok: true; kind: "restore"; item: string; health: number; stamina: number; cooldown: number; effect?: true }
+  | { ok: true; kind: "restore"; item: string; health: number; mana: number; cooldown: number; effect?: true }
   | { ok: true; kind: "home"; item: string; cast: number }
   | { ok: true; kind: "learn"; item: string; recipe: string }
   | { ok: false; message: string };
@@ -29,7 +30,7 @@ export interface User {
   combat?: boolean;
   /** Until when (ms, as Date.now counts) the player is stunned. */
   stunnedUntil?: number;
-  stats?: { health: number; stamina: number; max_health?: number; max_stamina?: number; total_max_health?: number; total_max_stamina?: number; level?: number };
+  stats?: { health: number; mana: number; max_health?: number; max_mana?: number; total_max_health?: number; total_max_mana?: number; level?: number };
 }
 
 /** What is so around a use that the player does not carry. */
@@ -67,9 +68,9 @@ export function isKept(item: Pick<Item, "type" | "teleports_home"> | null | unde
 }
 
 /** What using one of an item gives back. Nothing of either is an item with no use. */
-export function restoresOf(item: Pick<Item, "type" | "restore_health" | "restore_stamina"> | null | undefined): { health: number; stamina: number } {
-  if (!item || item.type !== "consumable") return { health: 0, stamina: 0 };
-  return { health: amount(item.restore_health), stamina: amount(item.restore_stamina) };
+export function restoresOf(item: Pick<Item, "type" | "restore_health" | "restore_mana"> | null | undefined): { health: number; mana: number } {
+  if (!item || item.type !== "consumable") return { health: 0, mana: 0 };
+  return { health: amount(item.restore_health), mana: amount(item.restore_mana) };
 }
 
 // When each player can use a consumable again (ms, as Date.now counts).
@@ -165,7 +166,7 @@ const consumables = {
     if ((player.stunnedUntil ?? 0) > now) return refuse("You cannot do that while stunned.");
     if (state.trading) return refuse("You cannot use items while trading.");
 
-    const definition = typeof itemName === "string" && itemName ? (await definitions()).find((item) => lower(item.name) === lower(itemName)) : undefined;
+    const definition = typeof itemName === "string" && itemName ? (byAnyCase(await definitions(), itemName) as Item | undefined) : undefined;
     const held = definition && ((await inventory.get(name)) as any[]).some((row) => lower(row.item ?? row.name) === lower(definition.name) && Number(row.quantity) > 0);
     if (!definition || !held) return refuse("You do not have that.");
     const item = definition.name;
@@ -173,7 +174,7 @@ const consumables = {
     const home = teleportsHome(definition);
     const gives = restoresOf(definition);
     const teaches = teachesRecipe(definition);
-    const effect = effectOf(definition), restores = gives.health > 0 || gives.stamina > 0;
+    const effect = effectOf(definition), restores = gives.health > 0 || gives.mana > 0;
     if (!home && !teaches && !effect && !restores) return refuse(`${item} cannot be used.`);
     const level = amount(definition.level_requirement);
     if (level > amount(stats.level)) return refuse(`You must be level ${level} to use ${item}.`);
@@ -186,14 +187,14 @@ const consumables = {
       return { ok: true, kind: "home", item, cast: HOME_CAST_MS };
     }
 
-    // The wait is between items that give health or stamina back: one that only gives an effect has none, and starts none.
+    // The wait is between items that give health or mana back: one that only gives an effect has none, and starts none.
     if (restores && consumables.cooldownLeft(name, now) > 0) return refuse("You cannot use another item yet.");
     const mostHealth = most(stats.total_max_health, stats.max_health);
-    const mostStamina = most(stats.total_max_stamina, stats.max_stamina);
+    const mostMana = most(stats.total_max_mana, stats.max_mana);
     const fullHealth = gives.health === 0 || stats.health >= mostHealth;
-    const fullStamina = gives.stamina === 0 || stats.stamina >= mostStamina;
-    if (!effect && fullHealth && fullStamina) {
-      const what = [gives.health > 0 ? "health" : "", gives.stamina > 0 ? "stamina" : ""].filter(Boolean);
+    const fullMana = gives.mana === 0 || stats.mana >= mostMana;
+    if (!effect && fullHealth && fullMana) {
+      const what = [gives.health > 0 ? "health" : "", gives.mana > 0 ? "mana" : ""].filter(Boolean);
       return refuse(`Your ${what.join(" and ")} ${what.length > 1 ? "are" : "is"} already full.`);
     }
 
@@ -207,15 +208,15 @@ const consumables = {
         if (effect) await itemEffects.give(batch, player, definition, effect, now);
 
         const cooldown = restores ? consumableCooldownMs() : 0;
-        const answer: UseAnswer = { ok: true, kind: "restore", item, health: 0, stamina: 0, cooldown, ...(effect ? { effect: true as const } : {}) };
+        const answer: UseAnswer = { ok: true, kind: "restore", item, health: 0, mana: 0, cooldown, ...(effect ? { effect: true as const } : {}) };
         // Once the item is taken, and before anything else of the player's is: the stats as they are then.
         batch.kept(() => {
           const health = Math.max(0, Math.min(gives.health, mostHealth - stats.health));
-          const stamina = Math.max(0, Math.min(gives.stamina, mostStamina - stats.stamina));
+          const mana = Math.max(0, Math.min(gives.mana, mostMana - stats.mana));
           stats.health = Math.round(stats.health + health);
-          stats.stamina = Math.round(stats.stamina + stamina);
+          stats.mana = Math.round(stats.mana + mana);
           answer.health = health;
-          answer.stamina = stamina;
+          answer.mana = mana;
           if (restores) readyAt.set(name, now + cooldown);
         });
         return answer;

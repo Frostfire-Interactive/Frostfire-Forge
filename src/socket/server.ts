@@ -4,6 +4,7 @@ const MAX_BUFFER_SIZE = 1024 * 1024 * 1024;
 const packetQueue = new Map<string, (() => void)[]>();
 import { forgetNpcStream, warmStreamDataWithin } from "../systems/npcStreaming";
 import { ensureAreaColumns } from "../systems/creatures/repository";
+import { ensureDungeonModes } from "../systems/dungeons/progress";
 import { ensureGearColumn } from "../systems/lootTable";
 import { ensureNpcTitleColumn, ensureNpcWalkColumn } from "../systems/npcs";
 import { ensureObjectiveAreaColumn } from "../systems/quests/definitions";
@@ -11,11 +12,11 @@ import "../utility/validate_config.ts";
 import crypto from "crypto";
 import { packetManager, regenStatsFrames } from "./packet_manager.ts";
 import { packetTypes } from "./types.ts";
-import packetReceiver, { despawnBatchQueue, clearBatchQueuesForPlayer, clearPlayerTarget, sendAnimationTo, spriteDataCacheReady, teleportPlayerWrapper, removePlayerFromCleanupMaps, removeFromAuthenticationQueues, releaseDraggedBy, startArea, forceStopPlayerMovement, handoffRecheck, sendPacket, loginPrefetch, sendMailNoticeTo } from "./receiver.ts";
+import packetReceiver, { watchEventLoop, despawnBatchQueue, clearBatchQueuesForPlayer, clearPlayerTarget, sendAnimationTo, spriteDataCacheReady, teleportPlayerWrapper, removePlayerFromCleanupMaps, removeFromAuthenticationQueues, releaseDraggedBy, startArea, forceStopPlayerMovement, handoffRecheck, sendPacket, loginPrefetch, sendMailNoticeTo } from "./receiver.ts";
 import eventEmitter from "node:events";
 import { listener } from "../modules/event_bus.ts";
 import { Events, setPlayerCombat } from "../systems/events";
-import { pvpFlagExpired, regenTo } from "../systems/regen";
+import { pvpFlagExpired, regenTo, manaRegenPercent } from "../systems/regen";
 import { setting } from "../systems/gamesettings/store";
 const event = new eventEmitter();
 import log from "../modules/logger.ts";
@@ -27,7 +28,7 @@ import { ensureCloudsColumn } from "../systems/weather.ts";
 import { ensureClassSchema } from "../systems/classes.ts";
 import { ensureSubclassSchema } from "../systems/subclasses";
 import { loadLooks } from "../systems/classlooks";
-import { ensureHealingColumns } from "../systems/healingstat";
+import { ensureHealingColumns, ensureResilienceColumn } from "../systems/healingstat";
 import { ensureMailSchema } from "../systems/mail.ts";
 import auctions, { ensureAuctionPermission, ensureAuctionSchema } from "../systems/auctions.ts";
 import { ensureMailboxSchema } from "../systems/mailboxeditor.ts";
@@ -74,6 +75,7 @@ import { checkTicket, nodeTicket, type TicketFields } from "./ticket.ts";
 import { clusterEnabled, nodeId, nodeLinkBindHost, nodeLinkBindWarning, nodeLinkHost, nodeLinkPort, regionId } from "../cluster/config.ts";
 import { broadcastWorld, deliverToPlayer, isOnline } from "../cluster/deliver.ts";
 import { partyMembersOutOfView } from "./partystate.ts";
+import { poolsMoved, poolsToConfirm } from "./settledstats.ts";
 import { clusterBlocks, clusterNodes, clusterStore, forgetServerOrders, onPlayersLost, peersOnline, startCluster, stopCluster } from "../cluster/index.ts";
 import { SettledCount } from "../cluster/census.ts";
 import { contactsLost, tellContactsOffline } from "./contacts.ts";
@@ -120,6 +122,10 @@ import achievements from "../systems/achievements";
 import cooldownManager from "../services/cooldownmanager";
 import { installUnhandledRejectionHandler } from "../services/unhandled";
 import { startDungeonTick } from "./dungeons";
+import { startFinder } from "./finder";
+import { startBattlegrounds } from "./battlegrounds";
+import { startBattleWatch } from "./battlewatch";
+import { ensureBattlegrounds } from "../systems/battlegrounds/definitions";
 import { backedUpQueues } from "./streamqueue";
 installUnhandledRejectionHandler();
 
@@ -209,7 +215,7 @@ const connections = new Set<Identity>();
 
 const ClientRateLimit = new Map<string, ClientRateLimit>();
 
-const keyPair = generateKeyPair(process.env.RSA_PASSPHRASE);
+const keyPair = await generateKeyPair(process.env.RSA_PASSPHRASE);
 
 await ensureSubscriptionSchema();
 await ensureAmbienceColumn();
@@ -228,6 +234,7 @@ await ensureSubclassSchema();
 await loadLooks();
 // The Healing stat of items, stats and classes, the same way: before anyone can log in.
 await ensureHealingColumns();
+await ensureResilienceColumn();
 // The mail table, the same way.
 await ensureMailSchema();
 // The auctions table and npcs.auctioneer, the same way.
@@ -250,6 +257,9 @@ await ensureWorldMapSchema();
 // npcs.subname (an NPC's title), the same way.
 await ensureNpcTitleColumn();
 await ensureAreaColumns();
+// The dungeon modes (dungeons, creature_templates and creature_abilities) and what characters did in them, the same way.
+await ensureDungeonModes();
+await ensureBattlegrounds();
 await ensureGearColumn();
 await ensureNpcWalkColumn();
 // quest_objectives.target_map (a kill or collect objective's area), the same way.
@@ -1369,6 +1379,9 @@ setInterval(() => {
 }, 1000);
 
 startDungeonTick();
+startFinder();
+startBattlegrounds();
+startBattleWatch();
 
 if (settings?.packetRatelimit?.enabled) {
   setInterval(() => {
@@ -1482,15 +1495,15 @@ listener.on(Events.SERVER_TICK, async () => {
 
     if (playerData.isDead || playerData.isGhost) {
       stats.health = 0;
-      stats.stamina = 0;
+      stats.mana = 0;
       continue;
     }
 
     let updated = false;
 
-    const stamina = regenTo(stats.stamina, stats.total_max_stamina, setting("staminaRegenPercent"));
-    if (stamina !== stats.stamina) {
-      stats.stamina = stamina;
+    const mana = regenTo(stats.mana, stats.total_max_mana, manaRegenPercent(!!playerData.combat));
+    if (mana !== stats.mana) {
+      stats.mana = mana;
       updated = true;
     }
 
@@ -1502,10 +1515,14 @@ listener.on(Events.SERVER_TICK, async () => {
       }
     }
 
-    if (!updated) continue;
+    // While they move, the next tick puts a lost frame right. The first tick at rest tells them once more, reliably.
+    const settled = !updated;
+    if (updated) poolsMoved(playerData);
+    else if (!poolsToConfirm(playerData)) continue;
+    const tell = (wt: any, frame: Uint8Array) => { if (settled) sendPacket(wt, [frame]); else wt.sendBestEffort(frame); };
 
     const frames = regenStatsFrames(playerData, stats);
-    playerData.wt.sendBestEffort(frames.full);
+    tell(playerData.wt, frames.full);
 
     const viewers = findPlayersWithTargetInAOI(playerData.id);
     for (const other of viewers) {
@@ -1514,14 +1531,14 @@ listener.on(Events.SERVER_TICK, async () => {
         other.wt &&
         other.wt.readyState === 1
       ) {
-        other.wt.sendBestEffort(frames.frameFor(other));
+        tell(other.wt, frames.frameFor(other));
       }
     }
     // Party members out of view (another map, another node) still show the player's bars in their party frame.
     for (const member of partyMembersOutOfView(playerData, viewers)) {
-      void deliverToPlayer(member, [frames.forParty()], { bestEffort: true });
+      void deliverToPlayer(member, [frames.forParty()], { bestEffort: !settled });
     }
-    if (clusterEnabled()) relayToMirrorViewers(playerData, [frames.frameFor({})], true);
+    if (clusterEnabled()) relayToMirrorViewers(playerData, [frames.frameFor({})], !settled);
   }
 
   if (inactiveSet.size > 0) {
@@ -1923,6 +1940,9 @@ async function gracefulShutdown(signal: string) {
   log.info("Shutdown complete");
   process.exit(0);
 }
+
+// Everything is up: from here on, a hold-up is one that players feel.
+watchEventLoop();
 
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));

@@ -14,6 +14,7 @@ const { default: lootTable } = await import("../systems/lootTable");
 const { default: inventory } = await import("../systems/inventory");
 const { default: currency } = await import("../systems/currency");
 const { default: bags } = await import("../systems/bags");
+const { dungeonDefs } = await import("../systems/dungeons/definitions");
 
 const COPY = "crypt~abc";
 let saved: RewardApplier | null = null;
@@ -133,4 +134,36 @@ test("outside a copy the corpse is shared: only its owner is told", async () => 
     expect(told).toEqual([true]);
   });
   corpseLoot.remove(604);
+});
+
+/** Kills a boss worth 100 copper in the copy, of a map of this type, and returns what each member finds. */
+async function killBoss(id: number, type: "raid" | "dungeon", over: object = {}) {
+  const ann = member("1", "ann", ["bob"]), bob = member("2", "bob");
+  rolls([item("Bone")], [item("Fang")]);
+  restores.push(
+    spyOn(dungeonDefs, "byMap").mockImplementation((async () => ({ type })) as any),
+    spyOn(lootTable, "drawGear").mockImplementation((async (_table: number, count: number) => Array.from({ length: Math.min(count, 1) }, () => ({ index: 0, ...item("Crown") }))) as any),
+  );
+  const found: Record<string, { items: string[]; copper: number }> = {};
+  await inCopy([ann, bob], async () => {
+    await handleKill({ ...creature(id), ...over }, { ...template, rank: "boss", gold_min: 100, gold_max: 100 });
+    for (const name of ["ann", "bob"]) found[name] = { items: corpseLoot.remaining(id, name).map((i) => i.itemName), copper: corpseLoot.copperOf(id, name) };
+  });
+  corpseLoot.remove(id);
+  return found;
+}
+
+test("a raid's boss gives its piece to one member and its money to each in full", async () => {
+  const found = Object.values(await killBoss(605, "raid"));
+  expect(found.map((f) => f.copper)).toEqual([100, 100]);
+  expect(found.filter((f) => f.items.includes("Crown"))).toHaveLength(1);
+  expect(found.filter((f) => f.items.length === 0)).toHaveLength(1);
+});
+
+test("a dungeon's boss has its money split", async () => {
+  expect(Object.values(await killBoss(606, "dungeon")).map((f) => f.copper)).toEqual([50, 50]);
+});
+
+test("a harder mode's money multiplier counts", async () => {
+  expect(Object.values(await killBoss(607, "raid", { mode: "heroic", moneyMult: 1.5 })).map((f) => f.copper)).toEqual([150, 150]);
 });

@@ -1,5 +1,6 @@
 import path from "path";
 import fs from "fs";
+import { noteProblem } from "./serverinsights";
 
 const LOG_LEVEL = process.env.LOG_LEVEL || "info";
 
@@ -55,9 +56,11 @@ const log = {
     log.createLogFile(`${msg}`, "info");
   },
   error: (msg: string) => {
+    noteProblem("error", cleanLogMessage(msg));
     log.createLogFile(`❌  ${msg}`, "error");
   },
   warn: (msg: string) => {
+    noteProblem("warn", cleanLogMessage(msg));
     log.createLogFile(`⚠  ${msg}`, "warn");
   },
   success: (msg: string) => {

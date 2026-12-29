@@ -277,15 +277,17 @@ function walkersIn(npcs: readonly Walker[]): Walker[] {
  * `gap` of another (and nearer to it than now) stops where it stands for GIVE_WAY_MS, then looks again. Two heading into
  * each other do not both stop: the one with the lower id keeps its way. NPCs that do not walk are not given way to (a
  * path keeps clear of them), nor to those spending the day or the night where they stand: they would never move on. The
- * anchors are set here; the stops are returned to be told to the players near them.
+ * anchors are set here; the stops are returned to be told to the players near them. With `seen`, only the NPCs it holds
+ * are gone through: nobody is shown the others walk into each other.
  */
-export function giveWay(npcs: readonly Walker[], now = Date.now(), gap = setting("npcGiveWay")): GiveWay[] {
+export function giveWay(npcs: readonly Walker[], now = Date.now(), gap = setting("npcGiveWay"), seen: ReadonlySet<number> | null = null): GiveWay[] {
   if (!(gap > 0)) return [];
   const hours = npcHours();
   const byMap = new Map<string, Array<{ npc: Walker; map: string; pose: WalkPose; next: { x: number; y: number }; free: boolean }>>();
   for (const npc of walkersIn(npcs)) {
-    const walk = npc.walk!, id = Number(npc.id), anchor = anchorOf(id);
-    const pose = npcPose(npc, now, hours);
+    const walk = npc.walk!, id = Number(npc.id);
+    if (seen && !seen.has(id)) continue;
+    const anchor = anchorOf(id), pose = npcPose(npc, now, hours);
     if (pose.resting) continue;
     // Where it goes next, `gap` px on along its path from where it stands (also while it stands).
     const ahead = pathPose(walk, id, progressAt(anchor, Math.max(now, anchor.at), walk, id, hours) + (gap / walk.speed) * 1000, hours);

@@ -4,12 +4,13 @@ import permissions from "./permissions";
 import { dungeonDefs } from "./dungeons/definitions";
 import { DEFAULT_MULTIPLIERS, PORTAL_COLOR_PATTERN, type DungeonDef, type DungeonSize } from "./dungeons/types";
 import { isCopyKey } from "./dungeons/copykey";
+import { DEFAULT_MODES, GEAR_RESETS, HARD_MODES, MODE_LABELS, MODE_LIMITS, parseModes, type DungeonModes } from "./dungeons/modes";
 import { allMapPortals, dungeonPortalRefs, linkablePortals, portalChange, relinkPlan, writePortals, type MapPortals, type PortalRef } from "./portaleditor";
 import { applyPlan, dungeonReturnPlan } from "./portalpairs";
 
 /** The tool's own permission and the wildcards over it, as the other editors have theirs. */
 export const EDITOR_PERMISSIONS = ["tools.dungeon_editor", "tools.*", "server.admin", "server.*"];
-export const DENIED = "You don't have permission to use the dungeon tool.";
+export const DENIED = "You don't have permission to use the instance editor.";
 
 /** Column size of dungeons.name. */
 export const NAME_MAX = 48;
@@ -58,6 +59,8 @@ export interface DungeonEditorData {
   dungeons: DungeonDef[];
   maps: MapOption[];
   defaults: DungeonDef["multipliers"];
+  /** What a harder mode begins with when it is switched on. */
+  modeDefaults: DungeonModes;
   /** False when the dungeons table could not be read: nothing can be saved. */
   ready: boolean;
   /** The longest name a dungeon may have. */
@@ -71,6 +74,7 @@ export async function buildEditorData(): Promise<DungeonEditorData> {
     dungeons: await dungeonDefs.all(),
     maps: await mapOptions(),
     defaults: DEFAULT_MULTIPLIERS,
+    modeDefaults: DEFAULT_MODES,
     ready: true,
     nameMax: NAME_MAX,
     portals: dungeonPortalRefs(await allMapPortals()),
@@ -118,6 +122,20 @@ export function validateDungeon(data: any, ctx: { maps: MapOption[]; dungeons: D
         add(`multipliers.${size}.${key}`, `The ${key} multiplier must be a number from ${MULTIPLIER_MIN} to ${MULTIPLIER_MAX}.`);
       }
     }
+  }
+
+  // the harder modes: only one that is on is checked; left out, the dungeon keeps the ones it has
+  for (const mode of HARD_MODES) {
+    const rules = data?.modes?.[mode];
+    if (rules?.enabled !== true) continue;
+    for (const [key, [min, max]] of Object.entries(MODE_LIMITS)) {
+      const value = rules[key], whole = key === "level" || key === "minLevel";
+      if (key === "level" && value === null) continue;
+      if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max || (whole && !Number.isInteger(value))) {
+        add(`modes.${mode}.${key}`, `${MODE_LABELS[mode]}: this must be a ${whole ? "whole " : ""}number from ${min} to ${max}.`);
+      }
+    }
+    if (!GEAR_RESETS.includes(rules.gearReset)) add(`modes.${mode}.gearReset`, `${MODE_LABELS[mode]}: pick no limit, daily or weekly.`);
   }
 
   for (const [key, limit, label] of [["entranceX", map?.widthPx, "wide"], ["entranceY", map?.heightPx, "high"]] as const) {
@@ -190,9 +208,10 @@ async function saveDungeon(admin: any, data: any): Promise<Outcome> {
     entranceY: Number(data.entranceY),
     enabled: data.enabled,
     portalColor: typeof data.portalColor === "string" ? data.portalColor.toLowerCase() : null,
+    modes: parseModes(data.modes ?? all.find((d) => d.id === id)?.modes),
   });
   const name = String(data.name).trim();
-  log.info(`[DUNGEON EDITOR] ${admin.username} ${id === null ? "created" : "saved"} dungeon ${name} (#${savedId})`);
+  log.info(`[INSTANCE EDITOR] ${admin.username} ${id === null ? "created" : "saved"} dungeon ${name} (#${savedId})`);
   const notes = [id === null ? "Link an entrance portal to lead into it." : "Copies that are already open keep running with what they were opened with."];
   notes.push(...(await relinkPortals(admin, savedId, pick)));
   return { errors: [], name, id: savedId, changed: true, notes };
@@ -204,7 +223,7 @@ async function deleteDungeon(admin: any, data: any): Promise<Outcome> {
   if (!row) return refuse(GONE);
   await dungeonDefs.remove(row.id);
   if (await dungeonDefs.get(row.id)) return refuse(`The server did not delete ${row.name}.`);
-  log.info(`[DUNGEON EDITOR] ${admin.username} deleted dungeon ${row.name}`);
+  log.info(`[INSTANCE EDITOR] ${admin.username} deleted dungeon ${row.name}`);
   const notes = ["Copies that are already open keep running; no new ones open."];
   notes.push(...(await relinkPortals(admin, row.id, null)));
   return { errors: [], name: row.name, changed: true, notes };
@@ -234,7 +253,7 @@ async function relinkPortals(admin: any, dungeonId: number, pick: { map: string;
       return exits.notes;
     });
   } catch (error) {
-    log.error(`Dungeon editor could not link portals of dungeon #${dungeonId}: ${error}`);
+    log.error(`Instance editor could not link portals of dungeon #${dungeonId}: ${error}`);
     return [`The dungeon was saved, but its portal links were not: ${(error as Error)?.message ?? error}`];
   }
 }
@@ -268,7 +287,7 @@ function change(type: string, work: () => Promise<Outcome>): Promise<ActionResul
     try {
       outcome = await work();
     } catch (error) {
-      log.error(`Dungeon editor ${type} failed: ${error}`);
+      log.error(`Instance editor ${type} failed: ${error}`);
       outcome = refuse(`The server could not do that: ${(error as Error)?.message ?? error}`);
     }
     return {
@@ -289,6 +308,6 @@ export async function handleEditorPacket(admin: any, type: string, data: any): P
     case "DUNGEON_EDITOR_DELETE":
       return change(type, () => deleteDungeon(admin, data));
     default:
-      return change(type, async () => refuse(`Unknown dungeon editor action: ${type}`));
+      return change(type, async () => refuse(`Unknown instance editor action: ${type}`));
   }
 }
