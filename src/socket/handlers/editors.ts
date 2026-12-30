@@ -67,6 +67,7 @@ import { activeEditorsByMap, despawnBatchQueue, editorEditHistory, filterPlayers
 import type { PacketContext } from "./context";
 import { COPY_EDITOR_NOTICE, editorRefusedInCopy } from "../../systems/dungeons/rules";
 import { applyZones, sizeAfterSave, zonesForSave, type MapZone } from "../../modules/zones";
+import { cancelDuel } from "../../systems/duels";
 
 // Packet handlers moved from receiver.ts's packetReceiver switch (phase 6, Task 1). The case bodies are unchanged.
 
@@ -1213,6 +1214,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           y: props?.spawn ? props.spawn.y : props ? (props.height * props.tileHeight) / 2 : 0,
           direction: currentPlayer.location.position?.direction || "down",
         };
+        // The admin is taken to the map they made. A duel of theirs is called off first (duels.ts cancelDuel).
+        cancelDuel(currentPlayer.id);
         const moved = await player.setLocation(currentPlayer.id, request.name, arrival);
         if (moved && typeof moved === "object" && "affectedRows" in moved && ((moved as { affectedRows: number | null; count?: number }).affectedRows ?? (moved as { count?: number }).count) != 0) {
           await transitionPlayerToMap(currentPlayer, request.name, arrival, wt, spawnBatchQueue, despawnBatchQueue);

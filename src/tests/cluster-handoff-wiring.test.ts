@@ -785,7 +785,7 @@ test("a player who leaves while a warp's handoff runs is counted off the map the
     "playerCache", "packetManager", "console", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "getModifiersForPlayer",
     "saveSicknessOnDisconnect", "loot", "cleanupPlayerState", "releaseDraggedBy", "listener", "Events",
     "removeFromAuthenticationQueues", "worlds", "log", "player", "clusterEnabled", "isOnline", "tellContactsOffline", "forgetPlayer",
-    "saveLeavingEffects", "saveLeavingState",
+    "saveLeavingEffects", "saveLeavingState", "leaveDuel",
   ];
   const source = sourceCut('listener.on("onDisconnect", ', /\r?\n}\);\r?\n/).replace('listener.on("onDisconnect", ', "");
   const make = withNames(names, `return ${source}\n};`);

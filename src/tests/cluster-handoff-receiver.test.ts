@@ -710,11 +710,11 @@ const summonCode = [
   body('registerPlayerAction("cells-summon"', "\n})));\n") + "\n})));\n",
 ].join("\n");
 function makeSummon() {
-  const seen = { teleports: [] as any[][], delivered: [] as any[][], sent: [] as any[] };
+  const seen = { teleports: [] as any[][], delivered: [] as any[][], sent: [] as any[], order: [] as string[] };
   let action: ((target: any, args: any) => Promise<void>) | null = null;
   compile(summonCode, [
     "registerPlayerAction", "trackPacket", "adminMoveOf", "assetCache", "log", "deliverToPlayer", "packetManager", "shownName",
-    "sendPacket", "teleportPlayerWrapper", "isHeld", "heldNote",
+    "sendPacket", "teleportPlayerWrapper", "isHeld", "heldNote", "cancelDuel",
   ], "null")({
     registerPlayerAction: (_name: string, fn: any) => { action = fn; },
     trackPacket,
@@ -727,10 +727,17 @@ function makeSummon() {
     packetManager: { notify: (data: any) => data },
     shownName: (name: string) => name.charAt(0).toUpperCase() + name.slice(1),
     sendPacket: (_wt: any, packet: any) => { seen.sent.push(packet); },
-    teleportPlayerWrapper: async (...call: any[]) => { seen.teleports.push(call); },
+    teleportPlayerWrapper: async (...call: any[]) => { seen.teleports.push(call); seen.order.push("moved"); },
+    cancelDuel: (id: unknown) => { seen.order.push(`duel of ${id} called off`); return true; },
   });
   return { run: action!, seen };
 }
+
+test("a remote summon by staff calls the target's duel off before it moves them", async () => {
+  const { run, seen } = makeSummon();
+  await run({ id: "7", username: "bob", isAdmin: false, wt: {} }, goodMove);
+  expect(seen.order).toEqual(["duel of 7 called off", "moved"]);
+});
 
 test("a malformed remote summon is logged and dropped: nobody is moved, told or thrown at", async () => {
   const logged = quietLog();

@@ -19,6 +19,7 @@ import { setAreaAt, stateOfPlayer } from "./targetstate";
 import { nextEntityId } from "../cluster/entityids";
 import { mirrorsOnLayerNear } from "../cluster/mirrors";
 import { inParty as inPartyList } from "../socket/partystate.ts";
+import { areDueling, duelShields, onDuelOver } from "./duels";
 
 export interface GroundAoeZone {
   id: string;
@@ -460,6 +461,13 @@ export function removeZone(zoneId: string): boolean {
   return found;
 }
 
+// A duel is over: the harmful areas its two players left on the ground go with it, so none of them kills who was left at 1 health.
+onDuelOver((aId, bId) => {
+  for (const zone of getAllZones()) {
+    if (zone.damageType !== "heal" && (zone.casterId === aId || zone.casterId === bId)) removeZone(zone.id);
+  }
+});
+
 export function clearZonesForMap(map: string): void {
   const mapName = String(map ?? "").replaceAll(".json", "");
   const zones = zonesByMap.get(mapName);
@@ -615,7 +623,11 @@ export async function processZoneTicks(): Promise<void> {
 
           currentOccupants.add(player.id);
 
-          const inParty = inPartyList(caster, player.username);
+          // The two of a running duel are enemies, of one party or not, and wherever they stand.
+          const duelFoe = areDueling(zone.casterId, String(player.id));
+          const inParty = !duelFoe && inPartyList(caster, player.username);
+          // A duel keeps out everyone who has no part in it, both ways (duels.ts).
+          if (duelShields(zone.casterId, player.id, !isHeal)) continue;
 
           if (isHeal) {
             if (player.id !== zone.casterId && !inParty) continue;
@@ -627,7 +639,7 @@ export async function processZoneTicks(): Promise<void> {
             if (isHeld(player) || modifierFlag(player, "no_ground")) continue;
             // A hostile zone harms nobody standing in a no-PvP zone, nor anyone while its caster stands in one.
             const allowed = (position: { x: number; y: number }) => playerSystem.isInPvPZone(mapName, position as PositionData, PVP_BODY);
-            if (!(await areaSpellHarms(caster?.location?.position, pPos, allowed))) continue;
+            if (!duelFoe && !(await areaSpellHarms(caster?.location?.position, pPos, allowed))) continue;
           }
           affectedPlayers.push(player);
         }
@@ -658,13 +670,18 @@ export async function processZoneTicks(): Promise<void> {
             if (mirror.isGuest || mirror.isGhost || mirror.isDead || mirror.isStealth) continue;
             const mPos = mirror.location?.position;
             if (!mPos || (zone.points && !inZone(zone, mPos))) continue;
-            const inParty = inPartyList(caster, mirror.username);
+            // The duel's rules hold for a player of another node as for one here (duels.ts): a duelist's area harms
+            // nobody but their opponent, and the opponent is an enemy, of one party or not, and wherever they stand.
+            // The opponent may be held by another node: this node holds a copy of the duel and knows them for it.
+            const duelFoe = areDueling(zone.casterId, String(mirror.id));
+            if (duelShields(zone.casterId, mirror.id, !isHeal)) continue;
+            const inParty = !duelFoe && inPartyList(caster, mirror.username);
             if (isHeal) {
               if (!inParty) continue;
             } else {
               if (inParty) continue;
               const allowed = (position: { x: number; y: number }) => playerSystem.isInPvPZone(mapName, position as PositionData, PVP_BODY);
-              if (!(await areaSpellHarms(caster.location?.position, mPos, allowed))) continue;
+              if (!duelFoe && !(await areaSpellHarms(caster.location?.position, mPos, allowed))) continue;
             }
             let tickDamage = zone.damagePerTick;
             if (tickDamage > 0 && !isHeal) {

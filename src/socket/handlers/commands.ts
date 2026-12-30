@@ -73,6 +73,7 @@ import { revivePlayer } from "../revive";
 import { trackPacket } from "../../cluster/inflight";
 import { followServerOrder, restartState, shutdownEverywhere, toggleRestart, type ServerOrderDeps } from "../serverorders";
 import { heldNote, isHeld } from "../../systems/cutsceneheld";
+import { cancelDuel } from "../../systems/duels";
 import { settleForAdmin, settleStoreAttached, settlingNotice } from "../../cluster/tradesettle";
 import type { PacketContext } from "./context";
 import { sameName } from "../../modules/names";
@@ -1200,6 +1201,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
             if (heldInScene(wt, targetPlayer, currentPlayer)) break;
 
+            // An admin takes a duelist away: the duel is called off first, with no winner. Left to the duel's own
+            // rules the one summoned would lose it for leaving its ground, by no doing of their own.
+            cancelDuel(targetPlayer.id);
             const summonedAcross = targetPlayer.location.map !== currentPlayer.location.map;
             const summoned = await summonMove(
               targetPlayer,
@@ -1294,6 +1298,10 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
               sendPacket(wt, packetManager.notify(notifyData));
               break;
             }
+
+            // An admin in a duel who teleports away calls it off: staff is never kept from moving, and the
+            // opponent is not handed a win over someone who was called elsewhere.
+            cancelDuel(currentPlayer.id);
 
             if (targetPlayer.location.map !== currentPlayer.location.map) {
 
@@ -2970,6 +2978,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
             if (!identifier) {
               if (heldInScene(wt, currentPlayer, currentPlayer)) break;
+              // An admin in a duel who warps away calls it off: the opponent is not handed a win (duels.ts cancelDuel).
+              cancelDuel(currentPlayer.id);
 
               const mapProps = mapPropertiesCache.find((m: any) => m.name === `${mapName}.json`);
               // A world names its own spawn (a town square): its centre may well be a lake

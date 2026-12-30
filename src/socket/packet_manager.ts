@@ -1873,6 +1873,21 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "CREATURE_TARGETED", data })),
     ] as any[];
   },
+  duelCountdown: (data: { duelId: string; challengerId: string; challengerUsername: string; acceptorId: string; acceptorUsername: string; center: { x: number; y: number }; radiusPx: number; countdownSeconds: number; avoidance: boolean; centerMarker?: string; resumed?: boolean }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "DUEL_COUNTDOWN", data })),
+    ] as any[];
+  },
+  duelStarted: (data: { duelId: string; resumed?: boolean }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "DUEL_STARTED", data })),
+    ] as any[];
+  },
+  duelEnded: (data: { duelId: string; winnerId: string | null; loserId: string | null; winnerUsername: string | null; loserUsername: string | null; reason: string; resumed?: boolean }) => {
+    return [
+      packet.encode(JSON.stringify({ type: "DUEL_ENDED", data })),
+    ] as any[];
+  },
 };
 export function observerStats(stats: any): Record<string, number> {
   const out: Record<string, number> = {

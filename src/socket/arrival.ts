@@ -8,6 +8,7 @@ import cooldownManager from "../services/cooldownmanager";
 import effectManager from "../services/effectmanager";
 import { consumableCooldownMs, setReadyIn as setConsumableReadyIn } from "../systems/consumables";
 import type { CarriedChain, CarriedScene } from "../systems/cutsceneplayer";
+import { duelRecordFrom, type DuelRecord } from "../systems/duels";
 import { rememberSicknessGiven, sicknessDurationMs, saveOnDisconnect as saveSickness, type SicknessGiven } from "../systems/resurrection";
 import { defOf } from "../systems/gamesettings/registry";
 import { STAT_INT_MAX } from "../systems/creatures/remotereward";
@@ -49,6 +50,8 @@ export interface HandoffState {
   cutscene: CarriedScene | null;
   /** The chain of cutscenes that moved the player here, or null: its next scene begins here (adoptChain). */
   cutsceneChain: CarriedChain | null;
+  /** The duel the player is in, or null: this node holds a copy of it from the moment they arrive (duels.ts adoptDuel). */
+  duel: DuelRecord | null;
 }
 
 /** The directions a MOVEXY names (the same eight as VALID_DIRECTIONS in receiver.ts), as the walk of an arrival may be. */
@@ -537,6 +540,7 @@ export function handoffStateOf(raw: unknown, limits: ArrivalLimits, who = "an ar
     walkIdleMs: Math.min(MAX_RESUME_CATCH_UP_MS, positive(r.walkIdleMs)),
     cutscene: arrivalScene(r.cutscene, deadState, limits.now, who),
     cutsceneChain: arrivalChain(r.cutsceneChain, deadState, who),
+    duel: duelRecordFrom(r.duel),
   };
 }
 

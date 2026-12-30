@@ -1314,6 +1314,8 @@ import { listener } from "@engine/systems/events";
 | `onCutsceneStarted` | `{ player, cutscene }` | After a cutscene is sent to a player. `cutscene` is the scene's name. |
 | `onCutsceneEnded` | `{ player, cutscene, skipped }` | After a player's cutscene is over: it ran its course, was skipped or stopped, or its clock ran out. Not emitted when the player disconnects. |
 | `onCutsceneMark` | `{ player, cutscene, name, t }` | When a player's cutscene reaches a mark placed on its timeline (`t` is its time in seconds). |
+| `onDuelStarted` | `{ duelId, time, players, challenger, acceptor, map, center, radius }` | When a duel's countdown is over and the fight begins. `players` is who challenged, then who accepted. In a cluster it is emitted once, on the challenger's node; a duelist played on another node is given as `{ id, username }`. |
+| `onDuelEnded` | `{ duelId, time, reason, players, winner, loser }` | When a duel is over. `reason` is `defeat`, `forfeit`, `left_radius`, `no_action`, `death`, `disconnect` or `cancelled`; `winner` and `loser` are `null` when nobody won. In a cluster it is emitted once, on the node that ended the duel. |
 
 ---
 

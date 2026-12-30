@@ -343,6 +343,8 @@ registerPlayerAction("cells-summon", guardedAction("cells-summon", (target, args
     else if (target.wt) sendPacket(target.wt, packetManager.notify({ message: heldNote(target, target.username) }));
     return;
   }
+  // Staff moves a duelist (or an admin in a duel moves themselves): the duel is called off first, and nobody loses it.
+  cancelDuel(target.id);
   if (target.wt && !teleport) sendPacket(target.wt, packetManager.notify({ message: "You have been summoned by an admin" }));
   await teleportPlayerWrapper(target, map, x, y);
   if (!teleport) void deliverToPlayer(by, packetManager.notify({ message: `Summoned ${shownName(target.username)} to your location` }));
@@ -814,6 +816,87 @@ export async function requestTrade(wt: any, asker: any, askedId: unknown): Promi
   sendPacket(wt, packetManager.notify({ message: `Trade request sent to ${shownName(asked.username)}` }));
 }
 
+/**
+ * Why a duel between asker and asked cannot happen, in words for asker. Null when it can.
+ * Either may be a player of another node, as this node sees them. What a node cannot know of such a player (whether
+ * they trade, are held in a scene, are in a duel with somebody it does not see) is checked by their own node: a
+ * challenge is checked on the challenger's node when it is made, and on both when it is accepted (answerDuelAcross).
+ */
+export function duelRefusal(asker: any, asked: any): string | null {
+  if (!asked) return "That player is not online.";
+  if (String(asker.id) === String(asked.id)) return "You cannot duel yourself.";
+  const their = shownName(asked.username);
+  if (asker.isGuest) return "Please create an account to use that feature.";
+  if (asked.isGuest) return `${their} is a guest and cannot duel.`;
+  if (asker.isDead || asker.isGhost) return "You cannot duel while dead.";
+  if (asked.isDead || asked.isGhost) return `${their} is dead.`;
+  if (isHeld(asker)) return "You cannot duel right now.";
+  if (isHeld(asked)) return `${their} is busy.`;
+  if (isInDuel(String(asker.id))) return "You are already in a duel.";
+  if (isInDuel(String(asked.id))) return `${their} is already in a duel.`;
+  // A duel keeps everyone else out: one begun in the middle of a fight would be a way out of it.
+  if (asker.combat) return "You cannot duel while in combat.";
+  if (asked.combat) return `${their} is in combat.`;
+  if (isTrading(asker.username)) return "You cannot duel while trading.";
+  if (isTrading(asked.username)) return `${their} is currently trading.`;
+  if (asker.handoff || asker.wt?.data?.handedOff) return "You are busy.";
+  if (asked.handoff || asked.wt?.data?.handedOff) return `${their} is busy.`;
+  // On one map, and no further apart than a duel's ground reaches: its middle is halfway between them.
+  const askerMap = String(asker.location?.map ?? "").replace(".json", "");
+  const askedMap = String(asked.location?.map ?? "").replace(".json", "");
+  const from = asker.location?.position, to = asked.location?.position;
+  if (!askerMap || askerMap !== askedMap || !from || !to || !(Math.hypot(from.x - to.x, from.y - to.y) <= duelRadiusPx(askerMap))) return `${their} is too far away to duel.`;
+  // (and on one layer of it: those of another layer are not there for each other. One of the two may be a player of
+  // another node as this node sees them: their layer is read from that, playerLayer)
+  if ((playerLayer(asker.id) ?? null) !== (playerLayer(asked.id) ?? null)) return `${their} is too far away to duel.`;
+  return null;
+}
+
+/**
+ * Why a duel cannot be held where the two stand, in words for whoever asks; null when it can. Each stands in one of
+ * three kinds of place, and each kind has its setting: a dungeon, a town (a no-PvP area) or the open world.
+ */
+export async function duelPlaceRefusal(asker: any, asked: any): Promise<string | null> {
+  for (const who of [asker, asked]) {
+    if (isCopyKey(String(who.location?.map ?? "").replace(".json", ""))) {
+      if (!setting("duelAllowInDungeon")) return "Duels are not allowed in dungeons.";
+      continue;
+    }
+    const open = await player.isInPvPZone(who.location.map, who.location.position as PositionData, PVP_BODY);
+    if (!open && !setting("duelAllowInTown")) return "Duels are not allowed in towns.";
+    if (open && !setting("duelAllowInWorld")) return "Duels are not allowed in the open world.";
+  }
+  return null;
+}
+
+export async function requestDuel(wt: any, asker: any, askedId: unknown): Promise<void> {
+  const asked = entityById(askedId as string);
+  const refusal = duelRefusal(asker, asked) ?? (await duelPlaceRefusal(asker, asked));
+  if (refusal) {
+    sendPacket(wt, packetManager.notify({ message: refusal }));
+    return;
+  }
+
+  const invite_data = {
+    action: "DUEL_REQUEST",
+    message: `${shownName(asker.username)} challenges you to a duel!`,
+    originator: asker.id.toString(),
+    authorization: randomBytes(16).toString(),
+  };
+  // One duel request at a time: asking again takes back the one before.
+  asker.invitations = asker.invitations.filter((inv: any) => inv.action !== "DUEL_REQUEST");
+  asker.invitations.push({
+    action: invite_data.action,
+    originator: invite_data.originator,
+    authorization: invite_data.authorization,
+    target: asked.id.toString(),
+  });
+  playerCache.set(asker.id, asker);
+
+  await sendInvitation(asker, asked.username, invite_data);
+  sendPacket(wt, packetManager.notify({ message: `Duel request sent to ${shownName(asked.username)}` }));
+}
+
 export async function tradeAction(wt: any, player: any, op: "offer" | "accept" | "cancel", offer?: unknown): Promise<void> {
   if (tradeLink.hostOf(player.username)) {
     if (isQuestRateLimited(`trade-relay:${player.id}`)) {
@@ -967,6 +1050,13 @@ listener.on(Events.PLAYER_DISCONNECT, endTradeOfLeaver);
 listener.on(Events.PLAYER_ENTERED_COMBAT, (event: any) => broadcastCombatState(event?.player));
 listener.on(Events.PLAYER_LEFT_COMBAT, (event: any) => broadcastCombatState(event?.player));
 listener.on(Events.PLAYER_LOGOUT, endTradeOfLeaver);
+
+// A minion's blow in a duel is its owner's (duels.ts).
+setDuelOwnerOf((creatureId) => creatures.getCreature(Number(creatureId))?.owner ?? null);
+
+// Duel cleanup on disconnect/logout
+listener.on(Events.PLAYER_DISCONNECT, (e: any) => duelDisconnect(e?.player?.id));
+listener.on(Events.PLAYER_LOGOUT, (e: any) => duelDisconnect(e?.player?.id));
 
 /** Where the world's players start: the spawn the settings name, else the default map's own, else its middle. */
 function worldSpawn(): { map: string; x: number; y: number } {
@@ -1734,10 +1824,16 @@ import { handoffState, leaveKickedPlayer, saveKickedPlayer } from "./server.ts";
 import { realmWhitelist, isWhitelistEnabled } from "../services/whitelist";
 import { restartState } from "./serverorders";
 import { refusal as subscriptionRefusal } from "../systems/subscriptions";
-import { deliverToPlayer, hearDeliveries, isOnline, registerPlayerAction, runOnPlayer } from "../cluster/deliver";
+import { askPlayer, deliverToPlayer, hearDeliveries, isOnline, registerPlayerAction, runOnPlayer } from "../cluster/deliver";
+import { duelBook } from "../cluster/duelbook";
+import { sameName } from "../modules/names";
 import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
 import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
+import {
+  DUEL_END_REASONS, adoptDuel, areDueling, cancelDuel, duelIdleMs, duelOverElsewhere, duelRecordFrom, endDuelLeftovers, duelRadiusPx, duelRecordOf, duelShields, duelStriker, getDuelId, isInDuel, noteDuelAttack,
+  onPlayerDisconnect as duelDisconnect, setDuelCluster, setDuelOwnerOf, showDuelTo, startDuel, type DuelEndReason, type DuelRecord, type DuelVerdict,
+} from "../systems/duels";
 import { editorPlaces } from "../systems/editorplaces";
 import { dungeonDefs, dungeonTitle } from "../systems/dungeons/definitions";
 import { propertyOf, titleIn } from "../modules/maptitle";
@@ -3397,6 +3493,8 @@ async function joinPartyLayer(member: any, party: { leader: string | null; membe
   const seats = layerSeats();
   const ctx = handoffCtx;
   if (!layers || !seats || !member?.aoi?.layerId || member.remote || !member.wt) return;
+  // A duelist stays on the layer of their duel until it is over (duels.ts).
+  if (isInDuel(String(member.id))) return;
   const map = String(member.location?.map ?? "").replace(/\.json$/, "");
   const target = await partyLayerOn(map, String(member.username ?? ""), layerNumberOf(member.aoi.layerId), party.members, party.leader, (name) => layers.read(name), onlineInCluster);
   if (target === null) return;
@@ -3610,9 +3708,11 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     // A reconnect within the disconnect hold takes its held character back (systems/logout.ts): its live state (effects,
     // cooldowns, combat, corpse) is carried as a handoff carries it, and the duplicate kick below saves and drops the copy.
     const heldHere = arrival ? null : playerCache.get(String(wt.data.id));
-    const heldState = heldHere?.held && String(heldHere.username ?? "").toLowerCase() === String(playerData.username ?? "").toLowerCase()
-      ? handoffState(heldHere)
-      : null;
+    const takesBack = !!heldHere?.held && String(heldHere.username ?? "").toLowerCase() === String(playerData.username ?? "").toLowerCase();
+    // A duel does not outlast a lost connection. It ends before the state is taken, so that neither the duel nor what
+    // the opponent left on them is carried over: the duplicate kick below ends it too, but only after that.
+    if (takesBack) duelDisconnect(heldHere!.id);
+    const heldState = takesBack ? handoffState(heldHere) : null;
     if (heldState) {
       log.info(`[Hold] ${playerData.username} reconnected and takes the held character back`);
       // Where it stands and its stats come from the held character, not from the row (as old as the last save).
@@ -3952,6 +4052,11 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     // The scene they were watching goes on here: they are held from now, before anything can reach them.
     if (arrivalState?.cutscene) adoptCutscene(_pcache, arrivalState.cutscene);
     if (arrivalState?.cutsceneChain) adoptCutsceneChain(_pcache, arrivalState.cutsceneChain);
+    // Their duel came with them, and this node holds it from this moment: nothing has been waited for since they
+    // are in the cache. Read from the cluster store instead, it was not known here until the store had answered,
+    // and a hit from their opponent in that time was a hit between two players in no duel, which can kill.
+    // (only with a handoff: a character held here through a lost connection has left its duel, above)
+    if (arrival && arrivalState?.duel && [arrivalState.duel.challengerId, arrivalState.duel.acceptorId].includes(String(_pcache.id))) adoptDuel(arrivalState.duel);
 
     if (arrival) ghosts.dropMirror("player", arrival.snapshot.id);
     if (clusterEnabled()) forwardTable.forgetPlayer(String(_pcache.id), playerData.username);
@@ -3965,6 +4070,12 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     await initializePlayerAOI(_pcache);
     playerCache.set(_pcache.id, _pcache);
     mapIndex.addPlayer(_pcache.id, _pcache.location.map);
+    // A duel they are in goes on here (duels across server nodes, below). Only now: they have their layer, and a duel
+    // taken up before that would find them on none, which is off its ground (duels.ts outOf).
+    // (kept with the player: what is put back on them later waits for it, dropDuelLeftovers)
+    // At every login, not only an arrival: one who logs in anew while a duel of theirs still stands (the node that
+    // held them went down, so nothing ended it) has left it, and their opponent is told at once.
+    if (CELLS_ON) _pcache.duelResumed = resumeDuelOf(_pcache).catch((error) => log.error(`The duel of ${_pcache.username} was not looked up at their login: ${error}`));
     loot.cancelCleanup(_pcache.username);
     if (resume) {
       // The client shows these creatures already: the next refresh sends only what differs (Deviation 15).
@@ -4315,6 +4426,9 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
           await effectsChanged(currentPlayer);
         }
 
+        // What was just put back may be what a duel's opponent left on them, from a duel that is over by now.
+        await dropDuelLeftovers(currentPlayer, arrival ? arrivalState?.duel ?? null : null);
+
         if (resurrection.restoreOnLogin(currentPlayer)) {
           sendPacket(
             wt,
@@ -4587,6 +4701,200 @@ export async function applyLateGap(wt: any, update: GapUpdate): Promise<void> {
 }
 
 const CELLS_ON = clusterEnabled();
+
+// ---------------------------------------------------------------- duels across server nodes
+//
+// The two of a duel can be held by different nodes (systems/duels.ts "More than one server node"). What is here
+// carries a duel between them: the answer to a challenge, the record a copy is made from, the end of it, and the duel
+// of a player who walks onto this node.
+
+if (CELLS_ON) {
+  setDuelCluster({
+    keep: (record) => void duelBook.keep(record).catch((error) => log.debug(`Duel ${record.id} was not written to the cluster store: ${error}`)),
+    settle: (record, verdict) => duelBook.settle(record, verdict) as Promise<{ verdict: DuelVerdict; mine: boolean }>,
+    tell: (username, duelId, verdict) => void runOnPlayer(username, "duel-over", { duelId, winnerId: verdict.winnerId, reason: verdict.reason })
+      .catch((error) => log.debug(`The end of duel ${duelId} was not sent to the node of ${username}: ${error}`)),
+    look: async (record, away) => ({
+      verdict: (await duelBook.verdictOf(record.id)) as DuelVerdict | null,
+      gone: away ? await duelistGone(away, record.id) : false,
+    }),
+    idleOf: async (record, away) => {
+      const answer = await askPlayer<number | null>(away, "duel-idle", { duelId: record.id }, DUEL_HELD_WAIT_MS);
+      return answer.status === "answered" && typeof answer.value === "number" && Number.isFinite(answer.value) ? answer.value : null;
+    },
+  });
+}
+
+const DUEL_ANSWER_WAIT_MS = 5_000;
+const DUEL_HELD_WAIT_MS = 2_000;
+
+/**
+ * Whether a duelist another node holds is gone from their duel. Their node is asked whether the player of that name
+ * is in this duel. Whether somebody of that name is online does not say it: a player who logged in again is online,
+ * with a new id, in no duel, and their opponent would wait for them until they lose for not attacking.
+ * Not known (no answer, the store is down) is not gone. Nor is a player no node has in the world while the cluster still
+ * counts them as playing: they are between two nodes, which can take longer than two looks. Their entry in the player
+ * directory stands until they arrive, and goes when they leave the game, never arrive, or their node dies.
+ */
+async function duelistGone(username: string, duelId: string): Promise<boolean> {
+  try {
+    const answer = await askPlayer<boolean>(username, "duel-held", { duelId }, DUEL_HELD_WAIT_MS);
+    if (answer.status === "gone") return !(await onlineInCluster(username));
+    return answer.status === "answered" && answer.value === false;
+  } catch {
+    return false;
+  }
+}
+
+// How long the player this node holds has not attacked in a duel: asked by the node of their opponent before it ends
+// the duel because its own player did not attack (duels.ts endDuel).
+registerPlayerAction("duel-idle", (target, args: any) => duelIdleMs(String(target.id), String(args?.duelId ?? "")));
+
+// Whether the player this node holds under a name is in a duel: asked by the node of their opponent (duelistGone).
+registerPlayerAction("duel-held", (target, args: any) => getDuelId(String(target.id)) === String(args?.duelId ?? ""));
+const DUEL_NOT_STARTED = "The duel could not be started.";
+
+/** A duel that was made on one node and could not be on the other is called off for both: nobody is left in half of one. */
+async function callOffAcross(duelId: string, inviterName: string): Promise<void> {
+  const verdict = { winnerId: null, reason: "cancelled" };
+  try {
+    await duelBook.settle({ id: duelId }, verdict);
+  } catch (error) {
+    log.debug(`Duel ${duelId} could not be written off in the cluster store: ${error}`);
+  }
+  await runOnPlayer(inviterName, "duel-over", { duelId, ...verdict }).catch(() => false);
+}
+
+/**
+ * The answer to a challenge whose challenger is held by another node. The challenge is theirs (it is kept with the
+ * player who made it), so their node is asked: it checks it, makes the duel and answers with its record, and this
+ * node makes its copy from that. False when the challenger is not a player of another node: the caller says they are gone.
+ */
+export async function answerDuelAcross(wt: any, acceptor: any, originator: string, authorization: string, response: string): Promise<boolean> {
+  const inviter = CELLS_ON ? mirrorPlayers.get(String(originator)) : null;
+  if (!inviter?.username) return false;
+  const tell = (message: string) => sendPacket(wt, packetManager.notify({ message }));
+  let accept = response.toUpperCase() === "ACCEPT";
+  // What this node knows of its own player, and of the place, is checked here; the challenger's node checks its own.
+  const refusal = accept ? duelRefusal(acceptor, inviter) ?? (await duelPlaceRefusal(acceptor, inviter)) : null;
+  if (refusal) {
+    tell(refusal);
+    accept = false;
+  }
+  // The id is named here, so that a duel made there can be called off from here if the answer is lost.
+  const duelId = `duel_${nodeId()}_${randomBytes(8)}`;
+  const answer = await askPlayer<any>(inviter.username, "duel-answer", {
+    authorization, by: String(acceptor.id), name: acceptor.username, accept, duelId,
+    // (a challenge that was accepted and then found impossible here is taken back without a word to the challenger)
+    quiet: !!refusal,
+  }, DUEL_ANSWER_WAIT_MS);
+  if (!accept) return true;
+  const value: any = answer.status === "answered" ? answer.value : null;
+  if (typeof value?.problem === "string") {
+    tell(value.problem);
+    return true;
+  }
+  const record = duelRecordFrom(value?.duel);
+  if (record && record.id === duelId && record.acceptorId === String(acceptor.id) && adoptDuel(record)) {
+    showDuelTo(acceptor);
+    return true;
+  }
+  // No answer, or one no copy could be made from: if the duel was made there, it is called off there.
+  tell(DUEL_NOT_STARTED);
+  await callOffAcross(duelId, inviter.username);
+  return true;
+}
+
+// The node of a challenger hears the answer of a player another node holds: what the local answer does (handlers/social.ts).
+registerPlayerAction("duel-answer", async (inviter, args: any) => {
+  const authorization = String(args?.authorization ?? ""), by = String(args?.by ?? "");
+  const invite = (inviter.invitations ?? []).find((inv: any) => inv.authorization === authorization);
+  if (!invite || invite.action !== "DUEL_REQUEST" || String(invite.target) !== by) return { problem: "Invitation not found" };
+  inviter.invitations = inviter.invitations.filter((inv: any) => inv.authorization !== authorization);
+  playerCache.set(inviter.id, inviter);
+  if (!args?.accept) {
+    if (!args?.quiet) sendPacket(inviter.wt, packetManager.notify({ message: `${shownName(String(args?.name ?? "They"))} declined your duel challenge` }));
+    return { ok: true };
+  }
+  // The one who accepted, as this node sees them. Not seen here any more: they are too far away for a duel.
+  const acceptor = mirrorPlayers.get(by);
+  if (!acceptor) return { problem: `${shownName(inviter.username)} is too far away to duel.` };
+  // In words for who accepted, as their own node would say it.
+  const refusal = duelRefusal(acceptor, inviter) ?? (await duelPlaceRefusal(acceptor, inviter));
+  if (refusal) return { problem: refusal };
+  // (the id is the other node's word: it is a key where all nodes read, and is taken only in the form one is made in)
+  const duelId = typeof args?.duelId === "string" && /^[\w.:-]{1,128}$/.test(args.duelId) ? args.duelId : null;
+  if (!duelId || !startDuel(inviter, acceptor, duelId)) return { problem: DUEL_NOT_STARTED };
+  return { duel: duelRecordOf(inviter.id) };
+});
+
+// A duel ended on another node, or was called off from there: this node's copy ends as that node says.
+registerPlayerAction("duel-over", (target, args: any) => {
+  const duelId = String(args?.duelId ?? ""), reason = String(args?.reason ?? "");
+  if (!duelId || getDuelId(String(target.id)) !== duelId || !DUEL_END_REASONS.has(reason)) return;
+  const winnerId = args?.winnerId == null ? null : String(args.winnerId);
+  duelOverElsewhere(duelId, { winnerId, reason: reason as DuelEndReason });
+});
+
+/**
+ * A player has logged in on this node or walked onto it. If they are in a duel it goes on here: this node makes its
+ * copy from what is kept of it for all nodes. If it ended while they were between two nodes, they are told how. If
+ * they come as somebody the duel does not know (a new login has a new id), they have left it.
+ */
+export async function resumeDuelOf(p: any): Promise<void> {
+  if (!CELLS_ON || !p?.username) return;
+  // This node holds the duel already: it came with them in the handoff, or their opponent is here. It may have
+  // ended while they were on the way, with the word of it sent to the node they left: then it ends here as it did.
+  // Otherwise they are told of it again, as it stands.
+  const held = getDuelId(String(p.id));
+  if (held) {
+    const over = await duelBook.verdictOf(held).catch(() => null);
+    if (over && DUEL_END_REASONS.has(over.reason)) duelOverElsewhere(held, over as DuelVerdict);
+    else showDuelTo(p, true);
+    return;
+  }
+  // (it did not come with them: the node they left may be one that does not send it)
+  const kept = await duelBook.duelOf(p.username);
+  const record = duelRecordFrom(kept?.duel);
+  if (!record || !playerCache.get(String(p.id))) return;
+  const id = String(p.id), other = record.challengerId === id ? record.acceptorId : record.challengerId;
+  if (kept!.verdict) {
+    // (one who logged in anew was told when it ended, or left before: there is nothing on their screen to end)
+    if (record.challengerId !== id && record.acceptorId !== id) return;
+    const { winnerId, reason } = kept!.verdict, loserId = winnerId ? (winnerId === record.challengerId ? record.acceptorId : record.challengerId) : null;
+    const nameOf = (playerId: string | null) => (playerId === null ? null : playerId === record.challengerId ? record.challengerUsername : record.acceptorUsername);
+    // (resumed: the client shows it only for the duel it still has on the screen)
+    sendPacket(p.wt, packetManager.duelEnded({ duelId: record.id, winnerId, loserId, winnerUsername: nameOf(winnerId), loserUsername: nameOf(loserId), reason, resumed: true }));
+    return;
+  }
+  // They came with another id than the one the duel knows them by (a handoff that began anew): they are not in it
+  // any more, and it is lost for them as for one who left the game.
+  if (record.challengerId !== id && record.acceptorId !== id) {
+    const loser = sameName(record.challengerUsername, p.username) ? record.challengerId : record.acceptorId;
+    const winner = loser === record.challengerId ? record.acceptorId : record.challengerId;
+    const verdict = { winnerId: winner, reason: "disconnect" };
+    const settled = await duelBook.settle(record, verdict);
+    if (settled.mine) await runOnPlayer(winner === record.challengerId ? record.challengerUsername : record.acceptorUsername, "duel-over", { duelId: record.id, ...verdict }).catch(() => false);
+    return;
+  }
+  if (adoptDuel(record)) showDuelTo(p, true);
+  else log.debug(`Duel ${record.id} of ${p.username} was not taken up here: ${other} or they are in another one`);
+}
+
+/**
+ * What was put back on a player who has just arrived by handoff can be older than the end of their duel: it was handed
+ * over while the duel ran, and the duel ended on the way. Nothing holds it to 1 health any more. So once it is back on
+ * them, what the opponent left on them is taken off, unless that duel still runs here.
+ * `carried`: the duel that came along in the handoff; null when none did. Only then is what came along from a duel: a
+ * duel that ended earlier took its effects with it, and what the same opponent has put on them since stays.
+ */
+export async function dropDuelLeftovers(p: any, carried: DuelRecord | null): Promise<void> {
+  if (!CELLS_ON || !p?.username || !carried) return;
+  // (it logs its own failure)
+  await p.duelResumed;
+  if (getDuelId(String(p.id)) === carried.id) return;
+  endDuelLeftovers(String(p.id), sameName(carried.challengerUsername, p.username) ? carried.acceptorId : carried.challengerId);
+}
 
 export default async function packetReceiver(
   server: any,
@@ -5317,6 +5625,9 @@ playerEditor.setPlayerEditorBridge({
       log.info(`Relocation of ${target.username} skipped: the player is changing server node`);
       return;
     }
+    // Staff moves the player from the Player Editor: a duel of theirs is called off first, and nobody loses it
+    // (duels.ts cancelDuel), as for an admin's summon. Within the map too: where they are put is staff's choice.
+    cancelDuel(target.id);
     await forceStopPlayerMovement(target);
     if (map !== String(target.location?.map ?? "").replace(".json", "")) {
       target.location.position.direction = direction;
@@ -5730,6 +6041,9 @@ export function remoteHit(caster: any, spell: any, damage: number, isCrit: boole
 }
 
 export async function hitRemotePlayer(caster: any, target: any, hit: PlayerHit): Promise<boolean> {
+  // Going at an opponent who is held by another node counts here, where the one who attacks is judged for not
+  // attacking (duels.ts): the hit itself lands there.
+  if (hit.harmful) noteDuelAttack(caster.id, target.id);
   const result = await sendPlayerHit(target, hit);
   if (!result || (result.outcome !== "applied" && result.outcome !== "killed")) return false;
   if (hit.harmful && !hasName(hit.casterParty, target.username)) setPlayerCombat(caster, true);
@@ -5762,9 +6076,14 @@ export async function inspectOnOwner(asker: any, targetId: unknown): Promise<boo
 async function applyRemotePlayerHit(targetId: string, hit: PlayerHit, caster: any): Promise<EffectResult> {
   const target = playerCache.get(targetId);
   const allowed: PvpAllowed = (position) => player.isInPvPZone(target.location.map, position as PositionData, PVP_BODY);
-  const harmAllowed = !target?.location || !hit.harmful ? true : await areaSpellHarms(hit.casterLocation?.position, target.location.position, allowed);
+  // (the two of a duel harm each other wherever they stand, as on one node: no-PvP areas do not hold between them)
+  const harmAllowed = !target?.location || !hit.harmful || areDueling(duelStriker(hit.casterId) ?? "", targetId) ? true : await areaSpellHarms(hit.casterLocation?.position, target.location.position, allowed);
   const refused = refusalOf(target, hit, harmAllowed);
   if (refused) return { outcome: refused === "missing" ? "missing" : "refused", reason: refused };
+  // A duel keeps out who has no part in it, from another node as from this one: neither the hit nor what the spell
+  // would leave on the duelist (a stun, a slow) lands, and no help reaches them from outside (duels.ts). The opponent
+  // of a duel that crosses nodes is let through: this node holds a copy of the duel, and knows them for it.
+  if (duelShields(hit.casterId, targetId, hit.harmful || Number(hit.damage) > 0)) return { outcome: "refused", reason: "immune" };
   if (hit.spell && !hit.skipEffects) endPlayerStates(target, caster.id, endedStates(hit.spell, stateOfPlayer(target, caster.id)));
   const { damage, toHealth } = takeHit(target, Number(hit.damage) || 0, blowFrom(caster));
   target.stats.health = Math.round(target.stats.health - toHealth);

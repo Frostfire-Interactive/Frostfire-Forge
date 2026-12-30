@@ -101,6 +101,8 @@ export const Events = {
     CUTSCENE_STARTED: "onCutsceneStarted",
     CUTSCENE_ENDED: "onCutsceneEnded",
     CUTSCENE_MARK: "onCutsceneMark",
+    DUEL_STARTED: "onDuelStarted",
+    DUEL_ENDED: "onDuelEnded",
 } as const;
 
 // ── Event payload types ──
@@ -375,6 +377,41 @@ export interface CutsceneMarkEvent {
     cutscene: string;
     name: string;
     t: number;
+}
+
+/**
+ * A duel has begun: its countdown is over. With more than one server node it is emitted once, on the node of the
+ * player who challenged; a duelist played on another node is given as { id, username }.
+ */
+export interface DuelStartedEvent {
+    duelId: string;
+    /** When it began (ms since the epoch). */
+    time: number;
+    /** The two duelists: who challenged, then who accepted. */
+    players: [any, any];
+    challenger: any;
+    acceptor: any;
+    map: string;
+    center: { x: number; y: number };
+    /** How far its ground reaches from the center, in px. */
+    radius: number;
+}
+
+/**
+ * A duel is over. One called off during its countdown ends too, as "cancelled", without having started. One that had
+ * begun ends as "cancelled", with no winner, when staff took one of the two away (an admin's summon or teleport).
+ * With more than one server node it is emitted once, on the node that ended the duel.
+ */
+export interface DuelEndedEvent {
+    duelId: string;
+    /** When it ended (ms since the epoch). */
+    time: number;
+    reason: "defeat" | "forfeit" | "left_radius" | "no_action" | "death" | "disconnect" | "cancelled";
+    /** The two duelists: who challenged, then who accepted. One who left the game, or is played on another server node, is given as { id, username }. */
+    players: [any, any];
+    /** Null when nobody won: it was cancelled, or both lost it at once. */
+    winner: any | null;
+    loser: any | null;
 }
 
 export interface PartyChatEvent {

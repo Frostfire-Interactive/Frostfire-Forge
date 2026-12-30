@@ -25,6 +25,7 @@ import { holdPlayerLock, playerHandoff } from "./handoff";
 import { IdAllocator } from "./ids";
 import { invitations } from "./invitations";
 import { summonClaims } from "./summonclaims";
+import { duelBook } from "./duelbook";
 import { LayerNumbers } from "./layerseq";
 import { tableOf, useLayerTables } from "./layerkey";
 import { LayerSeats, mapsToPrepare, useLayerSeats } from "./seats";
@@ -459,6 +460,8 @@ export async function startCluster(
     invitations.attach(store);
     teardown.rest.push({ what: "detach invitations", run: () => invitations.attach(null) });
     summonClaims.attach(store);
+    duelBook.attach(store);
+    teardown.rest.push({ what: "detach the duel book", run: () => duelBook.attach(null) });
     teardown.rest.push({ what: "detach summon claims", run: () => summonClaims.attach(null) });
     // Phase 7: a peer that died, or this node found dead (Task 13). Handlers before the bus starts.
     const death = new NodeDeath(store, {

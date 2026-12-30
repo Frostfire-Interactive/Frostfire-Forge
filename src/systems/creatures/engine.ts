@@ -47,6 +47,7 @@ import { projectileTravelMs } from "./projectile";
 import { withPeriodicBonus } from "../spellmath";
 import { setting } from "../gamesettings/store";
 import { isCopyKey } from "../dungeons/copykey";
+import { noteDuelAttack } from "../duels";
 import {
   AIState,
   type AbilityArea,
@@ -932,6 +933,9 @@ export class CreatureCombatSystem {
   // ---------------------------------------------------------------- damage
 
   damageCreature(creature: CreatureInstance, attackerId: string, amount: number, now: number, threatMultiplier = 1, textKind: CombatTextKind | null = null, passed = false): number {
+    // A duelist who goes at their opponent's minion is fighting the duel: it counts as going at the opponent, as a
+    // hit on the opponent does (hits.ts). Without it one who only fought the minion lost for not attacking.
+    if (creature.owner) noteDuelAttack(attackerId, creature.owner);
     if (creature.remote) {
       this.world.forwardHit?.(creature, { attackerId, amount, threatMultiplier, textKind });
       // The owner cannot mark a mirror in combat; the attacker is a player of this node.
