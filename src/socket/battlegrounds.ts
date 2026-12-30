@@ -92,7 +92,7 @@ async function showAll(names: Iterable<string>): Promise<void> {
 
 const waitingOf = (state: QueueState, defs: Battleground[]): BattleWaiting =>
   Object.fromEntries(defs.map((def) => [def.id, { waiting: waitingCount(state, def.id), running: state.running.filter((one) => one.battleground === def.id).length }]));
-const playable = async (): Promise<Battleground[]> => (await battlegroundDefs.all()).filter((def) => def.enabled && problemsOf(def).length === 0);
+export const playable = async (): Promise<Battleground[]> => (await battlegroundDefs.all()).filter((def) => def.enabled && problemsOf(def).length === 0);
 
 /** The battles that run, for staff. */
 export async function battlesNow(): Promise<BattleRunning[]> {

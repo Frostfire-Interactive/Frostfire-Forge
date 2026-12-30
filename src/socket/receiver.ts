@@ -186,11 +186,16 @@ registerPlayerAction("party-update", async (p, { members, notice, leader, raid }
     }
   });
   // A party frame starts full for a member out of view: each member tells the others where its bars are now.
-  if (p.stats) await sendStatsToPartyMembers(p.username, p.id, p.stats);
+  if (p.stats) await sendStatsToPartyMembers(p.username, p.id, p.stats, false);
   // Cluster mode: the member comes onto the party's layer, on whichever node plays it there.
   if (clusterEnabled() && typeof leader === "string" && Array.isArray(members) && members.length > 1) {
     void joinPartyLayer(p, { leader, members }).catch((error) => log.warn(`${p.username} could not join their party's layer: ${error}`));
   }
+});
+/** One of the party has just come in and asks where this member's bars are now. */
+registerPlayerAction("party-stats", async (p, { to }) => {
+  if (!p.stats || typeof to !== "string" || !hasName(p.party, to)) return;
+  await deliverToPlayer(to, packetManager.updateStats({ target: p.id, username: p.username, stats: p.stats }));
 });
 /** A member became something else: class, subclass and role of all of them. */
 registerPlayerAction("party-roles", (p) => sendPartyRoles(p, p.party ?? []));
@@ -1783,7 +1788,7 @@ import type { EffectResult } from "../cluster/effects";
 import "../cluster/aoievent";
 import { playerGhostKind } from "../cluster/kinds/players";
 import { withShownStats } from "../systems/xpshown";
-import { hasName } from "../modules/names";
+import { hasName, sameName } from "../modules/names";
 export const defaultMap = (settings as any).default_map?.replace(".json", "") || "main";
 /** The largest frame the server takes (webtransport.maxPayloadMB), and whether it is a benchmark server, which takes it from anyone. */
 const MAX_FRAME_BYTES = 1024 * 1024 * ((settings as any)?.webtransport?.maxPayloadMB || 1);
@@ -2993,7 +2998,6 @@ export async function transitionPlayerToMap(
   if (player.moving || gameLoop.isPlayerMoving(player.id)) await forceStopPlayerMovement(player);
 
   loot.cancelCleanup(player.username);
-  player._dungeonChoice = undefined;
 
   const dismounted = player.mounted === true && isInteriorMap(newMapName);
   if (dismounted) {
@@ -4476,6 +4480,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     if (playerData.party?.length) {
       const partyId = Number(playerData.party_id);
       sendPacket(wt, packetManager.updateParty({ members: playerData.party, leader: await parties.getPartyLeader(partyId), raid: await parties.isRaid(partyId) }));
+      void sharePartyStats(playerCache.get(wt.data.id))
+        .catch((error) => log.error(`The health and mana of the party could not be sent to ${playerData.username}: ${error}`));
     }
     void sendSubclass(playerCache.get(wt.data.id))
       .then(() => sendPartyRoles(playerCache.get(wt.data.id), playerData.party ?? []))
@@ -4484,6 +4490,10 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
       .catch((error) => log.error(`The battleground queue's status could not be sent to ${playerData.username}: ${error}`));
     void import("./finder").then((finder) => finder.sendFinderStatus(playerData.username))
       .catch((error) => log.error(`The group finder's status could not be sent to ${playerData.username}: ${error}`));
+    void import("./dungeonsettings").then((settings) => settings.sendDungeonSettings(playerData.username))
+      .catch((error) => log.error(`The dungeon settings of ${playerData.username} could not be sent: ${error}`));
+    void import("./windowpictures").then((pictures) => pictures.sendWindowPictures(playerData.username))
+      .catch((error) => log.error(`The pictures of the windows could not be sent to ${playerData.username}: ${error}`));
     sendPacket(wt, packetManager.spellParticles([...new Set([...await spellParticleList(), ...particlesOfLooks()])]));
     void sendProfessionsOf({ wt, username: playerData.username })
       .catch((error) => log.error(`The professions of ${playerData.username} could not be sent: ${error}`));
@@ -6032,7 +6042,15 @@ listener.on(Events.PLAYER_DEATH, (payload: { player?: any }) => {
     .catch((error) => log.error(`The item effects of ${dead.username} could not be ended by their death: ${error}`));
 });
 
-export async function sendStatsToPartyMembers(playerUsername: string, playerId: string, stats: any) {
+/** The player has just come in: the frames of their party start full and without numbers, so each member says where its bars are now, and they are told of the player's. */
+export async function sharePartyStats(p: any): Promise<void> {
+  if (!p) return;
+  for (const member of p.party ?? []) if (!sameName(member, p.username)) await runOnPlayer(member, "party-stats", { to: p.username });
+  if (p.stats) await sendStatsToPartyMembers(p.username, p.id, p.stats, false);
+}
+
+/** Where a player's bars are, to the rest of the party. As a rule it may get lost, as the next change says it again; not `mayGetLost` for what is said only once. */
+export async function sendStatsToPartyMembers(playerUsername: string, playerId: string, stats: any, mayGetLost = true) {
   const partyId = await parties.getPartyId(playerUsername);
   if (!partyId) return;
 
@@ -6049,7 +6067,7 @@ export async function sendStatsToPartyMembers(playerUsername: string, playerId: 
         username: playerUsername,
         stats: stats,
       }),
-      { bestEffort: true }
+      { bestEffort: mayGetLost }
     );
   }
 }

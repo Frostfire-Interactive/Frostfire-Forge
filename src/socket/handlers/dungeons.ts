@@ -1,17 +1,24 @@
-import { pickDungeonSize, portalPeek, portalPreview, portalPreviewFor } from "../dungeons";
+import { portalPeek, portalPreview, portalPreviewFor } from "../dungeons";
+import { changeDungeonSettings, sendDungeonSettings } from "../dungeonsettings";
 import { packetManager } from "../packet_manager";
 import { sendPacket } from "../receiver";
 import type { PacketContext } from "./context";
 
-export const handles: ReadonlySet<string> = new Set(["DUNGEON_SIZE_PICK", "DUNGEON_PORTAL_PREVIEW", "DUNGEON_PORTAL_PEEK"]);
+export const handles: ReadonlySet<string> = new Set(["DUNGEON_SETTINGS", "DUNGEON_SETTINGS_SET", "DUNGEON_PORTAL_PREVIEW", "DUNGEON_PORTAL_PEEK"]);
 
 export async function handle(ctx: PacketContext): Promise<unknown> {
   const { currentPlayer, type, data } = ctx;
   switch (type) {
 
-      case "DUNGEON_SIZE_PICK": {
+      case "DUNGEON_SETTINGS": {
         if (!currentPlayer) return;
-        await pickDungeonSize(currentPlayer, data);
+        await sendDungeonSettings(currentPlayer.username);
+        break;
+      }
+      case "DUNGEON_SETTINGS_SET": {
+        if (!currentPlayer) return;
+        const refused = await changeDungeonSettings(currentPlayer.username, (data ?? {}) as Record<string, unknown>);
+        if (refused) sendPacket(currentPlayer.wt, packetManager.notify({ message: refused }));
         break;
       }
       // What a portal leads to, for the picture of it drawn inside the portal.

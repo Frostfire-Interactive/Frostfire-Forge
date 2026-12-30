@@ -16,7 +16,7 @@ let lostAfterWriting: boolean;
 /** Whether an INSERT reports the id it gave the row. */
 let reportsInsertId: boolean;
 
-const LOAD = "SELECT id, leader, members, raid FROM parties";
+const LOAD = "SELECT id, leader, members, raid, dungeon_choice FROM parties";
 
 const accountOf = (username: string) => accountsTable.find((row) => row.username === String(username).toLowerCase());
 

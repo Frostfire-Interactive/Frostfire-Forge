@@ -5,6 +5,7 @@ const packetQueue = new Map<string, (() => void)[]>();
 import { forgetNpcStream, warmStreamDataWithin } from "../systems/npcStreaming";
 import { ensureAreaColumns } from "../systems/creatures/repository";
 import { ensureDungeonModes } from "../systems/dungeons/progress";
+import { ensureDungeonChoice } from "../systems/dungeons/choice";
 import { ensureGearColumn } from "../systems/lootTable";
 import { ensureNpcTitleColumn, ensureNpcWalkColumn } from "../systems/npcs";
 import { ensureObjectiveAreaColumn } from "../systems/quests/definitions";
@@ -259,6 +260,8 @@ await ensureNpcTitleColumn();
 await ensureAreaColumns();
 // The dungeon modes (dungeons, creature_templates and creature_abilities) and what characters did in them, the same way.
 await ensureDungeonModes();
+// The difficulty and raid size that characters and parties go in with, the same way.
+await ensureDungeonChoice();
 await ensureBattlegrounds();
 await ensureGearColumn();
 await ensureNpcWalkColumn();

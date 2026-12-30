@@ -6,7 +6,7 @@ import type { Entry } from "../systems/finder/queue";
 let table: Array<{ id: number; leader: string; members: string; raid: number }> = [];
 let next = 1;
 async function database(sql: string, params: any[] = []): Promise<any> {
-  if (sql.startsWith("SELECT id, leader, members, raid FROM parties")) return table.map((row) => ({ ...row }));
+  if (sql.startsWith("SELECT id, leader, members, raid, dungeon_choice FROM parties")) return table.map((row) => ({ ...row }));
   if (sql.startsWith("INSERT INTO parties")) {
     table.push({ id: next, leader: params[0], members: params[1], raid: 0 });
     return { lastInsertRowid: next++, affectedRows: 1 };

@@ -339,7 +339,7 @@ describe("the group finder's list", () => {
     expect((await r.finder.board.view("tom"))).toMatchObject({ mine: { kind: "group", leads: false }, groups: [{ members: 2, roles: { tank: 0, healer: 0, damage: 2 } }] });
     expect(r.told.tom!.group).toMatchObject({ mode: "heroic", entrance: { map: "world" }, canRefill: false });
     expect(r.entered).toEqual([]);
-    expect(await r.finder.madeFor(1, 1)).toEqual({ mode: "heroic", size: 5 });
+    expect(await r.finder.madeFor(1, 1)).toEqual({});
     expect(await r.finder.board.reply("dan", "hal", false)).toBeNull();
     expect(r.said.at(-1)).toEqual(["hal", "Dan declined your request to join."]);
   });
@@ -359,14 +359,14 @@ describe("the group finder's list", () => {
     await r.finder.partyChanged(["tom", "dan", "dot", "dee", "hal"]);
     expect(await r.finder.board.view("hal")).toMatchObject({ mine: null, groups: [], players: [] });
     expect(r.told.hal!.group).toMatchObject({ dungeonId: 1, mode: "heroic", entrance: { x: 100 } });
-    expect(await r.finder.madeFor(id, 1)).toEqual({ mode: "heroic", size: 5 });
+    expect(await r.finder.madeFor(id, 1)).toEqual({});
   });
 
   test("a raid group is listed at the raid's largest size, and taking the listing off takes its way off too", async () => {
     const r = realm(), id = r.setParty("tom", "dan");
     expect(await r.finder.board.list("tom", { as: "group", mode: "normal", dungeon: 3 })).toBeNull();
     expect((await r.finder.board.view("hal")).groups[0]).toMatchObject({ members: 2, size: 20 });
-    expect(await r.finder.madeFor(id, 3)).toEqual({ mode: "normal", size: 20 });
+    expect(await r.finder.madeFor(id, 3)).toEqual({});
     await r.finder.board.unlist("dan");
     expect((await r.finder.board.view("hal")).groups).toHaveLength(1);
     await r.finder.board.unlist("tom");

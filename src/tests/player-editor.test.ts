@@ -687,12 +687,12 @@ describe("party", () => {
       expect((await act(action, data)).ok).toBe(true);
     }
     // The two tables as wholes, and none of the questions that used to be asked one by one.
-    const asked = queries.filter((q) => /^SELECT (guild_id|party_id) FROM accounts|^SELECT (id|name|leader|members|id, name, leader, members|id, name, leader, motd|id, leader, members|id, leader, members, raid) FROM (guilds|parties)\b|^SELECT .+ FROM (guild_ranks|guild_members)\b/.test(q));
+    const asked = queries.filter((q) => /^SELECT (guild_id|party_id) FROM accounts|^SELECT (id|name|leader|members|id, name, leader, members|id, name, leader, motd|id, leader, members, raid, dungeon_choice|id, leader, members|id, leader, members, raid) FROM (guilds|parties)\b|^SELECT .+ FROM (guild_ranks|guild_members)\b/.test(q));
     expect(asked).toEqual([
       "SELECT id, name, leader, motd FROM guilds",
       "SELECT username, guild_id, rank_index, public_note, officer_note FROM guild_members",
       "SELECT guild_id, rank_index, name, permissions FROM guild_ranks",
-      "SELECT id, leader, members, raid FROM parties",
+      "SELECT id, leader, members, raid, dungeon_choice FROM parties",
     ]);
   });
 });

@@ -1,4 +1,4 @@
-import type { DungeonMode, DungeonModes, ModeOffer } from "./modes";
+import type { DungeonMode, DungeonModes } from "./modes";
 
 export type DungeonType = "dungeon" | "raid";
 export type DungeonSize = 5 | 10 | 20;
@@ -22,14 +22,13 @@ export interface CopyRecord {
     battle?: string;
 }
 export type RefusalReason = "disabled" | "copy_full" | "party_too_big" | "no_entries" | "leader_must_open"
-    | "leader_picks_mode" | "mode_closed" | "mode_level";
+    | "mode_closed" | "mode_level";
 export type EntryDecision =
     | { kind: "rejoin"; copy: CopyRecord }
     | { kind: "join"; copy: CopyRecord }
     | { kind: "open"; size: DungeonSize; mode?: DungeonMode }
-    /** `modes`: the difficulties to choose from as well, when there is a choice. */
-    | { kind: "choose_size"; sizes: DungeonSize[]; modes?: ModeOffer[] }
-    | { kind: "refuse"; reason: RefusalReason; limit?: number; waitMs?: number; level?: number; };
+    /** `larger`: the raid has a larger size than the one chosen. */
+    | { kind: "refuse"; reason: RefusalReason; limit?: number; larger?: boolean; waitMs?: number; level?: number; };
 export interface PortalSpot { map: string; x: number; y: number }
 /** dungeon: leads into a dungeon copy (or out of one, on a copy's map). teleport: leads one way to a live place. */
 export type PortalKind = "dungeon" | "teleport";

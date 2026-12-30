@@ -13,12 +13,12 @@ import { freePlaces, makeParty, partyById } from "../systems/finder/group";
 import { setting } from "../systems/gamesettings/store";
 import parties from "../systems/parties";
 import { roleOfCharacter } from "../systems/subclasschoice";
-import { mapOf } from "./battledetails";
 import { enterWithGroup } from "./dungeons";
 import { announceJoin } from "./handlers/social";
 import { wayInto } from "./mapways";
 import { packetManager } from "./packet_manager";
 import { sendPacket, titleOfMap } from "./receiver";
+import { dungeonSpot } from "./windowpictures";
 
 /** The group finder in the running game: it reads parties, characters and dungeons here, and tells players how things stand. */
 
@@ -42,8 +42,7 @@ export const finder = createFinder({
   }),
   dungeons: () => dungeonDefs.all(),
   look: async (name) => {
-    const bosses = creatures.bossDetails(name), last = bosses.at(-1), map = await mapOf(name);
-    return { bosses: bosses.map(({ x: _x, y: _y, ...boss }) => boss), picture: map && { map, x: last?.x ?? map.width / 2, y: last?.y ?? map.height / 2 } };
+    return { bosses: creatures.bossDetails(name).map(({ x: _x, y: _y, ...boss }) => boss), picture: await dungeonSpot(name) };
   },
   levels: (map) => creatures.levelsOn(map),
   entrance: async (def) => {

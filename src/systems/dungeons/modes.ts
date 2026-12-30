@@ -107,19 +107,6 @@ export function modeLockText(lock: ModeLock): string {
     }
 }
 
-/** One choice in the window at the portal. `locked` says why it cannot be picked. */
-export interface ModeOffer { mode: DungeonMode; label: string; locked: string | null }
-
-/** The modes to choose from, or none when only normal is open to the character: it goes straight in. */
-export function modeOffers(def: Pick<DungeonDef, "modes">, who: ModeCharacter): ModeOffer[] {
-    const offers = DUNGEON_MODES.filter((mode) => mode === "normal" || def.modes?.[mode].enabled)
-        .map((mode) => {
-            const lock = modeLock(def, mode, who);
-            return { mode, label: MODE_LABELS[mode], locked: lock && modeLockText(lock) };
-        });
-    return offers.some((o) => o.mode !== "normal" && !o.locked) ? offers : [];
-}
-
 /** How a copy's creatures differ from the map's own. `boss` is for its bosses, where they have numbers of their own. */
 export interface CopyScale extends ModeMultiplier {
     boss?: ModeMultiplier & { spells: number }; level?: number | null; spells?: number; mechanics?: number; cooldowns?: number; bossMoney?: number; mode?: DungeonMode; gearReset?: GearReset;

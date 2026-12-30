@@ -10,12 +10,11 @@ const ask = mock(async (sql: string, values: any[] = []) => {
 mock.module("../controllers/sqldatabase", () => databaseModule({ default: ask }));
 mock.module("../systems/characterids", () => ({ characterIdOf: async (name: string) => name.length, needCharacterId: async (name: string) => name.length }));
 
-const { copyScale, gearPeriod, lootTableIn, modeLock, modeOffers, parseModes } = await import("../systems/dungeons/modes");
+const { copyScale, gearPeriod, lootTableIn, modeLock, parseModes } = await import("../systems/dungeons/modes");
 const { decideEntry, refusalMessage } = await import("../systems/dungeons/rules");
 const { DEFAULT_MULTIPLIERS } = await import("../systems/dungeons/types");
 const { abilitiesIn, markUsed } = await import("../systems/creatures/abilities");
 const { dungeonProgress } = await import("../systems/dungeons/progress");
-const { pickSize } = await import("../systems/dungeons/glue");
 
 const modes = parseModes({
     heroic: { enabled: true, minLevel: 50, level: 50, health: 10, damage: 5, spells: 2, bossHealth: 12, bossDamage: 7, bossSpells: 3, mechanics: 1.2, cooldowns: 0.8, bossMoney: 1.5, gearReset: "daily" },
@@ -31,26 +30,20 @@ describe("which modes are open", () => {
         for (const raw of [null, undefined, "", "{", "[]", 5]) expect(parseModes(raw).heroic.enabled).toBe(false);
         expect(parseModes({ heroic: { enabled: true, health: -4, level: "x", gearReset: "hourly" } }).heroic).toMatchObject({ health: 1.5, level: null, gearReset: "none" });
     });
-    test("a player below the level goes straight into normal, and is not asked", () => {
+    test("normal is open at any level", () => {
         expect(enter({ who: { level: 20 } })).toEqual({ kind: "open", size: 5 });
         expect(enter()).toEqual({ kind: "open", size: 5 });
     });
     test("a mode asks for its level", () => {
-        const lower = { modes: { ...modes, mythic: { ...modes.mythic, minLevel: 60 } } };
-        expect(modeOffers(lower, veteran).map((o) => o.locked)).toEqual([null, null, "Requires level 60"]);
         expect(modeLock(def, "mythic", { level: 49 })).toEqual({ reason: "mode_level", level: 50 });
     });
     test("no difficulty asks for a clear of another", () => {
-        expect(modeOffers(def, veteran).map((o) => o.locked)).toEqual([null, null, null]);
         expect(enter({ who: veteran, mode: "mythic" })).toEqual({ kind: "open", size: 5, mode: "mythic" });
     });
 });
 
 describe("going in", () => {
-    test("the choice is offered, then the mode picked is opened", () => {
-        const asked: any = enter({ who: veteran });
-        expect(asked.kind).toBe("choose_size");
-        expect(asked.modes.map((m: any) => m.mode)).toEqual(["normal", "heroic", "mythic"]);
+    test("the mode chosen is opened", () => {
         expect(enter({ who: veteran, mode: "heroic" })).toEqual({ kind: "open", size: 5, mode: "heroic" });
         expect(enter({ who: veteran, mode: "normal" })).toEqual({ kind: "open", size: 5 });
     });
@@ -58,10 +51,8 @@ describe("going in", () => {
         expect(enter({ who: { level: 10 }, mode: "heroic" })).toEqual({ kind: "refuse", reason: "mode_level", level: 50 });
         expect(enter({ mode: "heroic", def: { ...def, modes: undefined }, who: veteran })).toEqual({ kind: "refuse", reason: "mode_closed" });
     });
-    test("in a party the leader chooses", () => {
-        const party = { party: ["ann", "bob"], leader: "bob", who: veteran };
-        expect(enter(party)).toEqual({ kind: "refuse", reason: "leader_picks_mode" });
-        expect(enter({ ...party, leader: "Ann" }).kind).toBe("choose_size");
+    test("anyone of a party may go in first, at the party's difficulty", () => {
+        expect(enter({ party: ["ann", "bob"], leader: "bob", who: veteran, mode: "heroic" })).toEqual({ kind: "open", size: 5, mode: "heroic" });
     });
     test("members who follow need the mode open to them too, but one already inside always gets back in", () => {
         const copy: any = { key: "crypt~a", dungeonId: 1, size: 5, entered: ["bob"], nodeId: null, openedAt: 1, bossTotal: 1, cleared: false, emptySince: null, mode: "heroic" };
@@ -73,16 +64,6 @@ describe("going in", () => {
     });
     test("every refusal says what is missing", () => {
         expect(refusalMessage({ kind: "refuse", reason: "mode_level", level: 50 })).toBe("You must be level 50 for this difficulty.");
-    });
-    test("a pick must be one of the modes offered and open", async () => {
-        const entered: any[] = [];
-        const deps: any = { now: () => 1, enter: async (req: any) => { entered.push(req.mode); return { kind: "refuse", reason: "disabled", message: "" }; }, partyOf: async () => ({ party: [], leader: null }), notify() {}, warpCooldownLeft: () => 0, warn() {} };
-        const p = (): any => ({ username: "ann", location: { map: "main", position: { x: 0, y: 0 } }, _dungeonChoice: {
-            dungeonId: 1, sizes: [5], modes: modeOffers(def, veteran), authorization: "k", portal: { map: "main", x: 0, y: 0 }, area: { position: { x: 0, y: 0 }, size: { width: 0, height: 0 } }, until: 99 } });
-        for (const mode of ["impossible", "easy", undefined]) await pickSize(deps, p(), { authorization: "k", size: 5, mode });
-        expect(entered).toEqual([]);
-        await pickSize(deps, p(), { authorization: "k", size: 5, mode: "heroic" });
-        expect(entered).toEqual(["heroic"]);
     });
 });
 

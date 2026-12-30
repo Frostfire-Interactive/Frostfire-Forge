@@ -3,22 +3,15 @@ import { bareName as bare, isCopyKey } from "./copykey";
 import type { EntryRequest, EntryResult } from "./entry";
 import { closeDue, dueStranded, loginPlacement, portalEntered, strandedPlayers, strandedSince } from "./rules";
 import type { CopyRecord, DungeonPortalObject, DungeonSize, PortalSpot } from "./types";
-import { asMode, type DungeonMode, type ModeOffer } from "./modes";
+import type { DungeonMode } from "./modes";
 import { warpCooldownNotice } from "../warpcooldown";
 import { teleportDestination } from "./peek";
 import { ARRIVAL_FACING, arrivalSpot } from "../portalpairs";
 import { hasName, sameName } from "../../modules/names";
 
-export const SIZE_CHOICE_MS = 60_000;
-export const SIZE_CHOICE_REACH = 64;
-
-export interface PortalArea { position: { x: number; y: number }; size: { width: number; height: number } }
-
-export interface PendingChoice { dungeonId: number; sizes: DungeonSize[]; modes?: ModeOffer[]; authorization: string; portal: PortalSpot; area: PortalArea; until: number }
-
 export interface PortalPlayer {
     username: string; isDead?: boolean; isGhost?: boolean; combat?: boolean;
-    _portalBusy?: boolean; _dungeonChoice?: PendingChoice;
+    _portalBusy?: boolean;
     location?: { map?: string; position?: { x: number; y: number } };
 }
 
@@ -28,17 +21,15 @@ export interface PortalDeps {
     setPortal(username: string, spot: PortalSpot): Promise<void>;
     entrance(copy: CopyRecord): Promise<{ x: number; y: number }>;
     moveInto(player: PortalPlayer, key: string, at: { x: number; y: number }): Promise<boolean>;
-    /** The difficulty and size the player's group was made for at this dungeon, by the group finder; undefined when it was not. */
-    madeFor?(player: PortalPlayer, dungeonId: number): Promise<{ mode: DungeonMode; size: DungeonSize } | undefined>;
+    /** Undefined when the group finder did not make the player's group for this dungeon; the difficulty and size when it made it for those. */
+    madeFor?(player: PortalPlayer, dungeonId: number): Promise<{ mode?: DungeonMode; size?: DungeonSize } | undefined>;
+    /** The difficulty and size that the player, or their party's leader, chose, as this dungeon has them; undefined when it is gone. */
+    chosen(player: PortalPlayer, dungeonId: number): Promise<{ mode: DungeonMode; size: DungeonSize } | undefined>;
     /** Moves a player through a teleport portal, as a warp does (same map, another map, or another node). False when it failed. */
     teleport(player: PortalPlayer, spot: PortalSpot): Promise<boolean>;
     sendOut(player: PortalPlayer): Promise<void>;
     stop(player: PortalPlayer): Promise<void>;
-    offerSizes(player: PortalPlayer, offer: { dungeonId: number; name: string; sizes: DungeonSize[]; modes?: ModeOffer[]; authorization: string; expiresInMs: number }): void;
-    dungeonName(id: number): Promise<string>;
     notify(player: PortalPlayer, message: string): void;
-    authorization(): string;
-    now(): number;
     /** The warp cooldown left (ms), and its start and end (systems/warpcooldown.ts). */
     warpCooldownLeft(username: string): number;
     startWarpCooldown(username: string): void;
@@ -114,7 +105,7 @@ export async function portalStep(deps: PortalDeps, p: PortalPlayer, map: string,
                 return true;
             });
         }
-        return await portalEntry(deps, p, portal.dungeonId!, arrivalSpot(map, portal), undefined, portal);
+        return await portalEntry(deps, p, portal.dungeonId!, arrivalSpot(map, portal));
     } catch (error) {
         return portalFailed(deps, p, error);
     } finally {
@@ -122,58 +113,17 @@ export async function portalStep(deps: PortalDeps, p: PortalPlayer, map: string,
     }
 }
 
-export async function portalEntry(deps: PortalDeps, p: PortalPlayer, dungeonId: number, spot: PortalSpot, size?: DungeonSize, area?: PortalArea, mode?: DungeonMode): Promise<boolean> {
-    const { party, leader } = await deps.partyOf(p), made = await deps.madeFor?.(p, dungeonId);
-    const result = await deps.enter({ username: p.username, party, leader, dungeonId, size: size ?? made?.size, mode: mode ?? made?.mode, made: !!made });
+export async function portalEntry(deps: PortalDeps, p: PortalPlayer, dungeonId: number, spot: PortalSpot): Promise<boolean> {
+    const { party, leader } = await deps.partyOf(p), made = await deps.madeFor?.(p, dungeonId), { size, mode } = made?.mode ? made : await deps.chosen(p, dungeonId) ?? {};
+    const result = await deps.enter({ username: p.username, party, leader, dungeonId, size, mode, made: !!made });
     switch (result.kind) {
         case "enter": {
             await deps.setPortal(p.username, spot);
             return warpWithCooldown(deps, p, async () => deps.moveInto(p, result.copy.key, await deps.entrance(result.copy)));
         }
-        case "choose_size": {
-            const authorization = deps.authorization();
-            const at = area ?? { position: { x: spot.x, y: spot.y }, size: { width: 0, height: 0 } };
-            p._dungeonChoice = { dungeonId, sizes: result.sizes, modes: result.modes, authorization, portal: spot, area: at, until: deps.now() + SIZE_CHOICE_MS };
-            deps.offerSizes(p, { dungeonId, name: await deps.dungeonName(dungeonId), sizes: result.sizes, modes: result.modes, authorization, expiresInMs: SIZE_CHOICE_MS });
-            return false;
-        }
         case "refuse":
             deps.notify(p, result.message);
             return false;
-    }
-}
-
-const atPortal = (p: PortalPlayer, choice: PendingChoice): boolean => {
-    const pos = p.location?.position;
-    if (bare(p.location?.map ?? "") !== choice.portal.map || !pos) return false;
-    const { position, size } = choice.area;
-    const dx = Math.max(position.x - pos.x, 0, pos.x - (position.x + size.width));
-    const dy = Math.max(position.y - pos.y, 0, pos.y - (position.y + size.height));
-    return dx <= SIZE_CHOICE_REACH && dy <= SIZE_CHOICE_REACH;
-};
-
-/** A DUNGEON_SIZE_PICK: enters with the size when it answers the pending choice and the player is still at its portal. */
-export async function pickSize(deps: PortalDeps, p: PortalPlayer, data: { authorization?: unknown; size?: unknown; mode?: unknown } | null | undefined): Promise<boolean> {
-    const choice = p._dungeonChoice;
-    if (!choice || deps.now() >= choice.until) {
-        p._dungeonChoice = undefined;
-        return false;
-    }
-    const size = Number(data?.size) as DungeonSize;
-    if (typeof data?.authorization !== "string" || data.authorization !== choice.authorization || !choice.sizes.includes(size)) return false;
-    // the difficulty must be one that was offered and is open
-    const mode = choice.modes?.length ? asMode(data?.mode) : null;
-    if (choice.modes?.length && !choice.modes.some((offer) => offer.mode === mode && !offer.locked)) return false;
-    p._dungeonChoice = undefined;
-    if (!mayUsePortal(p)) return refusePortal(deps, p);
-    if (p._portalBusy || !atPortal(p, choice) || waitingToWarp(deps, p)) return false;
-    p._portalBusy = true;
-    try {
-        return await portalEntry(deps, p, choice.dungeonId, choice.portal, size, undefined, mode ?? undefined);
-    } catch (error) {
-        return portalFailed(deps, p, error);
-    } finally {
-        p._portalBusy = false;
     }
 }
 

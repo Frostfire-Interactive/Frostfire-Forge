@@ -1,6 +1,6 @@
 import { canSpend, lockoutWaitMs, type Lockout } from "./lockout";
 import { isCopyKey } from "./copykey";
-import { modeLock, modeOf, modeOffers, type DungeonMode, type ModeCharacter } from "./modes";
+import { modeLock, modeOf, type DungeonMode, type ModeCharacter } from "./modes";
 import type { CopyRecord, DungeonDef, DungeonPortalObject, DungeonSize, EntryDecision, PortalSpot } from "./types";
 
 export const EMPTY_CLOSE_MS = 300_000;
@@ -12,17 +12,17 @@ const newest = (copies: CopyRecord[]): CopyRecord | null =>
 
 export function decideEntry(input: {
     username: string; party: string[]; leader: string | null; def: DungeonDef;
-    copies: CopyRecord[]; lockout: Lockout; now: number; size?: DungeonSize;
-    /** The difficulty picked, or the one the group was made for; asked for when absent and there is a choice. */
-    mode?: DungeonMode;
+    copies: CopyRecord[]; lockout: Lockout; now: number;
+    /** The size and difficulty chosen (choice.ts), or those the group was made for. */
+    size?: DungeonSize; mode?: DungeonMode;
     /** The group finder made the group, for a size and a difficulty: anyone of it may go in first. */
     made?: boolean;
     /** Level and clears of the player; without them only normal is open. */
     who?: ModeCharacter;
 }): EntryDecision {
     const { username, party, leader, def, lockout, now, size, mode } = input;
-    // A group made for a difficulty goes to a copy of that one, whatever its players have been in before.
-    const copies = mode === undefined ? input.copies : input.copies.filter((c) => modeOf(c) === mode);
+    // Each difficulty and size has copies of its own, whatever others the players have been in before.
+    const copies = input.copies.filter((c) => (mode === undefined || modeOf(c) === mode) && (size === undefined || c.size === size));
     const who = input.who ?? { level: 0 };
 
     // Names compare without case: parties store them lowercase.
@@ -57,15 +57,11 @@ export function decideEntry(input: {
         return { kind: "refuse", reason: "leader_must_open" };
     }
 
-    const modes = mode === undefined ? modeOffers(def, who) : [];
-    if (modes.length && party.length > 1 && leader?.toLowerCase() !== me) return { kind: "refuse", reason: "leader_picks_mode" };
-
-    const chosen = size ?? (def.sizes.length === 1 ? def.sizes[0]! : null);
-    if (chosen === null || modes.length) return { kind: "choose_size", sizes: def.sizes, ...(modes.length ? { modes } : {}) };
+    const chosen = size ?? def.sizes[0]!;
     const lock = modeLock(def, mode ?? "normal", who);
     if (lock) return { kind: "refuse", ...lock };
 
-    if (party.length > chosen) return { kind: "refuse", reason: "party_too_big", limit: chosen };
+    if (party.length > chosen) return { kind: "refuse", reason: "party_too_big", limit: chosen, ...(def.sizes.some((other) => other > chosen) ? { larger: true } : {}) };
     if (!spendable) return noEntries();
     return { kind: "open", size: chosen, ...(mode && mode !== "normal" ? { mode } : {}) };
 }
@@ -74,9 +70,8 @@ export function refusalMessage(d: Extract<EntryDecision, { kind: "refuse" }>): s
     switch (d.reason) {
         case "disabled": return "This dungeon is closed.";
         case "copy_full": return "This dungeon is full.";
-        case "party_too_big": return `Your group is too large for this dungeon (limit ${d.limit}).`;
+        case "party_too_big": return d.larger ? `Your group is too large for the raid size of ${d.limit}. Your party leader can choose a larger one.` : `Your group is too large for this dungeon (limit ${d.limit}).`;
         case "leader_must_open": return "Your party leader must open this raid.";
-        case "leader_picks_mode": return "Your party leader must go in first and choose the difficulty.";
         case "mode_closed": return "This difficulty is closed.";
         case "mode_level": return `You must be level ${d.level} for this difficulty.`;
         case "no_entries": return `You have used all 10 dungeon entries this hour. Next entry in ${Math.ceil((d.waitMs ?? 0) / 60000)} min.`;

@@ -6,11 +6,11 @@ import { afterLeaving, joinOutcome } from "./partyrules";
 import { hasName } from "../modules/names";
 
 /** A party as the table has it: `members` is the comma-separated list, the leader first. */
-type PartyRow = { id: number; leader: string; members: string | null; raid: boolean };
+type PartyRow = { id: number; leader: string; members: string | null; raid: boolean; choice?: string | null };
 
 const rows = tableCache<PartyRow>("parties", async () => {
-    const result = await query("SELECT id, leader, members, raid FROM parties", []) as any[];
-    return (result || []).map((row: any) => ({ id: row.id, leader: row.leader, members: row.members, raid: !!Number(row.raid) }));
+    const result = await query("SELECT id, leader, members, raid, dungeon_choice FROM parties", []) as any[];
+    return (result || []).map((row: any) => ({ id: row.id, leader: row.leader, members: row.members, raid: !!Number(row.raid), choice: row.dungeon_choice ?? null }));
 });
 
 const lower = (value: string | null) => String(value ?? "").toLowerCase();
@@ -203,6 +203,14 @@ const parties = {
         if (!partyId) return;
         await writing([], () => query("UPDATE parties SET raid = 1 WHERE id = ?", [partyId]));
         await change(partyId, { raid: true });
+    },
+    /** The difficulty and raid size the party goes in with, as kept (systems/dungeons/choice.ts); null before there is one. */
+    async getDungeonChoice(partyId: number): Promise<string | null> {
+        return (await rows.find(byId(partyId)))?.choice ?? null;
+    },
+    async setDungeonChoice(partyId: number, choice: string): Promise<void> {
+        await writing([], () => query("UPDATE parties SET dungeon_choice = ? WHERE id = ?", [choice, partyId]));
+        await change(partyId, { choice });
     },
     async getPartyLeader(partyId: number): Promise<string | null> {
         if (!partyId) return null;

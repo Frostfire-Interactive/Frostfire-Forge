@@ -1,4 +1,5 @@
 import { boardChanged, finder, sendFinderStatus, watchBoard } from "../finder";
+import { chooseListed } from "../dungeonsettings";
 import { packetManager } from "../packet_manager";
 import { sendPacket, subscriptionLocked } from "../receiver";
 import { inviteToParty } from "./social";
@@ -29,7 +30,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
       }
       case "FINDER_LIST": {
         if (barred()) return;
-        refused(await finder.board.list(p.username, given));
+        const why = await finder.board.list(p.username, given);
+        refused(why);
+        if (!why && given.as === "group") await chooseListed(p.username, Number(given.dungeon), given.mode);
         await boardChanged(p.username);
         break;
       }

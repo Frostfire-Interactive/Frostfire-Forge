@@ -1568,6 +1568,7 @@ const createDungeonTables = async () => {
     )
   `);
   await addColumnIfMissing("parties", "raid", "INTEGER NOT NULL DEFAULT 0");
+  for (const table of ["parties", "dungeon_characters"]) await addColumnIfMissing(table, "dungeon_choice", "TEXT DEFAULT NULL");
   await addColumnIfMissing("creature_spawn_pools", "spacing", "REAL NOT NULL DEFAULT 3");
 };
 

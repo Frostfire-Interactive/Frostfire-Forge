@@ -327,10 +327,11 @@ export function createFinder(deps: FinderDeps) {
             });
         },
 
-        /** What a party's group was made for, at this dungeon's door: its difficulty and its size. Undefined when the finder made none for it. */
-        async madeFor(partyId: number | null, dungeonId: number): Promise<{ mode: DungeonMode; size: DungeonSize } | undefined> {
+        /** What a party's group was made for, at this dungeon's door: the queue's its difficulty and size, a listed one's neither, as it goes by its leader's choice. Undefined when the finder made none for it. */
+        async madeFor(partyId: number | null, dungeonId: number): Promise<{ mode?: DungeonMode; size?: DungeonSize } | undefined> {
             const group = partyId ? (await keep.read()).groups.find((one) => one.partyId === partyId && one.dungeonId === dungeonId) : undefined, def = group && await defOf(dungeonId);
-            return group && def ? { mode: difficultyOf(group.mode), size: largestSize(def) } : undefined;
+            if (!group || !def) return undefined;
+            return group.mode === "lfg" ? { mode: difficultyOf(group.mode), size: largestSize(def) } : {};
         },
 
         /** Now and then: answers that did not come, players who are gone, and groups that are done. */

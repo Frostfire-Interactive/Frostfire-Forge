@@ -1,5 +1,7 @@
 import type { BattleResult, BattleView, ScoreRow, WatchedBattle } from "./battlefield";
 import type { BattleOffer, BattleRunning, BattleWaiting, BattleStatus } from "./battlegrounds";
+import type { WindowPictures } from "./windowpictures";
+import type { DungeonSettings } from "./dungeonsettings";
 import type { BattleDetails } from "./battledetails";
 import type { Board as FinderBoardView } from "../systems/finder/board";
 import type { FinderOffer, FinderStatus } from "../systems/finder";
@@ -1765,11 +1767,7 @@ export const packetManager = {
       packet.encode(JSON.stringify({ type: "DUNGEON_EDITOR_RESULT", data })),
     ] as any[];
   },
-  dungeonSizeChoice: (data: { dungeonId: number; name: string; sizes: number[]; modes?: Array<{ mode: string; label: string; locked: string | null }>; authorization: string; expiresInMs: number }) => {
-    return [
-      packet.encode(JSON.stringify({ type: "DUNGEON_SIZE_CHOICE", data })),
-    ] as any[];
-  },
+  dungeonSettings: (data: DungeonSettings) => [packet.encode(JSON.stringify({ type: "DUNGEON_SETTINGS", data }))] as any[],
   battlegroundEditorData: (data: any) => [packet.encode(JSON.stringify({ type: "BATTLEGROUND_EDITOR_DATA", data }))] as any[],
   battlegroundEditorResult: (data: { ok: boolean; errors: string[]; fields?: Record<string, string>; name?: string; id?: number; action?: string; data: any }) => [packet.encode(JSON.stringify({ type: "BATTLEGROUND_EDITOR_RESULT", data }))] as any[],
   battleOffer: (data: BattleOffer) => [packet.encode(JSON.stringify({ type: "BATTLE_OFFER", data }))] as any[],
@@ -1784,6 +1782,7 @@ export const packetManager = {
   liveBattleData: (data: { battles: BattleRunning[]; inside: string | null }) => [packet.encode(JSON.stringify({ type: "LIVE_BATTLE_DATA", data }))] as any[],
   liveBattleView: (data: WatchedBattle) => [packet.encode(JSON.stringify({ type: "LIVE_BATTLE_VIEW", data }))] as any[],
   liveBattleResult: (data: { ok: boolean; errors: string[] }) => [packet.encode(JSON.stringify({ type: "LIVE_BATTLE_RESULT", data }))] as any[],
+  windowPictures: (data: WindowPictures) => [packet.encode(JSON.stringify({ type: "WINDOW_PICTURES", data }))] as any[],
   finderOffer: (data: FinderOffer) => [packet.encode(JSON.stringify({ type: "FINDER_OFFER", data }))] as any[],
   finderBoard: (data: FinderBoardView) => [packet.encode(JSON.stringify({ type: "FINDER_BOARD", data }))] as any[],
   finderStatus: (data: FinderStatus) => [packet.encode(JSON.stringify({ type: "FINDER_STATUS", data }))] as any[],

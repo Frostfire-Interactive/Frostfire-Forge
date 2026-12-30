@@ -1799,6 +1799,7 @@ const createDungeonTables = async () => {
     FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
   )`);
   await addColumnIfMissing("parties", "raid", "TINYINT NOT NULL DEFAULT 0");
+  for (const table of ["parties", "dungeon_characters"]) await addColumnIfMissing(table, "dungeon_choice", "VARCHAR(80) NULL");
   await addColumnIfMissing("creature_spawn_pools", "spacing", "DECIMAL(6,2) NOT NULL DEFAULT 3");
 };
 

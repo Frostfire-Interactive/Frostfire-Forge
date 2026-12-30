@@ -5,7 +5,7 @@ import { COPY_EDITOR_NOTICE, COPY_EDITOR_REFUSED, dueStranded, editorRefusedInCo
 import { memoryCopyBook } from "../systems/dungeons/copybook";
 import {
     enterFrom, LFG_REFUSALS,
-    PORTAL_COMBAT_NOTICE, PORTAL_FAILED_NOTICE, SIZE_CHOICE_MS, copyKilled, dungeonTick, leaveCopy, loginSpot, pickSize, portalCrossing, portalStep,
+    PORTAL_COMBAT_NOTICE, PORTAL_FAILED_NOTICE, copyKilled, dungeonTick, leaveCopy, loginSpot, portalCrossing, portalStep,
     type LeaveDeps, type PortalDeps, type TickDeps, type TickInside,
 } from "../systems/dungeons/glue";
 import type { EntryRequest, EntryResult } from "../systems/dungeons/entry";
@@ -54,11 +54,8 @@ function portalSetup(results: EntryResult[]) {
         teleport: async (_p, spot) => { calls.push(`teleport ${spot.map} ${spot.x} ${spot.y}`); return true; },
         sendOut: async (p) => { calls.push(`out ${p.username}`); },
         stop: async () => { calls.push("stop"); },
-        offerSizes: (_p, offer) => { calls.push(`offer ${offer.dungeonId} ${offer.name} ${offer.sizes.join(",")} ${offer.authorization}`); },
-        dungeonName: async () => "Crypt",
         notify: (_p, message) => { calls.push(`notify ${message}`); },
-        authorization: () => "tok",
-        now: () => clock,
+        chosen: async () => ({ mode: "heroic", size: 5 }),
         warpCooldownLeft: (u) => Math.max(0, (readyAt.get(u) ?? 0) - clock),
         startWarpCooldown: (u) => { readyAt.set(u, clock + WARP_COOLDOWN_MS); calls.push(`cooldown ${u}`); },
         endWarpCooldown: (u) => { readyAt.delete(u); calls.push(`no cooldown ${u}`); },
@@ -77,6 +74,13 @@ describe("enterFrom", () => {
         expect(await enterFrom({ ...deps, outside: async () => ({ map: "road", x: 1, y: 2 }) }, walker(), 1, at)).toBe(true);
         expect(requests).toEqual([{ username: "ann", party: ["ann", "bob"], leader: "ann", dungeonId: 1, size: 20, mode: "normal", made: true }]);
         expect(calls.filter((call) => /^(portal|into)/.test(call))).toEqual(["portal ann town 40 61", "into crypt~a 10 7"]);
+    });
+
+    test("a listed group goes in at its leader's choice, whoever of it is first", async () => {
+        const { deps, requests } = portalSetup([{ kind: "enter", copy: record(), paid: true }]);
+        deps.madeFor = async () => ({});
+        await portalStep(deps, walker(), "town", [portal], outside, inside);
+        expect(requests).toEqual([{ username: "ann", party: ["ann", "bob"], leader: "ann", dungeonId: 1, size: 5, mode: "heroic", made: true }]);
     });
 
     test("one who is in another dungeon comes back to its door", async () => {
@@ -107,17 +111,6 @@ describe("portalStep", () => {
         expect(calls.length).toBe(1);
     });
 
-    test("a size pick in combat is refused and told why", async () => {
-        const { deps, calls, requests } = portalSetup([{ kind: "choose_size", sizes: [10, 20] }, { kind: "enter", copy: record({ size: 10 }), paid: true }]);
-        const p: any = { username: "ann", location: { map: "town", position: inside } };
-        await portalStep(deps, p, "town", [portal], outside, inside);
-        p.combat = true;
-        calls.length = 0;
-        expect(await pickSize(deps, p, { authorization: "tok", size: 10 })).toBe(false);
-        expect(calls).toEqual([`notify ${PORTAL_COMBAT_NOTICE}`]);
-        expect(requests.length).toBe(1);
-    });
-
     test("a portal that fails is logged and told, and the step goes on", async () => {
         const { deps, calls } = portalSetup([]);
         deps.enter = async () => { throw new Error("db down"); };
@@ -125,16 +118,6 @@ describe("portalStep", () => {
         expect(await portalStep(deps, p, "town", [portal], outside, inside)).toBe(false);
         expect(calls).toEqual(["stop", "warn Dungeon portal of ann failed: Error: db down", `notify ${PORTAL_FAILED_NOTICE}`]);
         expect(p._portalBusy).toBe(false);
-    });
-
-    test("a size pick that fails is logged and told", async () => {
-        const { deps, calls } = portalSetup([{ kind: "choose_size", sizes: [10, 20] }]);
-        const p: any = { username: "ann", location: { map: "town", position: inside } };
-        await portalStep(deps, p, "town", [portal], outside, inside);
-        deps.enter = async () => { throw new Error("db down"); };
-        calls.length = 0;
-        expect(await pickSize(deps, p, { authorization: "tok", size: 10 })).toBe(false);
-        expect(calls).toEqual(["warn Dungeon portal of ann failed: Error: db down", `notify ${PORTAL_FAILED_NOTICE}`]);
     });
 
     test("only stepping from outside to inside fires", async () => {
@@ -148,7 +131,7 @@ describe("portalStep", () => {
         const copy = record();
         const { deps, calls, requests } = portalSetup([{ kind: "enter", copy, paid: true }]);
         expect(await portalStep(deps, { username: "ann" }, "town.json", [portal], outside, inside)).toBe(true);
-        expect(requests).toEqual([{ username: "ann", party: ["ann", "bob"], leader: "ann", dungeonId: 1, size: undefined, mode: undefined, made: false }]);
+        expect(requests).toEqual([{ username: "ann", party: ["ann", "bob"], leader: "ann", dungeonId: 1, size: 5, mode: "heroic", made: false }]);
         expect(calls).toEqual(["stop", "portal ann town 110 156", "cooldown ann", "into crypt~a 10 7"]);
     });
 
@@ -175,47 +158,6 @@ describe("portalStep", () => {
         expect(calls).toEqual(["stop", "notify This dungeon is closed."]);
     });
 
-    test("a size choice is offered, kept 60 s, and a matching pick enters with that size", async () => {
-        const copy = record({ size: 10 });
-        const { deps, calls, requests, tick } = portalSetup([{ kind: "choose_size", sizes: [10, 20] }, { kind: "enter", copy, paid: true }]);
-        const p: any = { username: "ann", location: { map: "town", position: inside } };
-        expect(await portalStep(deps, p, "town", [portal], outside, inside)).toBe(false);
-        expect(calls).toEqual(["stop", "offer 1 Crypt 10,20 tok"]);
-        expect(p._dungeonChoice.until).toBe(1000 + SIZE_CHOICE_MS);
-
-        expect(await pickSize(deps, p, { authorization: "wrong", size: 10 })).toBe(false);
-        expect(await pickSize(deps, p, { authorization: "tok", size: 5 })).toBe(false);
-        expect(requests.length).toBe(1);
-
-        tick(SIZE_CHOICE_MS - 1);
-        expect(await pickSize(deps, p, { authorization: "tok", size: 10 })).toBe(true);
-        expect(requests[1]).toEqual({ username: "ann", party: ["ann", "bob"], leader: "ann", dungeonId: 1, size: 10, mode: undefined, made: false });
-        expect(calls.slice(2)).toEqual(["portal ann town 110 156", "cooldown ann", "into crypt~a 10 7"]);
-        expect(p._dungeonChoice).toBeUndefined();
-        expect(await pickSize(deps, p, { authorization: "tok", size: 10 })).toBe(false);
-    });
-
-    test("a pick after 60 s is ignored", async () => {
-        const { deps, requests, tick } = portalSetup([{ kind: "choose_size", sizes: [10, 20] }]);
-        const p: any = { username: "ann" };
-        await portalStep(deps, p, "town", [portal], outside, inside);
-        tick(SIZE_CHOICE_MS);
-        expect(await pickSize(deps, p, { authorization: "tok", size: 10 })).toBe(false);
-        expect(requests.length).toBe(1);
-    });
-
-    test("a pick from another map or away from the portal is refused and the choice dropped", async () => {
-        for (const location of [{ map: "cave.json", position: inside }, { map: "crypt~b", position: inside }, { map: "town", position: { x: 400, y: 110 } }]) {
-            const { deps, requests } = portalSetup([{ kind: "choose_size", sizes: [10, 20] }, { kind: "enter", copy: record({ size: 10 }), paid: true }]);
-            const p: any = { username: "ann", location: { map: "town", position: inside } };
-            await portalStep(deps, p, "town", [portal], outside, inside);
-            p.location = location;
-            expect(await pickSize(deps, p, { authorization: "tok", size: 10 })).toBe(false);
-            expect(p._dungeonChoice).toBeUndefined();
-            expect(requests.length).toBe(1);
-        }
-    });
-
     test("going in starts the warp cooldown; a portal stepped into during it is refused with the time left, and works after it", async () => {
         const { deps, calls, tick } = portalSetup([{ kind: "enter", copy: record(), paid: true }]);
         expect(await portalStep(deps, { username: "ann" }, "town", [portal], outside, inside)).toBe(true);
@@ -238,9 +180,8 @@ describe("portalStep", () => {
         expect(requests).toEqual([]);
     });
 
-    test("a refusal or a size offer starts no cooldown; a move that fails ends the one it started", async () => {
-        const refused = portalSetup([{ kind: "refuse", reason: "disabled", message: "This dungeon is closed." }, { kind: "choose_size", sizes: [10, 20] }]);
-        await portalStep(refused.deps, { username: "ann" }, "town", [portal], outside, inside);
+    test("a refusal starts no cooldown; a move that fails ends the one it started", async () => {
+        const refused = portalSetup([{ kind: "refuse", reason: "disabled", message: "This dungeon is closed." }]);
         await portalStep(refused.deps, { username: "ann" }, "town", [portal], outside, inside);
         expect(refused.calls.filter((c) => c.includes("cooldown"))).toEqual([]);
         expect(refused.deps.warpCooldownLeft("ann")).toBe(0);
@@ -257,25 +198,6 @@ describe("portalStep", () => {
         expect(thrown.deps.warpCooldownLeft("ann")).toBe(0);
     });
 
-    test("a size pick during the cooldown is refused with the time left", async () => {
-        const { deps, calls, requests } = portalSetup([{ kind: "choose_size", sizes: [10, 20] }, { kind: "enter", copy: record({ size: 10 }), paid: true }]);
-        const p: any = { username: "ann", location: { map: "town", position: inside } };
-        await portalStep(deps, p, "town", [portal], outside, inside);
-        deps.startWarpCooldown("ann");
-        calls.length = 0;
-        expect(await pickSize(deps, p, { authorization: "tok", size: 10 })).toBe(false);
-        expect(calls).toEqual(["notify You can warp again in 1 second."]);
-        expect(requests.length).toBe(1);
-    });
-
-    test("a pick a step beside the portal still enters", async () => {
-        const { deps, requests } = portalSetup([{ kind: "choose_size", sizes: [10, 20] }, { kind: "enter", copy: record({ size: 10 }), paid: true }]);
-        const p: any = { username: "ann", location: { map: "town.json", position: inside } };
-        await portalStep(deps, p, "town.json", [portal], outside, inside);
-        p.location.position = { x: 90, y: 110 };
-        expect(await pickSize(deps, p, { authorization: "tok", size: 10 })).toBe(true);
-        expect(requests.length).toBe(2);
-    });
 });
 
 describe("portalStep through a teleport portal", () => {

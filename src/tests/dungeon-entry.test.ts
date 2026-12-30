@@ -73,10 +73,8 @@ describe("enterDungeon", () => {
         expect((r as any).message.startsWith("You have used all 10")).toBe(true);
     });
 
-    test("raid leader gets choose_size, then enters with size 20", async () => {
+    test("a raid opens at the size chosen", async () => {
         const s = setup(def({ type: "raid", sizes: [10, 20] }));
-        const r = await enterDungeon(s.deps, req("ann", ["ann"], "ann"));
-        expect(r).toEqual({ kind: "choose_size", sizes: [10, 20] });
         const e = await enterDungeon(s.deps, req("ann", ["ann"], "ann", 20));
         expect(e.kind).toBe("enter");
         expect((e as any).copy.size).toBe(20);

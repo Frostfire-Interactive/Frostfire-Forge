@@ -1,6 +1,5 @@
 import * as settings from "../config/settings.json";
 import { ARRIVAL_FACING, markPortalArrival } from "../systems/portalpairs";
-import { randomUUID } from "node:crypto";
 import { clusterBlocks, clusterNodes, clusterPinMap, clusterSelf, clusterUnpinMap } from "../cluster";
 import { objectViews } from "../cluster/kinds/objects";
 import log from "../modules/logger";
@@ -12,12 +11,13 @@ import playerCache from "../services/playermanager";
 import spatialGrid from "../services/spatialgrid";
 import creatures from "../systems/creatures";
 import { dungeonCharacters } from "../systems/dungeons/characterstate";
+import { choiceFor, choiceOf } from "../systems/dungeons/choice";
 import { copyBook } from "../systems/dungeons/copybook";
 import { bareName as bare, clientMapName, copyKey, isCopyKey, newCopyId, templateOf } from "../systems/dungeons/copykey";
 import { dungeonDefs } from "../systems/dungeons/definitions";
 import { copyScale, type DungeonMode } from "../systems/dungeons/modes";
 import { enterDungeon, type EntryDeps } from "../systems/dungeons/entry";
-import { copyKilled, dungeonTick, enterFrom, leaveCopy, loginSpot, pickSize, portalCrossing, portalStep, type PortalDeps, type TickInside } from "../systems/dungeons/glue";
+import { copyKilled, dungeonTick, enterFrom, leaveCopy, loginSpot, portalCrossing, portalStep, type PortalDeps, type TickInside } from "../systems/dungeons/glue";
 import { AIState } from "../systems/creatures/types";
 import { Events, listener } from "../systems/events";
 import parties from "../systems/parties";
@@ -218,14 +218,14 @@ function portalDeps(): PortalDeps {
             await transitionPlayerToMap(p, key, { x: at.x, y: at.y, direction }, p.wt, spawnBatchQueue, despawnBatchQueue);
             return true;
         },
+        chosen: async (p, dungeonId) => {
+            const def = await dungeonDefs.get(dungeonId);
+            return def ? choiceFor(def, await choiceOf(p.username)) : undefined;
+        },
         teleport: (p: any, spot) => teleportPlayer(p, spot),
         sendOut: (p) => sendToPortal(p),
         stop: (p) => forceStopPlayerMovement(p),
-        offerSizes: (p, offer) => sendIfOpen(p, packetManager.dungeonSizeChoice(offer)),
-        dungeonName: async (id) => (await dungeonDefs.get(id))?.name ?? "Dungeon",
         notify: (p, message) => sendIfOpen(p, packetManager.notify({ message })),
-        authorization: () => randomUUID(),
-        now: Date.now,
         warpCooldownLeft: (username) => warpReadyIn(username),
         startWarpCooldown: (username) => setWarpReadyIn(username, WARP_COOLDOWN_MS),
         endWarpCooldown: (username) => setWarpReadyIn(username, 0),
@@ -488,10 +488,6 @@ function startPortalPeekFeed(): void {
             running = false;
         }
     }, PEEK_RATE_MS);
-}
-
-export function pickDungeonSize(p: any, data: any): Promise<boolean> {
-    return pickSize(portalDeps(), p, data);
 }
 
 export function dungeonLoginSpot(username: string, savedMap: string) {

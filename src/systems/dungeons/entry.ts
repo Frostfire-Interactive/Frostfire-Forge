@@ -3,7 +3,7 @@ import type { dungeonCharacters } from "./characterstate";
 import { decideEntry, refusalMessage } from "./rules";
 import type { CopyRecord, DungeonDef, DungeonSize, RefusalReason } from "./types";
 import { hasName } from "../../modules/names";
-import type { DungeonMode, ModeCharacter, ModeOffer } from "./modes";
+import type { DungeonMode, ModeCharacter } from "./modes";
 
 export interface EntryDeps {
     book: CopyBook;
@@ -23,7 +23,6 @@ export interface EntryRequest {
 
 export type EntryResult =
     | { kind: "enter"; copy: CopyRecord; paid: boolean }
-    | { kind: "choose_size"; sizes: DungeonSize[]; modes?: ModeOffer[] }
     | { kind: "refuse"; reason: RefusalReason; message: string };
 
 const refuse = (reason: RefusalReason, waitMs?: number): EntryResult =>
@@ -45,7 +44,6 @@ async function run(deps: EntryDeps, req: EntryRequest): Promise<EntryResult> {
     const decision = decideEntry({ username, party, leader, def, copies, lockout: await deps.lockouts.lockout(username), now, size, mode, made, who: await deps.character?.(username) });
     switch (decision.kind) {
         case "rejoin": return { kind: "enter", copy: decision.copy, paid: false };
-        case "choose_size": return decision;
         case "refuse": return { kind: "refuse", reason: decision.reason, message: refusalMessage(decision) };
         case "join":
         case "open": {
