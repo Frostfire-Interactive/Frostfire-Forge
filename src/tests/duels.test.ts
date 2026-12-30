@@ -15,6 +15,7 @@ const { setting, textSetting } = await import("../systems/gamesettings/store");
 const { takeHit } = await import("../systems/hits");
 const { clearDots, dotDebuffs } = await import("../systems/dots");
 const layerManager = (await import("../services/layermanager")).default;
+const { updatePlayerAOI } = await import("../socket/aoi");
 const { applySpellEffects, clearSlows, clearStuns, isStunned } = await import("../systems/spelleffects");
 const { addCarried, addModifier, carriedBy, clearModifiers, modifiersOf } = await import("../systems/modifiers");
 await import("../systems/modifiereffects");
@@ -461,6 +462,26 @@ describe("the layers of a map", () => {
     layers.set(a.id, "duelmap:layer_1").set(b.id, "duelmap:layer_2");
     expect(startDuel(a, b)).toBe(false);
     expect(isInDuel(a.id)).toBe(false);
+  });
+
+  test("a duelist who crosses a block border is not taken down to a layer with room", async () => {
+    const realBlock = layerManager.updatePlayerBlock.bind(layerManager), realMove = layerManager.movePlayerToLayer.bind(layerManager);
+    // Wherever they step, a lower layer has room for them.
+    layerManager.updatePlayerBlock = () => "duelmap:layer_1";
+    layerManager.movePlayerToLayer = () => {};
+    try {
+      const [a] = fighting();
+      const other = stand(300, 300);
+      for (const p of [a, other]) p.aoi = { layerId: "duelmap:layer_2", aoiRadius: 500, mapChangeSequence: 0, playersInAOI: new Set() };
+      await updatePlayerAOI(a);
+      await updatePlayerAOI(other);
+      expect(a.aoi.layerId).toBe("duelmap:layer_2");
+      // (anyone else is: that is what the border does)
+      expect(other.aoi.layerId).toBe("duelmap:layer_1");
+    } finally {
+      layerManager.updatePlayerBlock = realBlock;
+      layerManager.movePlayerToLayer = realMove;
+    }
   });
 
   test("a duelist taken to another layer has left the duel's ground", () => {

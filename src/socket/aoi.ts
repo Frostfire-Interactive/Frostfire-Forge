@@ -476,7 +476,11 @@ export async function updatePlayerAOI(
 
   try {
     const lowerLayerId = layerManager.updatePlayerBlock(player.id, currentPos.x, currentPos.y);
-    if (lowerLayerId && !hasPartyMemberOnLayer(player, player.aoi.layerId)) {
+    // A lower layer has room where they now stand: they go down to it, unless that would part them from their party
+    // or from their duel. A duelist stays on the layer of their duel until it is over: on another one the two no
+    // longer see each other, and the one who crossed a block border would have left the duel (duels.ts outOf). The
+    // emptying of overflow layers takes them down afterwards (condenseLayers).
+    if (lowerLayerId && !hasPartyMemberOnLayer(player, player.aoi.layerId) && !isInDuel(String(player.id))) {
       switchPlayerLayer(player, lowerLayerId, despawnBatchQueue);
     }
 
