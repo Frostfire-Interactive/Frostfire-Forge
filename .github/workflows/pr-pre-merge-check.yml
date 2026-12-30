@@ -1,0 +1,46 @@
+name: PR Pre-Merge Check
+
+on:
+  pull_request:
+    branches:
+      - development
+
+concurrency:
+    group: 'pr-check-${{ github.ref}}'
+    cancel-in-progress: true
+
+jobs:
+ test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+
+      # The config files are not in git, and the type check needs them
+      - name: Verify Config Generation
+        run: |
+          bun create-config --environment local
+          if [ ! -f "src/config/settings.json" ]; then
+            echo "❌ Config generation failed: settings.json not created"
+            exit 1
+          fi
+          if [ ! -f "src/config/aoi.json" ]; then
+            echo "❌ Config generation failed: aoi.json not created"
+            exit 1
+          fi
+          echo "✅ All config files generated successfully"
+
+      - name: Run Unit Tests
+        run: bun test --parallel
+
+      - name: Run Type Checking
+        run: bun check

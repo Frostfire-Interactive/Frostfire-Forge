@@ -1,0 +1,196 @@
+name: Development Release Pipeline
+
+# A push to development is tested with the development branches of the gateway and the asset server,
+# published as the development image, and gets a pre-release on GitHub.
+on:
+  push:
+    branches:
+      - development
+    paths:
+      - 'src/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'Dockerfile.*'
+      - 'docker-compose*.yml'
+
+permissions:
+  contents: read
+  packages: write
+
+# A newer push replaces the run of the one before.
+concurrency:
+  group: development-release-pipeline
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/frostfire-interactive/frostfire-forge-dev
+
+jobs:
+  validate:
+    name: Validate Code Quality
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Verify Environment Configuration
+        run: |
+          if [ ! -f "package.json" ]; then
+            echo "❌ package.json not found"
+            exit 1
+          fi
+          if [ ! -f "src/socket/server.ts" ]; then
+            echo "❌ Game server entry point not found"
+            exit 1
+          fi
+          echo "✅ Configuration validation passed"
+
+  test-integration:
+    name: Test Asset Server, Gateway and Game Server Integration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      - name: Checkout Gateway Repository
+        uses: actions/checkout@v6
+        with:
+          ref: development
+          repository: Frostfire-Interactive/Frostfire-Forge-Gateway
+          path: gateway
+
+      - name: Checkout Asset Server Repository
+        uses: actions/checkout@v6
+        with:
+          ref: development
+          repository: Frostfire-Interactive/Frostfire-Forge-Assets
+          path: assets
+
+      - name: Start Asset Server with Docker Compose
+        run: docker compose -p gateway -f assets/src/docker/docker-compose.dev.yml --env-file assets/.env.development up -d && sleep 10
+
+      - name: Start Gateway with Docker Compose
+        run: docker compose -p gateway -f gateway/src/docker/docker-compose.dev.yml up -d && sleep 10
+
+      - name: Start Game Server with Docker Compose
+        run: docker compose -p gateway -f src/docker/docker-compose.dev.yml --env-file .env.development up -d && sleep 10
+
+      - name: Verify Asset Server Connectivity
+        run: |
+          echo "Checking if game server synced with asset server..."
+          sleep 5
+          ASSET_LOGS=$(docker compose -p gateway -f assets/src/docker/docker-compose.dev.yml --env-file assets/.env.development logs)
+          if echo "$ASSET_LOGS" | grep -q "Map sync for server-1"; then
+            echo "✅ Game server successfully synced with asset server"
+            echo "$ASSET_LOGS" | grep "Map sync for server-1"
+          else
+            echo "❌ Game server failed to sync with asset server"
+            echo "Asset server logs:"
+            echo "$ASSET_LOGS"
+            echo "Game server logs:"
+            docker compose -p gateway -f src/docker/docker-compose.dev.yml --env-file .env.development logs
+            exit 1
+          fi
+
+      - name: Verify Game Server Registration with Gateway
+        run: |
+          echo "Checking if game server registered with gateway..."
+          sleep 5
+          GATEWAY_LOGS=$(docker compose -p gateway -f gateway/src/docker/docker-compose.dev.yml logs)
+          if echo "$GATEWAY_LOGS" | grep -q "Server registered"; then
+            echo "✅ Game server successfully registered with gateway"
+            echo "$GATEWAY_LOGS" | grep "Server registered"
+          else
+            echo "❌ Game server failed to register with gateway"
+            echo "Gateway logs:"
+            echo "$GATEWAY_LOGS"
+            echo "Game server logs:"
+            docker compose -p gateway -f src/docker/docker-compose.dev.yml --env-file .env.development logs
+            echo "Asset server logs:"
+            docker compose -p gateway -f assets/src/docker/docker-compose.dev.yml --env-file assets/.env.development logs
+            exit 1
+          fi
+
+      - name: Cleanup
+        if: always()
+        run: |
+          docker compose -p gateway -f src/docker/docker-compose.dev.yml --env-file .env.development down
+          docker compose -p gateway -f gateway/src/docker/docker-compose.dev.yml down
+          docker compose -p gateway -f assets/src/docker/docker-compose.dev.yml --env-file assets/.env.development down
+
+  publish-development:
+    name: Build and Publish Development Docker Image
+    runs-on: ubuntu-latest
+    needs: [validate, test-integration]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      # The language service keeps its translation model in Git LFS; the image needs the real files, not pointers
+      - name: Download Translation Model
+        run: git submodule foreach --recursive git lfs pull
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and Push Development Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./src/docker/Dockerfile.dev
+          push: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+
+  # Named after the version that comes next, and numbered by the run: v1.5.0-dev.12 comes before v1.5.0.
+  create-prerelease:
+    name: Create GitHub Pre-release
+    runs-on: ubuntu-latest
+    needs: [publish-development]
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # The newest full release: pre-releases are never the latest.
+          LAST=$(gh release view --json tagName --jq .tagName)
+          IFS=. read -r MAJOR MINOR PATCH <<< "${LAST#v}"
+          if [ "$PATCH" -ge 9 ]; then
+            NEXT="v$MAJOR.$((MINOR + 1)).0"
+          else
+            NEXT="v$MAJOR.$MINOR.$((PATCH + 1))"
+          fi
+          TAG="$NEXT-dev.$GITHUB_RUN_NUMBER"
+
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "$TAG" \
+            --notes "Docker image: $IMAGE:$GITHUB_SHA" \
+            --generate-notes \
+            --notes-start-tag "$LAST"
