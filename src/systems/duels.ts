@@ -90,6 +90,20 @@ const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|$
 const overHooks: Array<(aId: string, bId: string) => void> = [];
 export const onDuelOver = (fn: (aId: string, bId: string) => void): void => { overHooks.push(fn); };
 
+/**
+ * Takes away what two players left on each other in a duel that is over: damage over time, stuns and slows, harmful
+ * stat changes, areas on the ground, what one still owes the other, their minions' targets. Only what is of the other
+ * of the two goes. It can be asked more than once: a second time finds nothing. Used when a duel ends, and for a
+ * player who comes back with what was saved of them, or handed over, while the duel still ran (receiver.ts).
+ */
+export function endDuelLeftovers(aId: string, bId: string): void {
+  for (const hook of overHooks) {
+    try {
+      hook(String(aId), String(bId));
+    } catch { /* one that fails does not keep the rest from going */ }
+  }
+}
+
 // ── More than one server node ──
 //
 // The two of a duel can stand on different nodes: a map is split between nodes, and players near a border see and hit
@@ -482,6 +496,10 @@ function endDuel(duelId: string, winnerId: string | null, reason: DuelEndReason)
   // passes between the two (decided), and nothing else ends it (ending).
   duel.ending = true;
   duel.decided = true;
+  // It is over, whichever node's word stands, and nothing harmful passes between the two from here on: what they left
+  // on each other goes now and not when the store has answered. A player who is leaving the game is saved in this
+  // same moment (server.ts), and would otherwise be saved with the opponent's damage over time still on them.
+  if (duel.state === "active") endDuelLeftovers(duel.challengerId, duel.acceptorId);
   const mine: DuelVerdict = { winnerId, reason };
   cluster.settle(recordOf(duel), mine).then(
     (settled) => finishDuel(duel, settled.verdict, settled.mine),
@@ -522,11 +540,7 @@ function finishDuel(duel: Duel, verdict: DuelVerdict, announce: boolean): void {
   }
 
   // What the two left on each other (damage over time, areas on the ground) goes with the duel.
-  for (const hook of overHooks) {
-    try {
-      hook(duel.challengerId, duel.acceptorId);
-    } catch { /* one that fails does not keep the duel from ending */ }
-  }
+  endDuelLeftovers(duel.challengerId, duel.acceptorId);
 
   const loserId = winnerId ? otherOf(duel, winnerId) : null;
   const challenger = duelistOf(duel, duel.challengerId);

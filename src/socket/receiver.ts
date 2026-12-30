@@ -1831,7 +1831,7 @@ import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
 import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
 import {
-  DUEL_END_REASONS, adoptDuel, areDueling, cancelDuel, duelOverElsewhere, duelRadiusPx, duelRecordOf, duelShields, duelStriker, getDuelId, isInDuel, noteDuelAttack,
+  DUEL_END_REASONS, adoptDuel, areDueling, cancelDuel, duelOverElsewhere, endDuelLeftovers, duelRadiusPx, duelRecordOf, duelShields, duelStriker, getDuelId, isInDuel, noteDuelAttack,
   onPlayerDisconnect as duelDisconnect, setDuelCluster, setDuelOwnerOf, showDuelTo, startDuel, type DuelEndReason, type DuelRecord, type DuelVerdict,
 } from "../systems/duels";
 import { editorPlaces } from "../systems/editorplaces";
@@ -4065,7 +4065,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     mapIndex.addPlayer(_pcache.id, _pcache.location.map);
     // A duel they are in goes on here (duels across server nodes, below). Only now: they have their layer, and a duel
     // taken up before that would find them on none, which is off its ground (duels.ts outOf).
-    if (arrival) void resumeDuelOf(_pcache).catch((error) => log.error(`The duel of ${_pcache.username} was not taken up after their handoff: ${error}`));
+    // (kept with the player: what is put back on them later waits for it, dropDuelLeftovers)
+    if (arrival) _pcache.duelResumed = resumeDuelOf(_pcache).catch((error) => log.error(`The duel of ${_pcache.username} was not taken up after their handoff: ${error}`));
     loot.cancelCleanup(_pcache.username);
     if (resume) {
       // The client shows these creatures already: the next refresh sends only what differs (Deviation 15).
@@ -4416,6 +4417,9 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
           await effectsChanged(currentPlayer);
         }
 
+        // What was just put back may be what a duel's opponent left on them, from a duel that is over by now.
+        await dropDuelLeftovers(currentPlayer);
+
         if (resurrection.restoreOnLogin(currentPlayer)) {
           sendPacket(
             wt,
@@ -4755,7 +4759,7 @@ export async function answerDuelAcross(wt: any, acceptor: any, originator: strin
     accept = false;
   }
   // The id is named here, so that a duel made there can be called off from here if the answer is lost.
-  const duelId = `duel_${nodeId()}_${randomBytes(8).toString("hex")}`;
+  const duelId = `duel_${nodeId()}_${randomBytes(8)}`;
   const answer = await askPlayer<any>(inviter.username, "duel-answer", {
     authorization, by: String(acceptor.id), name: acceptor.username, accept, duelId,
     // (a challenge that was accepted and then found impossible here is taken back without a word to the challenger)
@@ -4843,6 +4847,26 @@ export async function resumeDuelOf(p: any): Promise<void> {
   }
   if (adoptDuel(record)) showDuelTo(p, true);
   else log.debug(`Duel ${record.id} of ${p.username} was not taken up here: ${other} or they are in another one`);
+}
+
+/**
+ * What was put back on a player who has just logged in or arrived by handoff can be older than the end of their duel:
+ * it was handed over while the duel ran, and the duel ended on the way; or it was saved by a node that went down
+ * before it could end the duel. Nothing holds it to 1 health any more. So once it is back on them, what the opponent
+ * of their last duel left on them is taken off, unless that duel still runs here.
+ */
+export async function dropDuelLeftovers(p: any): Promise<void> {
+  if (!CELLS_ON || !p?.username) return;
+  try {
+    await p.duelResumed;
+    const record = duelRecordFrom((await duelBook.duelOf(p.username))?.duel);
+    if (!record || getDuelId(String(p.id)) === record.id) return;
+    // (by name: one who logged in anew has another id than the duel knew them by)
+    const opponent = sameName(record.challengerUsername, p.username) ? record.acceptorId : record.challengerId;
+    endDuelLeftovers(String(p.id), opponent);
+  } catch (error) {
+    log.debug(`Whether ${p.username} came back from a duel could not be read: ${error}`);
+  }
 }
 
 export default async function packetReceiver(
