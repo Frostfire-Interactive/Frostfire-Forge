@@ -696,6 +696,28 @@ describe("a duelist who is taken away", () => {
     expect(isInDuel(b.id)).toBe(false);
   });
 
+  test("every move by staff calls the duel off before it moves anyone", () => {
+    const source = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+    /** The text from `from` up to the first `move` after it. */
+    const before = (text: string, from: string, move: string): string => {
+      const at = text.indexOf(from);
+      expect(at).toBeGreaterThan(-1);
+      const end = text.indexOf(move, at);
+      expect(end).toBeGreaterThan(at);
+      return text.slice(at, end);
+    };
+    const receiver = source("../socket/receiver.ts"), commands = source("../socket/handlers/commands.ts"), editors = source("../socket/handlers/editors.ts");
+    // The Player Editor puts a player somewhere, on their map or another.
+    expect(before(receiver, "relocate: async (target, map, x, y, direction) => {", "forceStopPlayerMovement(target)")).toContain("cancelDuel(target.id)");
+    // /summon, here and from another node.
+    expect(before(receiver, 'registerPlayerAction("cells-summon"', "teleportPlayerWrapper(target, map, x, y)")).toContain("cancelDuel(target.id)");
+    expect(before(commands, 'case "SUMMON"', "summonMove(")).toContain("cancelDuel(targetPlayer.id)");
+    // /teleport and /warp move the admin, and so does making a map.
+    expect(before(commands, 'case "TELEPORT"', "player.setLocation(")).toContain("cancelDuel(currentPlayer.id)");
+    expect(before(commands, 'case "WARP"', "player.setLocation(")).toContain("cancelDuel(currentPlayer.id)");
+    expect(before(editors, "const made = await requestCreateMap(request)", "player.setLocation(")).toContain("cancelDuel(currentPlayer.id)");
+  });
+
   test("there is nothing to call off for a player who is in no duel", () => {
     const a = stand(100, 100);
     ended.length = 0;

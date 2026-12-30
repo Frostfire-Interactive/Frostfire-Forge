@@ -5407,6 +5407,9 @@ playerEditor.setPlayerEditorBridge({
       log.info(`Relocation of ${target.username} skipped: the player is changing server node`);
       return;
     }
+    // Staff moves the player from the Player Editor: a duel of theirs is called off first, and nobody loses it
+    // (duels.ts cancelDuel), as for an admin's summon. Within the map too: where they are put is staff's choice.
+    cancelDuel(target.id);
     await forceStopPlayerMovement(target);
     if (map !== String(target.location?.map ?? "").replace(".json", "")) {
       target.location.position.direction = direction;

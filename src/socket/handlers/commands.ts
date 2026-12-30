@@ -2978,6 +2978,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
             if (!identifier) {
               if (heldInScene(wt, currentPlayer, currentPlayer)) break;
+              // An admin in a duel who warps away calls it off: the opponent is not handed a win (duels.ts cancelDuel).
+              cancelDuel(currentPlayer.id);
 
               const mapProps = mapPropertiesCache.find((m: any) => m.name === `${mapName}.json`);
               // A world names its own spawn (a town square): its centre may well be a lake
