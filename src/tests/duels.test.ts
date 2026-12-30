@@ -19,7 +19,9 @@ const { updatePlayerAOI } = await import("../socket/aoi");
 const { applySpellEffects, clearSlows, clearStuns, isStunned } = await import("../systems/spelleffects");
 const { addCarried, addModifier, carriedBy, clearModifiers, modifiersOf } = await import("../systems/modifiers");
 await import("../systems/modifiereffects");
-await import("../systems/aftermath");
+const { openDoors, passTime } = await import("../systems/aftermath");
+await import("../systems/spellextras");
+const { tiesOn, untie } = await import("../systems/ties");
 const { targetProblem } = await import("../socket/summonstones");
 const { mayHarm } = await import("../systems/creatures/minions");
 
@@ -736,5 +738,71 @@ describe("what the finishing hit leaves on the loser", () => {
     hit(a, b, 10);
     await applySpellEffects(bleed, a, b, nothing, nothing);
     expect(dotDebuffs(b)).toHaveLength(1);
+  });
+});
+
+describe("what the two of a duel hold on each other", () => {
+  const nothing = () => {};
+  /** A spell that ties its target to the caster in the four ways that deal damage by themselves. */
+  const hex = {
+    id: 9020, name: "Test Hex", icon: null, damage: 0,
+    effects: [
+      { type: "link", value: 50, duration: 30 },
+      { type: "debt", value: 50, duration: 30 },
+      { type: "later", cast: "Test Strike", duration: 30 },
+      { type: "doll", value: 50, duration: 30 },
+    ],
+  } as any;
+  const KINDS = ["link", "debt", "later", "doll"] as const;
+  const tied = (p: any) => KINDS.filter((kind) => tiesOn(String(p.id), kind).length > 0);
+  const carried = (p: any) => modifiersOf(p).flatMap((m: any) => m.carried ?? []).map((c: any) => c.type).sort();
+  afterEach(() => {
+    for (const p of players) {
+      clearModifiers(p.id);
+      untie(String(p.id));
+    }
+  });
+
+  test("a link, a debt, a strike that waits and a doll end with the duel, and show no more", async () => {
+    const [a, b] = fighting();
+    await applySpellEffects(hex, a, b, nothing, nothing);
+    expect(tied(b)).toEqual([...KINDS]);
+    expect(carried(b)).toEqual(["debt", "doll", "later", "link"]);
+    forfeitDuel(b.id);
+    expect(tied(b)).toEqual([]);
+    expect(carried(b)).toEqual([]);
+    expect(modifiersOf(b)).toHaveLength(0);
+  });
+
+  test("a debt that ended with the duel is not paid, and a strike that waited does not come", async () => {
+    const [a, b] = fighting();
+    await applySpellEffects(hex, a, b, nothing, nothing);
+    const came: string[] = [];
+    const was = openDoors({ pay: () => { came.push("paid"); }, later: () => { came.push("struck"); } });
+    try {
+      forfeitDuel(b.id);
+      passTime(Date.now() + 60_000);
+      expect(came).toEqual([]);
+    } finally {
+      openDoors(was);
+    }
+  });
+
+  test("what somebody else holds on a duelist stays", async () => {
+    const a = stand(100, 100), b = stand(140, 100), other = stand(120, 100);
+    await applySpellEffects(hex, other, b, nothing, nothing);
+    startDuel(a, b);
+    duelTick(afterCountdown());
+    forfeitDuel(b.id);
+    expect(tied(b)).toEqual([...KINDS]);
+    expect(carried(b)).toEqual(["debt", "doll", "later", "link"]);
+  });
+
+  test("both of the two are let go, the winner as the loser", async () => {
+    const [a, b] = fighting();
+    await applySpellEffects(hex, b, a, nothing, nothing);
+    forfeitDuel(b.id);
+    expect(tied(a)).toEqual([]);
+    expect(carried(a)).toEqual([]);
   });
 });

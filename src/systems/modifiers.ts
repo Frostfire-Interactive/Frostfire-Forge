@@ -8,7 +8,7 @@ import { addsUp, hasFlag, modifierHarms, modifierSum, modifierText } from "./mod
 /**
  * One stat a spell changes. `by`: the player who put it on somebody else, where a spell cast at them did. A modifier
  * is kept per spell and not per caster, so without it nothing could tell whose change it is: a duel that ends has to,
- * to take off what its two put on each other and nothing else (endChangesBy).
+ * to take off what its two put on each other and nothing else (endHarmBy).
  */
 export interface ModifierChange { stat: string; value: number; expiresAt: number; by?: string }
 
@@ -139,19 +139,24 @@ export function addModifier(player: any, spell: string, change: { stat: string; 
 }
 
 /**
- * Takes off a player the harmful stat changes that somebody put on them, before their time: `theirs` says whose. A
- * spell that held nothing else is gone with them; one that holds more (a change from somebody else, something it
- * carries) stays with what is left. Whoever has to know is told as for any that ended. Whether anything went.
+ * Takes off a player what somebody put on them to their harm, before its time: `theirs` says whose. That is the
+ * harmful stat changes, and the harmful things a spell has them carry (a link, a debt, a strike that waits: what
+ * shows on them of the ties in ties.ts, which whoever calls this ends as well). A spell that held nothing else is
+ * gone with them; one that holds more (a change from somebody else, something of their own) stays with what is
+ * left. Whoever has to know is told as for any that ended. Whether anything went.
  */
-export function endChangesBy(player: any, theirs: (by: string) => boolean, now: number = Date.now()): boolean {
+export function endHarmBy(player: any, theirs: (by: string) => boolean, now: number = Date.now()): boolean {
   const gone: ModifierInstance[] = [];
   let sheet = false, any = false;
   for (const m of [...listOf(player)]) {
     const off = m.changes.filter((c) => c.by !== undefined && c.expiresAt > now && modifierHarms(c.stat, c.value) && theirs(c.by));
-    if (!off.length) continue;
+    // (what a player carries of their own making, such as damage they put off, names themselves as its caster)
+    const carriedOff = (m.carried ?? []).filter((c) => c.harms && c.expiresAt > now && c.casterId !== String(player.id) && theirs(c.casterId));
+    if (!off.length && !carriedOff.length) continue;
     any = true;
     if (off.some((c) => SHEET_STATS.has(c.stat))) sheet = true;
     m.changes = m.changes.filter((c) => !off.includes(c));
+    if (carriedOff.length) m.carried = m.carried!.filter((c) => !carriedOff.includes(c));
     if (m.changes.length || m.guard || m.ready?.length || m.carried?.length) continue;
     const dropped = dropModifier(player, m.id);
     if (dropped) gone.push(dropped);

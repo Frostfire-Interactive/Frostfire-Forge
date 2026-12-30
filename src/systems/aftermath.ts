@@ -17,7 +17,7 @@ import { damageTaken, setOwing } from "./selfstate";
 import { passivesOf, passiveSum, setCounter } from "./spellpower";
 import { talentRules } from "./talents";
 import { duelSpares, duelStriker, onDuelOver } from "./duels";
-import { isUnder, setTieClock, sweepTies, tiesOf, tiesOn, tieCount, untie, untieAllOf, type Tie } from "./ties";
+import { isUnder, setTieClock, sweepTies, tiesOf, tiesOn, tieCount, untie, untieAllOf, untieBy, type Tie, type TieKind } from "./ties";
 
 // What comes after damage: what a link passes on, what is written down, answers to a blow, heals in need, and damage put
 // off. It works for whoever is hurt, creature or player.
@@ -446,6 +446,22 @@ onDuelOver((aId, bId) => {
     }
     if (forgiven) broadcastEffectsUpdate(target);
   }
+});
+
+/**
+ * The ties that end with a duel: all that work against who is tied. Four of them deal damage by themselves, long
+ * after the moment in which the two cannot harm each other is over (DUEL_GRACE_MS): a link passes on what its caster
+ * takes, a doll what its caster deals to others, a debt is paid and a strike that waits comes when their time is up.
+ * On a loser at 1 health any of them kills. The others make the caster's next blows worse (sure critical hits, a
+ * cloud that strikes along) or belong to damage over time that is gone already.
+ * Not "under": it says no more than that a spell was cast on them, and a friendly one stays.
+ */
+const ENDS_WITH_DUEL: ReadonlySet<TieKind> = new Set<TieKind>(["link", "doll", "debt", "later", "cloud", "sure", "carrier", "haste", "keeps"]);
+
+// A duel is over: what its two hold on each other is ended, and none of it is answered (a debt is not paid, a strike
+// that waited does not come). What shows of it on them is taken off in modifiereffects.ts.
+onDuelOver((aId, bId) => {
+  for (const [targetId, casterId] of [[aId, bId], [bId, aId]]) untieBy(targetId!, (by) => duelStriker(by) === casterId, ENDS_WITH_DUEL);
 });
 
 /** Goes on with what a player owes: they came from another server. */

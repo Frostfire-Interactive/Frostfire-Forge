@@ -5,7 +5,7 @@ import { Events } from "./events";
 import { broadcastEffectsUpdate, cancelEffect, dropDebuff, getVanishedEffectId, hiddenWhileStunned, registerEffectsPayloadProvider, registerSpellEffect, resolveParticleNames } from "./spelleffects";
 import playerCache from "../services/playermanager";
 import { duelStriker, onDuelOver } from "./duels";
-import { addGuard, addModifier, addReadied, endChangesBy, endModifier, isHarmfulModifier, modifierFlag, modifierLines, modifiersOf, setOnModifiersEnded, touchesSheet, type ModifierInstance } from "./modifiers";
+import { addGuard, addModifier, addReadied, endHarmBy, endModifier, isHarmfulModifier, modifierFlag, modifierLines, modifiersOf, setOnModifiersEnded, touchesSheet, type ModifierInstance } from "./modifiers";
 import { rollHeal } from "./spellmath";
 import { forTarget } from "./spellpower";
 import { dotDebuffs, dropDot, type DotInstance } from "./dots";
@@ -58,11 +58,13 @@ registerSpellEffect("modifier", async ({ caster, target, spell, effect }) => {
 
 // A duel is over: the harmful stat changes its two players put on each other go with it (less armor, more damage
 // taken, less healing), as their damage over time, stuns and slows do. A stat change did not say who cast it, since a
-// modifier is kept per spell: it does now (ModifierChange.by), and only what the opponent put on is taken off.
+// modifier is kept per spell: it does now (ModifierChange.by), and only what the opponent put on is taken off. So
+// does what shows on them of the opponent's ties (a link, a debt, a strike that waits): the ties themselves are
+// ended in aftermath.ts.
 onDuelOver((aId, bId) => {
   for (const [targetId, casterId] of [[aId, bId], [bId, aId]]) {
     const target = playerCache.get(targetId);
-    if (target) endChangesBy(target, (by) => duelStriker(by) === casterId);
+    if (target) endHarmBy(target, (by) => duelStriker(by) === casterId);
   }
 });
 
