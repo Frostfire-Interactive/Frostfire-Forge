@@ -1832,7 +1832,7 @@ import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
 import {
   DUEL_END_REASONS, adoptDuel, areDueling, cancelDuel, duelIdleMs, duelOverElsewhere, duelRecordFrom, endDuelLeftovers, duelRadiusPx, duelRecordOf, duelShields, duelStriker, getDuelId, isInDuel, noteDuelAttack,
-  onPlayerDisconnect as duelDisconnect, setDuelCluster, setDuelOwnerOf, showDuelTo, startDuel, type DuelEndReason, type DuelVerdict,
+  onPlayerDisconnect as duelDisconnect, setDuelCluster, setDuelOwnerOf, showDuelTo, startDuel, type DuelEndReason, type DuelRecord, type DuelVerdict,
 } from "../systems/duels";
 import { editorPlaces } from "../systems/editorplaces";
 import { dungeonDefs, dungeonTitle } from "../systems/dungeons/definitions";
@@ -3708,9 +3708,11 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     // A reconnect within the disconnect hold takes its held character back (systems/logout.ts): its live state (effects,
     // cooldowns, combat, corpse) is carried as a handoff carries it, and the duplicate kick below saves and drops the copy.
     const heldHere = arrival ? null : playerCache.get(String(wt.data.id));
-    const heldState = heldHere?.held && String(heldHere.username ?? "").toLowerCase() === String(playerData.username ?? "").toLowerCase()
-      ? handoffState(heldHere)
-      : null;
+    const takesBack = !!heldHere?.held && String(heldHere.username ?? "").toLowerCase() === String(playerData.username ?? "").toLowerCase();
+    // A duel does not outlast a lost connection. It ends before the state is taken, so that neither the duel nor what
+    // the opponent left on them is carried over: the duplicate kick below ends it too, but only after that.
+    if (takesBack) duelDisconnect(heldHere!.id);
+    const heldState = takesBack ? handoffState(heldHere) : null;
     if (heldState) {
       log.info(`[Hold] ${playerData.username} reconnected and takes the held character back`);
       // Where it stands and its stats come from the held character, not from the row (as old as the last save).
@@ -4053,7 +4055,8 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     // Their duel came with them, and this node holds it from this moment: nothing has been waited for since they
     // are in the cache. Read from the cluster store instead, it was not known here until the store had answered,
     // and a hit from their opponent in that time was a hit between two players in no duel, which can kill.
-    if (arrivalState?.duel && [arrivalState.duel.challengerId, arrivalState.duel.acceptorId].includes(String(_pcache.id))) adoptDuel(arrivalState.duel);
+    // (only with a handoff: a character held here through a lost connection has left its duel, above)
+    if (arrival && arrivalState?.duel && [arrivalState.duel.challengerId, arrivalState.duel.acceptorId].includes(String(_pcache.id))) adoptDuel(arrivalState.duel);
 
     if (arrival) ghosts.dropMirror("player", arrival.snapshot.id);
     if (clusterEnabled()) forwardTable.forgetPlayer(String(_pcache.id), playerData.username);
@@ -4424,7 +4427,7 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
         }
 
         // What was just put back may be what a duel's opponent left on them, from a duel that is over by now.
-        await dropDuelLeftovers(currentPlayer);
+        await dropDuelLeftovers(currentPlayer, arrival ? arrivalState?.duel ?? null : null);
 
         if (resurrection.restoreOnLogin(currentPlayer)) {
           sendPacket(
@@ -4729,12 +4732,15 @@ const DUEL_HELD_WAIT_MS = 2_000;
  * Whether a duelist another node holds is gone from their duel. Their node is asked whether the player of that name
  * is in this duel. Whether somebody of that name is online does not say it: a player who logged in again is online,
  * with a new id, in no duel, and their opponent would wait for them until they lose for not attacking.
- * Not known (no answer, the store is down) is not gone.
+ * Not known (no answer, the store is down) is not gone. Nor is a player no node has in the world while the cluster still
+ * counts them as playing: they are between two nodes, which can take longer than two looks. Their entry in the player
+ * directory stands until they arrive, and goes when they leave the game, never arrive, or their node dies.
  */
 async function duelistGone(username: string, duelId: string): Promise<boolean> {
   try {
     const answer = await askPlayer<boolean>(username, "duel-held", { duelId }, DUEL_HELD_WAIT_MS);
-    return answer.status === "gone" || (answer.status === "answered" && answer.value === false);
+    if (answer.status === "gone") return !(await onlineInCluster(username));
+    return answer.status === "answered" && answer.value === false;
   } catch {
     return false;
   }
@@ -4876,23 +4882,18 @@ export async function resumeDuelOf(p: any): Promise<void> {
 }
 
 /**
- * What was put back on a player who has just logged in or arrived by handoff can be older than the end of their duel:
- * it was handed over while the duel ran, and the duel ended on the way; or it was saved by a node that went down
- * before it could end the duel. Nothing holds it to 1 health any more. So once it is back on them, what the opponent
- * of their last duel left on them is taken off, unless that duel still runs here.
+ * What was put back on a player who has just arrived by handoff can be older than the end of their duel: it was handed
+ * over while the duel ran, and the duel ended on the way. Nothing holds it to 1 health any more. So once it is back on
+ * them, what the opponent left on them is taken off, unless that duel still runs here.
+ * `carried`: the duel that came along in the handoff; null when none did. Only then is what came along from a duel: a
+ * duel that ended earlier took its effects with it, and what the same opponent has put on them since stays.
  */
-export async function dropDuelLeftovers(p: any): Promise<void> {
-  if (!CELLS_ON || !p?.username) return;
-  try {
-    await p.duelResumed;
-    const record = duelRecordFrom((await duelBook.duelOf(p.username))?.duel);
-    if (!record || getDuelId(String(p.id)) === record.id) return;
-    // (by name: one who logged in anew has another id than the duel knew them by)
-    const opponent = sameName(record.challengerUsername, p.username) ? record.acceptorId : record.challengerId;
-    endDuelLeftovers(String(p.id), opponent);
-  } catch (error) {
-    log.debug(`Whether ${p.username} came back from a duel could not be read: ${error}`);
-  }
+export async function dropDuelLeftovers(p: any, carried: DuelRecord | null): Promise<void> {
+  if (!CELLS_ON || !p?.username || !carried) return;
+  // (it logs its own failure)
+  await p.duelResumed;
+  if (getDuelId(String(p.id)) === carried.id) return;
+  endDuelLeftovers(String(p.id), sameName(carried.challengerUsername, p.username) ? carried.acceptorId : carried.challengerId);
 }
 
 export default async function packetReceiver(

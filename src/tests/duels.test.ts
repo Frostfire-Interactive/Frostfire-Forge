@@ -636,6 +636,31 @@ describe("the minions of duelists", () => {
     }
   });
 
+  test("the rest of a spell that lands after the duel does not send the minions at the other again", async () => {
+    withMinions();
+    const [a, b] = fighting();
+    const raised = [...(await raise(a, { name: "Call" } as any, calls)), ...(await raise(b, { name: "Call" } as any, calls))];
+    try {
+      const [ofA, ofB] = raised;
+      hit(a, b, 500);
+      await settle();
+      expect(ended).toHaveLength(1);
+      // A later strike of the finishing spell, on the loser and on their minion, and an order of a spell already cast.
+      noteTarget(String(a.id), String(b.id), true);
+      noteTarget(String(a.id), `c:${ofB!.id}`, true);
+      command(a, String(b.id), 50, 60);
+      expect(minionTarget(a.id)).toBeNull();
+      expect(ofA!.minion!.order).toBeNull();
+      // Once the moment after the duel is over they may fight again, as any two players.
+      setSystemTime(new Date(Date.now() + DUEL_GRACE_MS + 1));
+      noteTarget(String(a.id), String(b.id), true);
+      expect(minionTarget(a.id)).toBe(String(b.id));
+    } finally {
+      setSystemTime();
+      for (const minion of raised) dismiss(minion);
+    }
+  });
+
   test("a minion that attacks something else keeps its target when its owner's duel ends", async () => {
     withMinions();
     const [a, b] = fighting();

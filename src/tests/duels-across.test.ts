@@ -14,6 +14,7 @@ const {
 const { Events } = await import("../systems/events");
 const { setting } = await import("../systems/gamesettings/store");
 const { takeHit } = await import("../systems/hits");
+const { default: dots } = await import("../systems/dots");
 const { DuelBook } = await import("../cluster/duelbook");
 const { MemoryStore } = await import("../cluster/memorystore");
 type DuelRecord = import("../systems/duels").DuelRecord;
@@ -381,6 +382,12 @@ describe("how a duel across nodes ends", () => {
       expect(asked.settled).toEqual([{ winnerId: null, reason: "no_action" }]);
     });
 
+    test("nobody wins either when the other node began to count a moment later", async () => {
+      // Each node begins to count at its own tick: the one that is asked can be short of the full time by one.
+      await ownIdle(idle() - 600);
+      expect(asked.settled).toEqual([{ winnerId: null, reason: "no_action" }]);
+    });
+
     test("the other wins when they did attack", async () => {
       const [, b] = await ownIdle(2000);
       expect(asked.settled).toEqual([{ winnerId: b.id, reason: "no_action" }]);
@@ -446,13 +453,13 @@ const { arrivalLimits, handoffStateOf } = await import("../socket/arrival");
 const { sameName } = await import("../modules/names");
 
 /** The receiver's part for duels across nodes, as written, with what it reaches for given by the test. */
-function carrier(given: { cellsOn?: boolean; refusal?: string | null; answer?: any } = {}) {
+function carrier(given: { cellsOn?: boolean; refusal?: string | null; answer?: any; online?: boolean } = {}) {
   const receiver = readFileSync(new URL("../socket/receiver.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const from = receiver.indexOf("const DUEL_ANSWER_WAIT_MS"), last = receiver.indexOf("export async function dropDuelLeftovers(");
   const code = receiver.slice(from, receiver.indexOf("\n}\n", last) + 2).replace(/^export /gm, "");
   const names = [
     "CELLS_ON", "duelBook", "runOnPlayer", "askPlayer", "log", "mirrorPlayers", "sendPacket", "packetManager", "duelRefusal", "duelPlaceRefusal", "nodeId", "randomBytes",
-    "adoptDuel", "showDuelTo", "registerPlayerAction", "playerCache", "shownName", "startDuel", "duelRecordOf", "getDuelId", "DUEL_END_REASONS", "duelOverElsewhere", "isInDuel", "sameName", "endDuelLeftovers", "duelRecordFrom", "duelIdleMs",
+    "adoptDuel", "showDuelTo", "registerPlayerAction", "playerCache", "shownName", "startDuel", "duelRecordOf", "getDuelId", "DUEL_END_REASONS", "duelOverElsewhere", "isInDuel", "sameName", "endDuelLeftovers", "duelRecordFrom", "duelIdleMs", "onlineInCluster",
   ];
   const body = new Bun.Transpiler({ loader: "ts" }).transformSync(`function make({ ${names.join(", ")} }: any) { ${code}\nreturn { answerDuelAcross, resumeDuelOf, dropDuelLeftovers, duelistGone }; }`);
   const seen = { asked: [] as any[], ran: [] as any[], notes: [] as string[], packets: [] as any[], shown: [] as any[], dropped: [] as string[][] };
@@ -483,11 +490,12 @@ function carrier(given: { cellsOn?: boolean; refusal?: string | null; answer?: a
     startDuel, duelRecordOf, getDuelId, DUEL_END_REASONS, duelOverElsewhere, isInDuel, sameName,
     endDuelLeftovers: (a: string, b: string) => { seen.dropped.push([a, b]); },
     duelRecordFrom, duelIdleMs,
+    onlineInCluster: async () => given.online ?? false,
   });
   return { ...made, seen, actions, mirrors, book } as {
     answerDuelAcross(wt: any, acceptor: any, originator: string, authorization: string, response: string): Promise<boolean>;
     resumeDuelOf(p: any): Promise<void>;
-    dropDuelLeftovers(p: any): Promise<void>;
+    dropDuelLeftovers(p: any, carried: DuelRecord | null): Promise<void>;
     duelistGone(username: string, duelId: string): Promise<boolean>;
     seen: typeof seen; actions: typeof actions; mirrors: typeof mirrors; book: InstanceType<typeof DuelBook>;
   };
@@ -630,6 +638,12 @@ describe("whether a duelist another node holds is gone from the duel", () => {
   test("gone: nobody of that name is online, or who is online is not in this duel", async () => {
     expect(await carrier({ answer: { status: "gone" } }).duelistGone("bob", "duel-1")).toBe(true);
     expect(await carrier({ answer: { status: "answered", value: false } }).duelistGone("bob", "duel-1")).toBe(true);
+  });
+
+  test("not gone: no node has them in the world, but the cluster still counts them as playing (they are between two nodes)", async () => {
+    expect(await carrier({ answer: { status: "gone" }, online: true }).duelistGone("bob", "duel-1")).toBe(false);
+    // One who logged in anew is online as well, and is gone from the duel all the same.
+    expect(await carrier({ answer: { status: "answered", value: false }, online: true }).duelistGone("bob", "duel-1")).toBe(true);
   });
 
   test("not gone: they are in it, or it is not known", async () => {
@@ -793,31 +807,59 @@ describe("what a duel's opponent left on a player who leaves or comes back", () 
     }
   });
 
-  test("what is put back on a player whose duel is over is cleared of the opponent's, by the id the duel knew them by", async () => {
+  test("what came with a player whose duel ended on the way is cleared of the opponent's", async () => {
     const c = carrier(), b = here(140, 100), a = elsewhere(100, 100);
-    const record = { ...recordFor(a, b, "duel-walked"), acceptorId: "the-id-they-had" };
+    const record = recordFor(a, b, "duel-walked");
     await c.book.keep(record);
     await c.book.settle(record, { winnerId: a.id, reason: "disconnect" });
-    await c.dropDuelLeftovers(b);
+    await c.dropDuelLeftovers(b, record);
     expect(c.seen.dropped).toEqual([[b.id, a.id]]);
   });
 
-  test("nothing is taken off a player whose duel runs here, or who was in none", async () => {
+  test("nothing is taken off a player whose duel runs here", async () => {
     const c = carrier(), b = here(140, 100), a = elsewhere(100, 100);
-    await c.dropDuelLeftovers(b);
     const record = recordFor(a, b, "duel-walked");
     await c.book.keep(record);
     b.duelResumed = c.resumeDuelOf(b);
-    await c.dropDuelLeftovers(b);
+    await c.dropDuelLeftovers(b, record);
     expect(getDuelId(b.id)).toBe("duel-walked");
     expect(c.seen.dropped).toEqual([]);
+  });
+
+  test("nor off one who came with no duel, though their last one is still kept: what is on them is from a later fight", async () => {
+    const c = carrier(), b = here(140, 100), a = elsewhere(100, 100);
+    const record = recordFor(a, b, "duel-long-over");
+    await c.book.keep(record);
+    await c.book.settle(record, { winnerId: a.id, reason: "defeat" });
+    await c.dropDuelLeftovers(b, null);
+    expect(c.seen.dropped).toEqual([]);
+  });
+
+  test("a held character's duel ends before what they carry is taken for their reconnect, and is not taken up again", () => {
+    const receiver = readFileSync(new URL("../socket/receiver.ts", import.meta.url), "utf8");
+    const ends = receiver.indexOf("duelDisconnect(heldHere!.id);"), carries = receiver.indexOf("handoffState(heldHere)");
+    expect(ends).toBeGreaterThan(-1);
+    expect(carries).toBeGreaterThan(ends);
+    expect(receiver).toContain("if (arrival && arrivalState?.duel && ");
+  });
+
+  test("what a held character carries after that holds neither the duel nor what the opponent left on them", async () => {
+    setDuelCluster(null);
+    const a = here(100, 100), b = here(140, 100);
+    startDuel(a, b);
+    duelTick(afterCountdown());
+    dots.setPlayerDots(a.id, [{ id: "rot", spell: "Rot", icon: null, casterId: b.id, casterUsername: b.username, damagePerTick: 5, interval: 1, duration: 60, stackable: false, maxStacks: 1, stacks: 1, expiresAt: Date.now() + 60_000, nextTickAt: Date.now() + 60_000, particles: null }]);
+    onPlayerDisconnect(a.id);
+    expect(duelRecordOf(a.id)).toBeNull();
+    expect(dots.getPlayerDots(a.id) ?? []).toEqual([]);
+    expect(isInDuel(b.id)).toBe(false);
   });
 
   test("it is put back on them before it is cleared", () => {
     const receiver = readFileSync(new URL("../socket/receiver.ts", import.meta.url), "utf8");
     const back = receiver.indexOf("effectManager.loadModifiers(effectUsername)");
     expect(back).toBeGreaterThan(-1);
-    expect(receiver.indexOf("await dropDuelLeftovers(currentPlayer);")).toBeGreaterThan(back);
-    expect(receiver.indexOf("effectManager.clearAll(effectUsername)")).toBeGreaterThan(receiver.indexOf("await dropDuelLeftovers(currentPlayer);"));
+    expect(receiver.indexOf("await dropDuelLeftovers(currentPlayer, ")).toBeGreaterThan(back);
+    expect(receiver.indexOf("effectManager.clearAll(effectUsername)")).toBeGreaterThan(receiver.indexOf("await dropDuelLeftovers(currentPlayer, "));
   });
 });

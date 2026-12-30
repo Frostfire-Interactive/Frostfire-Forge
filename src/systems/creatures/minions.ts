@@ -81,16 +81,25 @@ export function* minionIds(): IterableIterator<number> {
   for (const list of byOwner.values()) for (const c of list) yield c.id;
 }
 
+/** The player a target is, or belongs to when it is a minion; null for a creature of the world. */
+const playerOf = (target: string): string | null => (target.startsWith("c:") ? registry.get(Number(target.slice(2)))?.owner ?? null : target);
+/**
+ * Whether a duel keeps the caster from this target now, so that their minions do not take it either. A target is kept
+ * until it is out of reach: one taken in the moment after a duel, by a later strike of the spell that decided it, would
+ * be attacked as soon as that moment is over, with the loser at 1 health.
+ */
+const keptFrom = (ownerId: string, target: string): boolean => duelShields(ownerId, playerOf(target));
+
 /** The caster attacks someone: so do their minions. `now` one already has a target, only the caster's own target changes it. */
 export function noteTarget(ownerId: string, target: string, main: boolean): void {
-  if (!byOwner.has(ownerId) || target === ownerId) return;
+  if (!byOwner.has(ownerId) || target === ownerId || keptFrom(ownerId, target)) return;
   if (main || !targets.has(ownerId)) targets.set(ownerId, target);
 }
 
 /** They all attack someone now, and hit them harder for a while. */
 export function command(owner: any, target: string, percent: number, seconds: number, now: number = Date.now()): void {
   const id = String(owner.id);
-  if (!byOwner.has(id)) return;
+  if (!byOwner.has(id) || keptFrom(id, target)) return;
   targets.set(id, target);
   for (const c of standing(id)) c.minion!.order = percent > 0 ? { target, percent, until: now + seconds * 1000 } : null;
 }
@@ -98,18 +107,14 @@ export function command(owner: any, target: string, percent: number, seconds: nu
 /** What a player's minions attack ("c:" and a creature's id, or a player's id); null when nothing. */
 export const minionTarget = (ownerId: string): string | null => targets.get(String(ownerId)) ?? null;
 
-/** Whether a target is a player or one of their minions. */
-const isOf = (target: string, playerId: string): boolean =>
-  target === playerId || (target.startsWith("c:") && registry.get(Number(target.slice(2)))?.owner === playerId);
-
 // A duel is over: the minions of the two let go of each other. A target is kept until it is out of reach, so the
 // winner's minions would stand by the loser through the moment the two cannot harm each other, and where PvP is open
 // attack again once it is over, with the loser at 1 health. What made them stronger against that target ends too.
 onDuelOver((aId, bId) => {
   for (const [owner, foe] of [[aId, bId], [bId, aId]] as const) {
     const target = targets.get(owner);
-    if (target !== undefined && isOf(target, foe)) targets.delete(owner);
-    for (const c of byOwner.get(owner) ?? []) if (c.minion?.order && isOf(c.minion.order.target, foe)) c.minion.order = null;
+    if (target !== undefined && playerOf(target) === foe) targets.delete(owner);
+    for (const c of byOwner.get(owner) ?? []) if (c.minion?.order && playerOf(c.minion.order.target) === foe) c.minion.order = null;
   }
 });
 

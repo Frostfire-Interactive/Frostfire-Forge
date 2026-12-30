@@ -84,6 +84,11 @@ let nextDuelId = 1;
 
 /** How long after a duel its two players cannot harm each other: a blow already on its way must not kill who was left at 1 health. */
 export const DUEL_GRACE_MS = 3000;
+/**
+ * How much less than the full time without an attack still counts as not having attacked, for a duelist on another node.
+ * Each node begins to count at its own tick and by its own clock, so of two who both did nothing one is always a little short.
+ */
+const DUEL_IDLE_SLACK_MS = 1000;
 /** "a|b" (sorted) → until when the two cannot harm each other. */
 const truces = new Map<string, number>();
 const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
@@ -537,8 +542,10 @@ function endDuel(duelId: string, winnerId: string | null, reason: DuelEndReason)
   // the first to say it deciding. No answer: the one who did not attack here has lost.
   if (reason === "no_action" && winnerId !== null && !holds(winnerId)) {
     const awayId = winnerId;
+    // (never more than half of a time that is itself very short)
+    const enough = duel.forfeitTimeoutMs - Math.min(DUEL_IDLE_SLACK_MS, duel.forfeitTimeoutMs / 2);
     nodes.idleOf(record, nameIn(duel, awayId)).then(
-      (idleMs) => (idleMs !== null && duel.forfeitTimeoutMs > 0 && idleMs > duel.forfeitTimeoutMs ? null : awayId),
+      (idleMs) => (idleMs !== null && duel.forfeitTimeoutMs > 0 && idleMs > enough ? null : awayId),
       () => awayId,
     ).then((winner) => say({ winnerId: winner, reason }));
     return;
