@@ -403,7 +403,7 @@ test("a duelist's harmful area reaches their opponent on another node though the
     const burn = () => {
       const zone = groundAoe.spawnZone({
         spellId: 2, spellName: "Burn", casterId: caster.id, casterUsername: caster.username, mapName: `${map}.json`, position: { x: 1000, y: 1000 },
-        radius: 200, duration: 30, tickInterval: 1, damagePerTick: 10, damageType: "fire", particles: null, effects: null, spell: null,
+        radius: 200, duration: 30, tickInterval: 1, damagePerTick: 10, damageType: "damage", particles: null, effects: null, spell: null,
       });
       zone.nextTickAt = 0;
       return zone;
