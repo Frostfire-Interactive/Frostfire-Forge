@@ -1831,8 +1831,8 @@ import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
 import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
 import {
-  DUEL_END_REASONS, adoptDuel, areDueling, cancelDuel, duelOverElsewhere, endDuelLeftovers, duelRadiusPx, duelRecordOf, duelShields, duelStriker, getDuelId, isInDuel, noteDuelAttack,
-  onPlayerDisconnect as duelDisconnect, setDuelCluster, setDuelOwnerOf, showDuelTo, startDuel, type DuelEndReason, type DuelRecord, type DuelVerdict,
+  DUEL_END_REASONS, adoptDuel, areDueling, cancelDuel, duelOverElsewhere, duelRecordFrom, endDuelLeftovers, duelRadiusPx, duelRecordOf, duelShields, duelStriker, getDuelId, isInDuel, noteDuelAttack,
+  onPlayerDisconnect as duelDisconnect, setDuelCluster, setDuelOwnerOf, showDuelTo, startDuel, type DuelEndReason, type DuelVerdict,
 } from "../systems/duels";
 import { editorPlaces } from "../systems/editorplaces";
 import { dungeonDefs, dungeonTitle } from "../systems/dungeons/definitions";
@@ -4050,6 +4050,10 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     // The scene they were watching goes on here: they are held from now, before anything can reach them.
     if (arrivalState?.cutscene) adoptCutscene(_pcache, arrivalState.cutscene);
     if (arrivalState?.cutsceneChain) adoptCutsceneChain(_pcache, arrivalState.cutsceneChain);
+    // Their duel came with them, and this node holds it from this moment: nothing has been waited for since they
+    // are in the cache. Read from the cluster store instead, it was not known here until the store had answered,
+    // and a hit from their opponent in that time was a hit between two players in no duel, which can kill.
+    if (arrivalState?.duel && [arrivalState.duel.challengerId, arrivalState.duel.acceptorId].includes(String(_pcache.id))) adoptDuel(arrivalState.duel);
 
     if (arrival) ghosts.dropMirror("player", arrival.snapshot.id);
     if (clusterEnabled()) forwardTable.forgetPlayer(String(_pcache.id), playerData.username);
@@ -4716,21 +4720,6 @@ if (CELLS_ON) {
 const DUEL_ANSWER_WAIT_MS = 5_000;
 const DUEL_NOT_STARTED = "The duel could not be started.";
 
-/** A record as another node sent it, when it is one a copy can be made from. */
-function duelRecordFrom(raw: any): DuelRecord | null {
-  const text = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 128;
-  const number = (value: unknown) => typeof value === "number" && Number.isFinite(value);
-  if (!raw || typeof raw !== "object") return null;
-  if (![raw.id, raw.challengerId, raw.challengerUsername, raw.acceptorId, raw.acceptorUsername, raw.map].every(text)) return null;
-  if (!(raw.layerId === null || text(raw.layerId)) || !raw.center || ![raw.center.x, raw.center.y, raw.radiusPx, raw.countdownEndsAt, raw.forfeitTimeoutMs].every(number)) return null;
-  if (!(raw.radiusPx > 0) || raw.forfeitTimeoutMs < 0 || raw.challengerId === raw.acceptorId) return null;
-  return {
-    id: raw.id, challengerId: raw.challengerId, challengerUsername: raw.challengerUsername, acceptorId: raw.acceptorId, acceptorUsername: raw.acceptorUsername,
-    map: raw.map, layerId: raw.layerId, center: { x: raw.center.x, y: raw.center.y }, radiusPx: raw.radiusPx, countdownEndsAt: raw.countdownEndsAt,
-    avoidance: !!raw.avoidance, forfeitTimeoutMs: raw.forfeitTimeoutMs, ...(typeof raw.centerMarker === "string" && raw.centerMarker.length <= 512 ? { centerMarker: raw.centerMarker } : {}),
-  };
-}
-
 /** A duel that was made on one node and could not be on the other is called off for both: nobody is left in half of one. */
 async function callOffAcross(duelId: string, inviterName: string): Promise<void> {
   const verdict = { winnerId: null, reason: "cancelled" };
@@ -4819,11 +4808,17 @@ registerPlayerAction("duel-over", (target, args: any) => {
  */
 export async function resumeDuelOf(p: any): Promise<void> {
   if (!CELLS_ON || !p?.username) return;
-  // This node holds the duel already: their opponent is here. They are told of it again, as it stands.
-  if (isInDuel(String(p.id))) {
-    showDuelTo(p, true);
+  // This node holds the duel already: it came with them in the handoff, or their opponent is here. It may have
+  // ended while they were on the way, with the word of it sent to the node they left: then it ends here as it did.
+  // Otherwise they are told of it again, as it stands.
+  const held = getDuelId(String(p.id));
+  if (held) {
+    const over = await duelBook.verdictOf(held).catch(() => null);
+    if (over && DUEL_END_REASONS.has(over.reason)) duelOverElsewhere(held, over as DuelVerdict);
+    else showDuelTo(p, true);
     return;
   }
+  // (it did not come with them: the node they left may be one that does not send it)
   const kept = await duelBook.duelOf(p.username);
   const record = duelRecordFrom(kept?.duel);
   if (!record || !playerCache.get(String(p.id))) return;

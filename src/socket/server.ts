@@ -15,7 +15,7 @@ import packetReceiver, { despawnBatchQueue, clearBatchQueuesForPlayer, clearPlay
 import eventEmitter from "node:events";
 import { listener } from "../modules/event_bus.ts";
 import { Events, setPlayerCombat } from "../systems/events";
-import { onPlayerDisconnect as leaveDuel } from "../systems/duels";
+import { duelRecordOf, onPlayerDisconnect as leaveDuel, type DuelRecord } from "../systems/duels";
 import { pvpFlagExpired, regenTo } from "../systems/regen";
 import { setting } from "../systems/gamesettings/store";
 const event = new eventEmitter();
@@ -824,6 +824,8 @@ export function handoffState(p: any): {
   cutscene: cutscenePlayer.CarriedScene | null;
   /** The chain of cutscenes moving the player to the new node, or null: its next scene begins there. */
   cutsceneChain: cutscenePlayer.CarriedChain | null;
+  /** The duel the player is in, or null: the new node holds a copy of it from the moment they arrive. */
+  duel: DuelRecord | null;
 } {
   const id = String(p.id);
   const now = performance.now();
@@ -857,6 +859,7 @@ export function handoffState(p: any): {
     poseRev: Number.isSafeInteger(p.poseRev) && p.poseRev > 0 ? p.poseRev : 0,
     cutscene: cutscenePlayer.carriedScene(p),
     cutsceneChain: cutscenePlayer.carriedChain(p),
+    duel: duelRecordOf(p.id),
   };
 }
 

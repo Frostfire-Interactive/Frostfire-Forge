@@ -355,7 +355,8 @@ describe("how a duel across nodes ends", () => {
 // ---------------------------------------------------------------- what carries a duel between nodes (socket/receiver.ts)
 
 const { readFileSync } = await import("node:fs");
-const { DUEL_END_REASONS, getDuelId } = await import("../systems/duels");
+const { DUEL_END_REASONS, duelRecordFrom, getDuelId } = await import("../systems/duels");
+const { arrivalLimits, handoffStateOf } = await import("../socket/arrival");
 const { sameName } = await import("../modules/names");
 
 /** The receiver's part for duels across nodes, as written, with what it reaches for given by the test. */
@@ -365,7 +366,7 @@ function carrier(given: { cellsOn?: boolean; refusal?: string | null; answer?: a
   const code = receiver.slice(from, receiver.indexOf("\n}\n", last) + 2).replace(/^export /gm, "");
   const names = [
     "CELLS_ON", "duelBook", "runOnPlayer", "askPlayer", "log", "mirrorPlayers", "sendPacket", "packetManager", "duelRefusal", "duelPlaceRefusal", "nodeId", "randomBytes",
-    "adoptDuel", "showDuelTo", "registerPlayerAction", "playerCache", "shownName", "startDuel", "duelRecordOf", "getDuelId", "DUEL_END_REASONS", "duelOverElsewhere", "isInDuel", "sameName", "endDuelLeftovers",
+    "adoptDuel", "showDuelTo", "registerPlayerAction", "playerCache", "shownName", "startDuel", "duelRecordOf", "getDuelId", "DUEL_END_REASONS", "duelOverElsewhere", "isInDuel", "sameName", "endDuelLeftovers", "duelRecordFrom",
   ];
   const body = new Bun.Transpiler({ loader: "ts" }).transformSync(`function make({ ${names.join(", ")} }: any) { ${code}\nreturn { answerDuelAcross, resumeDuelOf, dropDuelLeftovers }; }`);
   const seen = { asked: [] as any[], ran: [] as any[], notes: [] as string[], packets: [] as any[], shown: [] as any[], dropped: [] as string[][] };
@@ -395,6 +396,7 @@ function carrier(given: { cellsOn?: boolean; refusal?: string | null; answer?: a
     shownName: (name: string) => name,
     startDuel, duelRecordOf, getDuelId, DUEL_END_REASONS, duelOverElsewhere, isInDuel, sameName,
     endDuelLeftovers: (a: string, b: string) => { seen.dropped.push([a, b]); },
+    duelRecordFrom,
   });
   return { ...made, seen, actions, mirrors, book } as {
     answerDuelAcross(wt: any, acceptor: any, originator: string, authorization: string, response: string): Promise<boolean>;
@@ -554,6 +556,53 @@ describe("a duelist who walks onto this node", () => {
     startDuel(a, b);
     await c.resumeDuelOf(b);
     expect(c.seen.shown).toEqual([{ id: b.id, resumed: true }]);
+  });
+
+  test("brings their duel along, and only one a copy can be made from", () => {
+    const b = here(140, 100), a = elsewhere(100, 100);
+    const limits = arrivalLimits([], Date.now());
+    const record = recordFor(a, b, "duel-walked");
+    expect(handoffStateOf({ duel: record }, limits).duel).toEqual(record);
+    expect(handoffStateOf({}, limits).duel).toBeNull();
+    for (const bad of ["duel", { id: "x" }, { ...record, radiusPx: -1 }, { ...record, acceptorId: record.challengerId }, { ...record, center: null }]) {
+      expect(handoffStateOf({ duel: bad }, limits).duel).toBeNull();
+    }
+    // The node that hands them over sends it with what else they bring.
+    const server = readFileSync(new URL("../socket/server.ts", import.meta.url), "utf8");
+    expect(server).toContain("duel: duelRecordOf(p.id),");
+  });
+
+  test("is in their duel on this node from the moment they are in its cache: before anything is waited for", () => {
+    const receiver = readFileSync(new URL("../socket/receiver.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    const cached = receiver.indexOf("const _pcache = playerCache.get(wt.data.id);"), taken = receiver.indexOf("adoptDuel(arrivalState.duel);");
+    expect(cached).toBeGreaterThan(-1);
+    expect(taken).toBeGreaterThan(cached);
+    // Nothing between the two waits, but the way out for a player the cache did not take.
+    const between = receiver.slice(cached, taken).replace(/if \(!_pcache\) \{[^}]*\}/, "");
+    expect(between).not.toContain("await ");
+  });
+
+  test("is not judged for their layer before this node has given them one", () => {
+    const b = here(140, 100), a = elsewhere(100, 100);
+    const record = { ...recordFor(a, b, "duel-walked"), layerId: "duelmap:layer_2", countdownEndsAt: Date.now() - 1000 };
+    expect(adoptDuel(record)).toBe(true);
+    duelTick(Date.now() + 100);
+    expect(asked.settled).toEqual([]);
+    expect(isInDuel(b.id)).toBe(true);
+  });
+
+  test("whose duel came along but ended on the way is told how, and this node's copy ends", async () => {
+    const c = carrier(), b = here(140, 100), a = elsewhere(100, 100);
+    const record = recordFor(a, b, "duel-walked");
+    expect(adoptDuel(record)).toBe(true);
+    await c.book.keep(record);
+    await c.book.settle(record, { winnerId: b.id, reason: "left_radius" });
+    const mark = b.sent.length;
+    await c.resumeDuelOf(b);
+    expect(isInDuel(b.id)).toBe(false);
+    expect(sentSince(b, mark)).toBe(1);
+    expect(c.seen.shown).toEqual([]);
+    expect(asked.settled).toEqual([]);
   });
 
   test("is told how it ended, when it ended while they were between two nodes", async () => {

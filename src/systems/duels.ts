@@ -178,6 +178,24 @@ const recordOf = (duel: Duel): DuelRecord => ({
   avoidance: duel.avoidance, forfeitTimeoutMs: duel.forfeitTimeoutMs, ...(duel.centerMarker ? { centerMarker: duel.centerMarker } : {}),
 });
 
+/**
+ * A record as another node sent it (in answer to a challenge, with a player it hands over, or in the cluster store),
+ * when it is one a copy can be made from: null otherwise.
+ */
+export function duelRecordFrom(raw: any): DuelRecord | null {
+  const text = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 128;
+  const number = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+  if (!raw || typeof raw !== "object") return null;
+  if (![raw.id, raw.challengerId, raw.challengerUsername, raw.acceptorId, raw.acceptorUsername, raw.map].every(text)) return null;
+  if (!(raw.layerId === null || text(raw.layerId)) || !raw.center || ![raw.center.x, raw.center.y, raw.radiusPx, raw.countdownEndsAt, raw.forfeitTimeoutMs].every(number)) return null;
+  if (!(raw.radiusPx > 0) || raw.forfeitTimeoutMs < 0 || raw.challengerId === raw.acceptorId) return null;
+  return {
+    id: raw.id, challengerId: raw.challengerId, challengerUsername: raw.challengerUsername, acceptorId: raw.acceptorId, acceptorUsername: raw.acceptorUsername,
+    map: raw.map, layerId: raw.layerId, center: { x: raw.center.x, y: raw.center.y }, radiusPx: raw.radiusPx, countdownEndsAt: raw.countdownEndsAt,
+    avoidance: !!raw.avoidance, forfeitTimeoutMs: raw.forfeitTimeoutMs, ...(typeof raw.centerMarker === "string" && raw.centerMarker.length <= 512 ? { centerMarker: raw.centerMarker } : {}),
+  };
+}
+
 /** The duel a player is in, as another node is given it; null when they are in none. */
 export function duelRecordOf(playerId: unknown): DuelRecord | null {
   const duel = duelOf(String(playerId ?? ""));
@@ -655,7 +673,9 @@ function outOf(duel: Duel, playerId: string, now: number): DuelEndReason | null 
   // duelist here: what moves players between layers by itself leaves them where they are (aoi.ts), a summon by a
   // player is refused (summonstones.ts) and one by staff calls the duel off first (cancelDuel). It is kept so that a
   // duel whose two can no longer reach each other ends at once, whatever moved one of them, and does not hang.
-  if (layerOf(playerId) !== duel.layerId) return "left_radius";
+  // (one who has no layer at all has just been handed to this node and is not placed yet: they are on none, not on another)
+  const layer = layerOf(playerId);
+  if (layer !== duel.layerId && !(cluster && layer === null)) return "left_radius";
   if (!duel.avoidance) return null;
   const pos = p.location?.position;
   if (pos && Math.hypot(pos.x - duel.center.x, pos.y - duel.center.y) > duel.radiusPx) return "left_radius";
