@@ -36,7 +36,7 @@ describe("a death", () => {
 
   // The owner's death flow now relays the number, so the caster's node sends it only to who that relay missed.
   const hitRemotePlayer = withNames(
-    ["sendPlayerHit", "setPlayerCombat", "packetManager", "broadcastStatsUpdateToAOI", "findPlayersWithTargetInAOI", "sendPacketBestEffort", "listener", "Events", "hasName"],
+    ["sendPlayerHit", "setPlayerCombat", "packetManager", "broadcastStatsUpdateToAOI", "findPlayersWithTargetInAOI", "sendPacketBestEffort", "listener", "Events", "hasName", "noteDuelAttack"],
     fn("export async function hitRemotePlayer(").replace("export ", "") + "\nreturn hitRemotePlayer;",
   );
   const run = async (outcome: string) => {
@@ -59,6 +59,7 @@ describe("a death", () => {
       listener: { emit: (...args: any[]) => emitted.push(args) },
       Events: { PLAYER_DEATH: "death" },
       hasName,
+      noteDuelAttack: () => {},
     })(caster, target, { harmful: true, casterParty: [], showsDamage: true, isCrit: false, damage: 9 });
     return { ok, sent, broadcasts, emitted };
   };

@@ -5,6 +5,10 @@
 //   duelClamp    - how much of this hit may health lose? (never the last point, between the two duelists)
 //   duelCastRefusal - why may this cast not be made, in words for the caster?
 // It imports nothing of combat, so everything that deals damage can import it.
+//
+// With more than one server node ("More than one server node" below) each node that holds one of the two players holds
+// a copy of the duel. The questions above are answered from the copy, by player id, so they hold for a hit that comes
+// from or goes to another node as for one that stays on this one.
 
 import playerCache from "../services/playermanager";
 import { packetManager } from "../socket/packet_manager";
@@ -27,6 +31,8 @@ import layerManager from "../services/layermanager";
  * - cancelled: it ended before it began (during the countdown), or staff took one of the two away. Nobody wins.
  */
 export type DuelEndReason = "defeat" | "forfeit" | "left_radius" | "no_action" | "death" | "disconnect" | "cancelled";
+/** The same, for what another node says a duel ended with. */
+export const DUEL_END_REASONS: ReadonlySet<string> = new Set<DuelEndReason>(["defeat", "forfeit", "left_radius", "no_action", "death", "disconnect", "cancelled"]);
 
 export interface Duel {
   id: string;
@@ -48,6 +54,14 @@ export interface Duel {
   avoidance: boolean;
   /** How long a duelist may go without an attack; 0: as long as they like. */
   forfeitTimeoutMs: number;
+  /** An image shown at its middle in place of the flag (the duelCenterMarker setting, as it was when it was made). */
+  centerMarker?: string;
+  /** How it ended is being settled with the other nodes (endDuel): nothing else ends it meanwhile. */
+  ending?: boolean;
+  /** When this node last looked whether it ended elsewhere, or whether a duelist who is elsewhere is still in the game. */
+  lookedAt?: number;
+  /** When this node last wrote it where every node can read it. */
+  keptAt?: number;
   /**
    * The hit that leaves one of the two at 1 health has landed. The duel ends a moment later (once that hit has been
    * taken off, duelClamp), and nothing harmful passes between the two in that moment: what the finishing hit would
@@ -75,6 +89,86 @@ const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|$
 /** Told when a duel is over, with its two players: what they left on each other is taken away (dots.ts, groundaoe.ts). */
 const overHooks: Array<(aId: string, bId: string) => void> = [];
 export const onDuelOver = (fn: (aId: string, bId: string) => void): void => { overHooks.push(fn); };
+
+// ── More than one server node ──
+//
+// The two of a duel can stand on different nodes: a map is split between nodes, and players near a border see and hit
+// each other across it. A duel is then not held in one place:
+//   - Every node that holds one of the two holds a copy, made from the same record (DuelRecord). It answers the combat
+//     code from its copy and tells its own player what happens.
+//   - A node judges only the duelist it holds (outOf): it cannot see where the other one stands or whether they fight.
+//   - How it ends is settled where every node can read it, and the first to say it decides (DuelCluster.settle). Two
+//     nodes can find a reason in the same moment, each for its own player; both then show what was said first.
+//   - The record is kept there too, for a node a duelist walks onto: it reads it and goes on with the duel (adoptDuel).
+// None of this is used on a single server: `cluster` stays null, and a duel is the one object it always was.
+
+/** A duel as it is given to another node and kept where every node can read it: what a copy is made from. */
+export interface DuelRecord {
+  id: string;
+  challengerId: string;
+  challengerUsername: string;
+  acceptorId: string;
+  acceptorUsername: string;
+  map: string;
+  layerId: string | null;
+  center: { x: number; y: number };
+  radiusPx: number;
+  /** By the clock (ms since the epoch): every copy begins at this moment. */
+  countdownEndsAt: number;
+  avoidance: boolean;
+  forfeitTimeoutMs: number;
+  centerMarker?: string;
+}
+
+/** How a duel ended. */
+export interface DuelVerdict { winnerId: string | null; reason: DuelEndReason }
+
+/** What the duels need of the cluster; set by the receiver when this server is one node of several. */
+export interface DuelCluster {
+  /** Writes a duel where every node can read it: when it is made, and again while it runs. */
+  keep(record: DuelRecord): void;
+  /** Says how a duel ended. The first node to say it decides: what stands, and whether it is this node's word. */
+  settle(record: DuelRecord, verdict: DuelVerdict): Promise<{ verdict: DuelVerdict; mine: boolean }>;
+  /** Tells the node of a duelist who is not here how it ended. */
+  tell(username: string, duelId: string, verdict: DuelVerdict): void;
+  /** How it ended, if another node has said so; and whether a duelist who is not here has left the game. */
+  look(record: DuelRecord, awayUsername: string | null): Promise<{ verdict: DuelVerdict | null; gone: boolean }>;
+}
+let cluster: DuelCluster | null = null;
+/** Answers what was set before. */
+export function setDuelCluster(given: DuelCluster | null): DuelCluster | null {
+  const was = cluster;
+  cluster = given;
+  return was;
+}
+
+/** How often a node looks whether a duel ended elsewhere without its hearing of it. */
+export const DUEL_LOOK_MS = 3000;
+/** How often a node writes a running duel again: well within the time it is kept for (cluster/duelbook.ts). */
+export const DUEL_KEEP_MS = 60_000;
+
+/** Whether this node holds the player: one of another node is seen here at most as a mirror, which is not in the cache. */
+const holds = (playerId: string): boolean => {
+  const p = playerCache.get(playerId);
+  return !!p && !p.remote;
+};
+/** Whether this node holds the player and is the one to judge them now: not while it hands them to another node. */
+const judges = (playerId: string): boolean => {
+  const p = playerCache.get(playerId);
+  return !!p && !p.remote && !p.handoff && !p.wt?.data?.handedOff;
+};
+
+const recordOf = (duel: Duel): DuelRecord => ({
+  id: duel.id, challengerId: duel.challengerId, challengerUsername: duel.challengerUsername, acceptorId: duel.acceptorId, acceptorUsername: duel.acceptorUsername,
+  map: duel.map, layerId: duel.layerId, center: { ...duel.center }, radiusPx: duel.radiusPx, countdownEndsAt: duel.countdownEndsAt,
+  avoidance: duel.avoidance, forfeitTimeoutMs: duel.forfeitTimeoutMs, ...(duel.centerMarker ? { centerMarker: duel.centerMarker } : {}),
+});
+
+/** The duel a player is in, as another node is given it; null when they are in none. */
+export function duelRecordOf(playerId: unknown): DuelRecord | null {
+  const duel = duelOf(String(playerId ?? ""));
+  return duel ? recordOf(duel) : null;
+}
 
 /** The player a creature belongs to (a minion), by the creature's id; set by the receiver. Null: it is nobody's. */
 let ownerOf: (creatureId: string) => string | null = () => null;
@@ -229,17 +323,23 @@ export function duelRadiusPx(map: string): number {
 
 /** The layer of their map a player is on; null where there is none. */
 const layerOf = (playerId: string): string | null => layerManager.getPlayerLayer(playerId) ?? null;
+/** The same for a player as they are given: one of another node says their layer themselves (cluster/kinds/players.ts). */
+const layerOfPlayer = (p: any): string | null => (p?.remote ? p.layerId ?? p.aoi?.layerId ?? null : layerOf(String(p.id)));
 
-/** Start a new duel between two players. Called when the invitation is accepted. False when it could not be made. */
-export function startDuel(challenger: any, acceptor: any): boolean {
+/**
+ * Start a new duel between two players. Called when the invitation is accepted. False when it could not be made.
+ * One of the two may be a player of another node, as this node sees them (a mirror): the duel is made here and the
+ * other node is given its record (duelRecordOf). `id`: the id it is to have, when the other node has named one.
+ */
+export function startDuel(challenger: any, acceptor: any, id?: string): boolean {
   const cPos = challenger?.location?.position;
   const aPos = acceptor?.location?.position;
   if (!cPos || !aPos) return false;
   const cId = String(challenger.id), aId = String(acceptor.id);
   if (cId === aId || playerToDuel.has(cId) || playerToDuel.has(aId)) return false;
   // Two on different layers of a map are not there for each other.
-  const layerId = layerOf(cId);
-  if (layerOf(aId) !== layerId) return false;
+  const layerId = layerOfPlayer(challenger);
+  if (layerOfPlayer(acceptor) !== layerId) return false;
 
   // Everything that can fail is read before the duel is registered: a duel half made would hold both players in it.
   const map = String(challenger.location.map).replace(".json", "");
@@ -255,7 +355,9 @@ export function startDuel(challenger: any, acceptor: any): boolean {
   const centerMarker = markerRaw && markerRaw.toLowerCase() !== "flag" ? markerRaw : undefined;
 
   const now = Date.now();
-  const id = `duel_${nextDuelId++}_${now}`;
+  // (told apart from the duels of every other node, where its end is written for all of them)
+  id ??= `duel_${nextDuelId++}_${now}_${Math.random().toString(36).slice(2, 8)}`;
+  if (duels.has(id)) return false;
 
   const duel: Duel = {
     id,
@@ -273,30 +375,86 @@ export function startDuel(challenger: any, acceptor: any): boolean {
     lastOffensiveAction: { [cId]: now, [aId]: now },
     avoidance,
     forfeitTimeoutMs: avoidance && inactivitySeconds > 0 ? inactivitySeconds * 1000 : 0,
+    ...(centerMarker ? { centerMarker } : {}),
   };
 
   duels.set(id, duel);
   playerToDuel.set(cId, id);
   playerToDuel.set(aId, id);
+  duel.keptAt = now;
+  cluster?.keep(recordOf(duel));
 
   // Both are told at once: the client shows the countdown, and the duel's ground and marker from this moment.
-  const pkt = packetManager.duelCountdown({
-    duelId: id,
-    challengerId: cId,
-    challengerUsername: challenger.username,
-    acceptorId: aId,
-    acceptorUsername: acceptor.username,
-    center,
-    radiusPx,
-    countdownSeconds,
-    avoidance,
-    centerMarker,
-  });
+  // (one of another node is told by their own node, when it is given the record)
+  const pkt = countdownPacket(duel, countdownSeconds);
   sendPacket(challenger, pkt);
   sendPacket(acceptor, pkt);
 
   ensureTick();
   return true;
+}
+
+/** What tells a duelist of the duel and its countdown. `resumed`: they are in it already, and are told again. */
+const countdownPacket = (duel: Duel, countdownSeconds: number, resumed = false) => packetManager.duelCountdown({
+  duelId: duel.id,
+  challengerId: duel.challengerId,
+  challengerUsername: duel.challengerUsername,
+  acceptorId: duel.acceptorId,
+  acceptorUsername: duel.acceptorUsername,
+  center: duel.center,
+  radiusPx: duel.radiusPx,
+  countdownSeconds,
+  avoidance: duel.avoidance,
+  centerMarker: duel.centerMarker,
+  ...(resumed ? { resumed: true } : {}),
+});
+
+/**
+ * Makes this node's copy of a duel that was made on another node, or that one of its players brought along when they
+ * walked onto this node. True when this node holds it afterwards (it may have held it already); false when one of the
+ * two is in another duel here. It tells nobody: whoever calls it does (showDuelTo).
+ */
+export function adoptDuel(record: DuelRecord, now: number = Date.now()): boolean {
+  if (duels.has(record.id)) return true;
+  if (playerToDuel.has(record.challengerId) || playerToDuel.has(record.acceptorId)) return false;
+  const begun = now >= record.countdownEndsAt;
+  const duel: Duel = {
+    id: record.id,
+    challengerId: record.challengerId,
+    challengerUsername: record.challengerUsername,
+    acceptorId: record.acceptorId,
+    acceptorUsername: record.acceptorUsername,
+    map: record.map,
+    layerId: record.layerId,
+    center: { x: record.center.x, y: record.center.y },
+    radiusPx: record.radiusPx,
+    state: begun ? "active" : "countdown",
+    countdownEndsAt: record.countdownEndsAt,
+    startedAt: begun ? record.countdownEndsAt : 0,
+    // (one who arrives in the middle of it has a full time to attack again: when they last did stayed behind)
+    lastOffensiveAction: { [record.challengerId]: now, [record.acceptorId]: now },
+    avoidance: record.avoidance,
+    forfeitTimeoutMs: record.forfeitTimeoutMs,
+    ...(record.centerMarker ? { centerMarker: record.centerMarker } : {}),
+    lookedAt: now,
+    keptAt: now,
+  };
+  duels.set(duel.id, duel);
+  playerToDuel.set(duel.challengerId, duel.id);
+  playerToDuel.set(duel.acceptorId, duel.id);
+  ensureTick();
+  return true;
+}
+
+/**
+ * Tells a duelist this node holds of their duel as it stands: its ground and what is left of its countdown, and that it
+ * has begun when it has. `resumed`: they were in it before they came here (the client keeps what it shows).
+ */
+export function showDuelTo(player: any, resumed = false, now: number = Date.now()): void {
+  const duel = duelOf(String(player?.id ?? ""));
+  if (!duel || duel.state === "ended") return;
+  sendPacket(player, countdownPacket(duel, Math.max(0, Math.ceil((duel.countdownEndsAt - now) / 1000)), resumed));
+  if (duel.state === "active") sendPacket(player, packetManager.duelStarted({ duelId: duel.id, ...(resumed ? { resumed: true } : {}) }));
 }
 
 const otherOf = (duel: Duel, playerId: string): string => (duel.challengerId === playerId ? duel.acceptorId : duel.challengerId);
@@ -310,13 +468,47 @@ const duelistOf = (duel: Duel, playerId: string): any => playerCache.get(playerI
  */
 function endDuel(duelId: string, winnerId: string | null, reason: DuelEndReason): void {
   const duel = duels.get(duelId);
-  if (!duel || duel.state === "ended") return;
-  const fought = duel.state === "active";
-  duel.state = "ended";
-  if (!fought) {
+  if (!duel || duel.state === "ended" || duel.ending) return;
+  if (duel.state !== "active") {
     winnerId = null;
     reason = "cancelled";
   }
+  if (!cluster) {
+    finishDuel(duel, { winnerId, reason }, true);
+    return;
+  }
+  // One node of several: another may be ending this duel in the same moment, for a reason of its own player's. How it
+  // ended is said where all of them read it, and what was said first stands. Until that is known nothing harmful
+  // passes between the two (decided), and nothing else ends it (ending).
+  duel.ending = true;
+  duel.decided = true;
+  const mine: DuelVerdict = { winnerId, reason };
+  cluster.settle(recordOf(duel), mine).then(
+    (settled) => finishDuel(duel, settled.verdict, settled.mine),
+    // (the store could not be reached: this node's word is all there is)
+    () => finishDuel(duel, mine, true),
+  );
+}
+
+/**
+ * A duel ended on another node, which says how: this node's copy ends the same way. Its player is told, and what the
+ * two left on each other is taken off them here. Nothing is announced: the node that ended it did.
+ */
+export function duelOverElsewhere(duelId: string, verdict: DuelVerdict): void {
+  const duel = duels.get(String(duelId));
+  if (duel) finishDuel(duel, verdict, false);
+}
+
+/**
+ * The end of a duel on this node: its players here are told, and what the two left on each other is taken off them.
+ * `announce`: this node is the one that ended it, so it says so to plugins (DUEL_ENDED, once for a duel however many
+ * nodes held a copy) and to the node of a duelist who is elsewhere.
+ */
+function finishDuel(duel: Duel, verdict: DuelVerdict, announce: boolean): void {
+  if (duel.state === "ended") return;
+  const duelId = duel.id, { winnerId, reason } = verdict;
+  const fought = duel.state === "active";
+  duel.state = "ended";
 
   playerToDuel.delete(duel.challengerId);
   playerToDuel.delete(duel.acceptorId);
@@ -353,16 +545,47 @@ function endDuel(duelId: string, winnerId: string | null, reason: DuelEndReason)
   sendPacket(challenger, pkt);
   sendPacket(acceptor, pkt);
 
-  listener.emit(Events.DUEL_ENDED, {
-    duelId,
-    time: now,
-    reason,
-    players: [challenger, acceptor],
-    winner,
-    loser,
-  });
+  if (announce) {
+    if (cluster) for (const id of [duel.challengerId, duel.acceptorId]) if (!holds(id)) cluster.tell(nameIn(duel, id), duelId, verdict);
+    listener.emit(Events.DUEL_ENDED, {
+      duelId,
+      time: now,
+      reason,
+      players: [challenger, acceptor],
+      winner,
+      loser,
+    });
+  }
 
   stopTickIfIdle();
+}
+
+/** This node holds neither of the two any more (both walked on to other nodes): its copy goes, and the duel goes on there. */
+function dropCopy(duel: Duel): void {
+  duel.state = "ended";
+  if (playerToDuel.get(duel.challengerId) === duel.id) playerToDuel.delete(duel.challengerId);
+  if (playerToDuel.get(duel.acceptorId) === duel.id) playerToDuel.delete(duel.acceptorId);
+  duels.delete(duel.id);
+}
+
+/**
+ * One node of several: looks whether the duel ended elsewhere without this node hearing of it (what was sent can be
+ * lost, and a duelist can be between two nodes when it is), and whether a duelist who is elsewhere has left the game
+ * with nobody to say so (their node died). And writes the duel again from time to time, so that it is kept while it runs.
+ */
+function lookElsewhere(duel: Duel, now: number): void {
+  if (!cluster) return;
+  const record = recordOf(duel);
+  if (now - (duel.keptAt ?? 0) >= DUEL_KEEP_MS) {
+    duel.keptAt = now;
+    cluster.keep(record);
+  }
+  const awayId = [duel.challengerId, duel.acceptorId].find((id) => !holds(id)) ?? null;
+  cluster.look(record, awayId ? nameIn(duel, awayId) : null).then((found) => {
+    if (duel.state === "ended") return;
+    if (found.verdict) finishDuel(duel, found.verdict, false);
+    else if (found.gone && awayId && !holds(awayId)) endDuel(duel.id, otherOf(duel, awayId), "disconnect");
+  }, () => { /* not known now: asked again at the next look */ });
 }
 
 /** A duelist left the game: the other wins. */
@@ -404,8 +627,14 @@ listener.on(Events.PLAYER_DEATH, (event: any) => onDuelistDeath(event?.player?.i
 /** Why a duelist is out of their duel at this moment; null while they are in it. */
 function outOf(duel: Duel, playerId: string, now: number): DuelEndReason | null {
   const p = playerCache.get(playerId);
-  // Gone from this node: left the game, or handed to another node (duels are held on one).
-  if (!p || p.handoff || p.wt?.data?.handedOff) return "disconnect";
+  if (cluster) {
+    // One node of several: a duelist this node does not hold, or is handing to another node, is that node's to judge.
+    // One who left the game is said to have by the node they left (onPlayerDisconnect), or found gone (lookElsewhere).
+    if (!judges(playerId)) return null;
+  } else if (!p || p.handoff || p.wt?.data?.handedOff) {
+    // Gone from this server: left the game.
+    return "disconnect";
+  }
   if (p.isDead || p.isGhost || Number(p.stats?.health) <= 0) return "death";
   if (String(p.location?.map ?? "").replace(".json", "") !== duel.map) return "left_radius";
   // On another layer of the map: gone from the duel's ground as surely as by walking off it. Nothing should get a
@@ -427,7 +656,19 @@ function outOf(duel: Duel, playerId: string, now: number): DuelEndReason | null 
  */
 export function duelTick(now: number = Date.now()): void {
   for (const [duelId, duel] of [...duels]) {
-    if (duel.state === "ended") continue;
+    if (duel.state === "ended" || duel.ending) continue;
+
+    if (cluster) {
+      // Both walked on to other nodes: the duel is theirs now, and this copy has nobody to answer for.
+      if (!holds(duel.challengerId) && !holds(duel.acceptorId)) {
+        dropCopy(duel);
+        continue;
+      }
+      if (now - (duel.lookedAt ?? 0) >= DUEL_LOOK_MS) {
+        duel.lookedAt = now;
+        lookElsewhere(duel, now);
+      }
+    }
 
     const challengerOut = outOf(duel, duel.challengerId, now);
     const acceptorOut = outOf(duel, duel.acceptorId, now);
@@ -453,7 +694,8 @@ export function duelTick(now: number = Date.now()): void {
       sendPacket(challenger, pkt);
       sendPacket(acceptor, pkt);
 
-      listener.emit(Events.DUEL_STARTED, {
+      // Said once for a duel, however many nodes hold a copy: by the node that holds who challenged.
+      if (!cluster || holds(duel.challengerId)) listener.emit(Events.DUEL_STARTED, {
         duelId,
         time: now,
         players: [challenger, acceptor],

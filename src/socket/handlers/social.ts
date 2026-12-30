@@ -27,7 +27,7 @@ import { summonSpot, targetProblem, touchStone } from "../summonstones";
 import { randomBytes } from "../../modules/hash";
 import { forgetLook } from "../looks";
 import { syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate } from "../aoi";
-import { answerTradeIfAcross, channelLineOk, chatHearing, chatLinksOf, duelPlaceRefusal, duelRefusal, getAnimationNameForDirection, guildDone, guildEditOk, isQuestRateLimited, kickedFromGuild, offerInvitation, officerChat, pushGuild, partyViewChanged, queueSpawnForReceivers, sendAnimationTo, sendIgnoreAnswer, sendPacket, sendReport, sendTradeState, shownName, subscriptionLocked, tradeRefusal, withSender } from "../receiver";
+import { answerDuelAcross, answerTradeIfAcross, channelLineOk, chatHearing, chatLinksOf, duelPlaceRefusal, duelRefusal, getAnimationNameForDirection, guildDone, guildEditOk, isQuestRateLimited, kickedFromGuild, offerInvitation, officerChat, pushGuild, partyViewChanged, queueSpawnForReceivers, sendAnimationTo, sendIgnoreAnswer, sendPacket, sendReport, sendTradeState, shownName, subscriptionLocked, tradeRefusal, withSender } from "../receiver";
 import { startDuel as beginDuel } from "../../systems/duels";
 import type { PacketContext } from "./context";
 
@@ -935,7 +935,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (action.toUpperCase() === "DUEL_REQUEST") {
           const inviter = playerCache.get(originator);
           if (!inviter) {
-            inviterGone();
+            // The challenger may be held by another node, which then holds the challenge too: it is asked.
+            if (!(await answerDuelAcross(wt, currentPlayer, originator, authorization, response))) inviterGone();
             return;
           }
 

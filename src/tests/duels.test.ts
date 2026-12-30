@@ -396,7 +396,7 @@ describe("who may be challenged", () => {
   const start = receiver.indexOf("export function duelRefusal(");
   const code = receiver.slice(start, receiver.indexOf("\n}\n", start) + 2).replace(/^export /, "");
   const layers = new Map<string, string>();
-  const names = ["shownName", "isHeld", "isInDuel", "isTrading", "duelRadiusPx", "layerManager"];
+  const names = ["shownName", "isHeld", "isInDuel", "isTrading", "duelRadiusPx", "playerLayer"];
   const body = new Bun.Transpiler({ loader: "ts" }).transformSync(`export function make({ ${names.join(", ")} }: any) { ${code}\nreturn duelRefusal; }`);
   const duelRefusal: (asker: any, asked: any) => string | null = new Function(`"use strict";\n${body.replace(/^export /gm, "")}\nreturn make;`)()({
     shownName: (name: string) => name,
@@ -404,7 +404,7 @@ describe("who may be challenged", () => {
     isInDuel,
     isTrading: () => false,
     duelRadiusPx,
-    layerManager: { getPlayerLayer: (id: string) => layers.get(id) ?? null },
+    playerLayer: (id: string) => layers.get(String(id)) ?? null,
   });
   afterEach(() => layers.clear());
 
@@ -435,10 +435,17 @@ describe("who may be challenged", () => {
     expect(duelRefusal(challenged, challenger)).not.toBeNull();
   });
 
-  test("a player of another server node is not challenged", () => {
+  test("a player of another server node may be challenged, and is held to the same rules", () => {
     const a = stand(100, 100), b = stand(140, 100);
+    // As this node sees a player another node holds.
     b.remote = true;
-    expect(duelRefusal(a, b)).toContain("cannot duel");
+    expect(duelRefusal(a, b)).toBeNull();
+    expect(duelRefusal(b, a)).toBeNull();
+    b.combat = true;
+    expect(duelRefusal(a, b)).toBe(`${b.username} is in combat.`);
+    b.combat = false;
+    b.location.position.x = 100 + duelRadiusPx("duelmap") + 50;
+    expect(duelRefusal(a, b)).toBe(`${b.username} is too far away to duel.`);
   });
 
   test("nor one on another layer of the map", () => {
