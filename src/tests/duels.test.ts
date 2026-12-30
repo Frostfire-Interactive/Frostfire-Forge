@@ -24,6 +24,7 @@ await import("../systems/spellextras");
 const { tiesOn, untie } = await import("../systems/ties");
 const { targetProblem } = await import("../socket/summonstones");
 const { mayHarm } = await import("../systems/creatures/minions");
+const { CreatureCombatSystem } = await import("../systems/creatures/engine");
 
 let made = 0;
 const players: any[] = [];
@@ -570,6 +571,27 @@ describe("the minions of duelists", () => {
     const a = stand(100, 100), b = stand(140, 100);
     startDuel(a, b);
     expect(mayHarm(a, minion(b))).toBe(false);
+  });
+
+  test("going at the opponent's minion is fighting the duel: who does only that does not lose for not attacking", () => {
+    const idle = () => setting("duelInactivitySeconds") * 1000 + 1;
+    // (a creature held on another node: the hit is sent on, which is all this needs of the world)
+    const combat = new CreatureCombatSystem({} as any, { markPlayerInCombat: () => {} } as any);
+    const [a, b] = fighting();
+    const begun = started[0].time;
+    setSystemTime(new Date(begun + idle() - 2000));
+    hit(b, a, 5);
+    combat.damageCreature({ id: 1, remote: true, owner: String(b.id) } as any, String(a.id), 5, Date.now());
+    duelTick(begun + idle());
+    expect(ended).toHaveLength(0);
+    // A creature of the world's is not the opponent: hitting one is no part of the duel.
+    setSystemTime(new Date(begun + 2 * idle() - 2000));
+    hit(b, a, 5);
+    combat.damageCreature({ id: 2, remote: true } as any, String(a.id), 5, Date.now());
+    duelTick(begun + 2 * idle());
+    expect(ended[0]).toMatchObject({ reason: "no_action" });
+    expect(ended[0].winner.id).toBe(b.id);
+    setSystemTime();
   });
 
   test("nobody outside harms a duelist's minion, and a duelist harms nobody else's", () => {
