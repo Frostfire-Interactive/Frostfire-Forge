@@ -200,7 +200,7 @@ describe("the disconnect", () => {
     "playerCache", "packetManager", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "getModifiersForPlayer", "saveSicknessOnDisconnect",
     "loot", "cleanupPlayerState", "releaseDraggedBy", "listener", "Events", "removeFromAuthenticationQueues", "worlds", "log", "player",
     "console", "forgetPlayer", "fencedSaves", "clusterEnabled", "isOnline", "tellContactsOffline", "takeAchievementProgress", "settleFencedLeave",
-    "saveLeavingEffects", "saveLeavingState",
+    "saveLeavingEffects", "saveLeavingState", "leaveDuel",
   ];
   const make = withNames(
     listenerNames,
@@ -368,14 +368,14 @@ describe("the handoff save", () => {
 describe("the kick save (a newer login of the account)", () => {
   const kickNames = [
     "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "getModifiersForPlayer", "saveSicknessOnDisconnect", "loot", "fencedSaves",
-    "takeAchievementProgress", "settleFencedLeave", "player", "log", "achievements", "saveLeavingEffects", "saveLeavingState",
+    "takeAchievementProgress", "settleFencedLeave", "player", "log", "achievements", "saveLeavingEffects", "saveLeavingState", "leaveDuel",
   ];
   const makeKick = withNames(kickNames, `${functionOf("export async function saveKickedPlayer(").replace("export ", "")}\nreturn saveKickedPlayer;`);
   const disconnectNames = [
     "playerCache", "packetManager", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "getModifiersForPlayer", "saveSicknessOnDisconnect",
     "loot", "cleanupPlayerState", "releaseDraggedBy", "listener", "Events", "removeFromAuthenticationQueues", "worlds", "log", "player",
     "console", "forgetPlayer", "fencedSaves", "clusterEnabled", "isOnline", "tellContactsOffline", "takeAchievementProgress", "settleFencedLeave",
-    "saveLeavingEffects", "saveLeavingState",
+    "saveLeavingEffects", "saveLeavingState", "leaveDuel",
   ];
   const makeDisconnect = withNames(
     disconnectNames,

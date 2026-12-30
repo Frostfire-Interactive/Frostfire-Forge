@@ -43,7 +43,8 @@ const NAMES = [
   "sendPlayerHit", "setPlayerCombat", "broadcastStatsUpdateToAOI", "findPlayersWithTargetInAOI", "sendPacketBestEffort",
   "packetManager", "listener", "Events", "player", "PVP_BODY", "pvpEnabled", "areaSpellHarms", "refusalOf", "spellEffects",
   "handlePlayerDeath", "recordAttack", "sendStatsToPartyMembers", "cancelEffect", "hasName",
-  "takeHit", "restoredOf", "blowFrom", "endPlayerStates", "endedStates", "stateOfPlayer",
+  "takeHit", "restoredOf", "blowFrom", "endPlayerStates", "endedStates", "stateOfPlayer", "duelShields",
+  "areDueling", "duelStriker", "noteDuelAttack",
 ];
 const compiled: (given: Row) => any = new Function(`"use strict";\n${transpiler.transformSync(
   `function make({ ${NAMES.join(", ")} }: any) { ${helperCode()}\nreturn { withMirrors, remoteHit, hitRemotePlayer, applyRemotePlayerHit }; }`,
@@ -61,6 +62,12 @@ let harmAllowed: boolean;
 let deaths: any[][];
 let effectCalls: any[][];
 let barrier: number;
+/** Whether the target is in a duel with somebody other than the caster: nobody outside has a part in it. */
+let inDuel: boolean;
+/** Whether the caster of another node and the target are the two of one duel (this node holds a copy of it). */
+let duelingCaster: boolean;
+/** The attacks noted for the duel's time without one: [attacker, target]. */
+let duelAttacks: string[][];
 
 const decode = (packet: Uint8Array): any => JSON.parse(new TextDecoder().decode(packet));
 function recordingWt(): any {
@@ -134,6 +141,10 @@ const helpers = () => compiled({
   endPlayerStates: () => {},
   endedStates: () => ({ slow: false, stun: false, dots: false }),
   stateOfPlayer: () => ({}),
+  duelShields: () => inDuel,
+  areDueling: () => duelingCaster,
+  duelStriker: (id: unknown) => String(id),
+  noteDuelAttack: (attacker: unknown, target: unknown) => { duelAttacks.push([String(attacker), String(target)]); },
 });
 
 beforeEach(() => {
@@ -145,6 +156,9 @@ beforeEach(() => {
   deaths = [];
   effectCalls = [];
   barrier = 0;
+  inDuel = false;
+  duelingCaster = false;
+  duelAttacks = [];
   playerCache.clear();
   aoiReverse._reset();
   resetAttacks();
@@ -209,6 +223,38 @@ test("the owner applies the spell's effects unless the hit was avoided", async (
   expect(answer.absorb).toBe(2);
   await helpers().applyRemotePlayerHit("t1", hitOf({ spell, damage: 0, skipEffects: true }), casterStandIn());
   expect(effectCalls).toHaveLength(1);
+});
+
+test("a duelist takes nothing from a player of another node: neither the hit nor what the spell would leave", async () => {
+  const target = localTarget();
+  inDuel = true;
+  const spell = { name: "Frost", effects: [{ type: "stun" }] };
+  const answer = await helpers().applyRemotePlayerHit("t1", hitOf({ spell }), casterStandIn());
+  expect(answer).toEqual({ outcome: "refused", reason: "immune" });
+  expect(target.stats.health).toBe(50);
+  expect(effectCalls).toHaveLength(0);
+  expect(target.combat).toBeUndefined();
+  expect(isRecentAttacker("t1", "c1")).toBe(false);
+  expect(eventsOf(Events.PLAYER_DAMAGED)).toHaveLength(0);
+});
+
+test("the opponent of a duel that crosses nodes harms the duelist here even where no PvP is allowed", async () => {
+  const target = localTarget();
+  harmAllowed = false;
+  expect((await helpers().applyRemotePlayerHit("t1", hitOf(), casterStandIn())).reason).toBe("nopvp");
+  duelingCaster = true;
+  const answer = await helpers().applyRemotePlayerHit("t1", hitOf(), casterStandIn());
+  expect(answer.outcome).toBe("applied");
+  expect(target.stats.health).toBeLessThan(50);
+});
+
+test("a harmful hit sent to another node is noted here as an attack of the duel, whatever becomes of it", async () => {
+  const { caster, mirror } = casterNode();
+  // (the other node does not answer: the attack was made all the same)
+  ownerAnswer = null;
+  await helpers().hitRemotePlayer(caster, mirror, hitOf({ harmful: true }));
+  await helpers().hitRemotePlayer(caster, mirror, hitOf({ harmful: false, damage: -10 }));
+  expect(duelAttacks).toEqual([[String(caster.id), String(mirror.id)]]);
 });
 
 test("a lethal hit is a death on the owner: handlePlayerDeath once with the stand-in as killer, one PLAYER_DEATH, outcome killed", async () => {
@@ -297,6 +343,18 @@ test("a hit that did not land (refused, missing, no answer) leaves the caster un
   expect(caster.last_attack).toBeUndefined();
   expect(emitted).toEqual([]);
   expect(caster.wt.sent).toEqual([]);
+});
+
+test("two duelists of one party on two nodes are both put in combat by a hit", async () => {
+  const target = localTarget();
+  duelingCaster = true;
+  await helpers().applyRemotePlayerHit("t1", hitOf({ casterParty: ["Target"] }), casterStandIn());
+  expect(target.combat).toBe(true);
+  const { caster, mirror } = casterNode();
+  mirror.username = "Friend";
+  ownerAnswer = { outcome: "applied", stats: { health: 38 } };
+  await helpers().hitRemotePlayer(caster, mirror, hitOf({ casterParty: ["Friend"] }));
+  expect(caster.combat).toBe(true);
 });
 
 test("a hit on a party member does not flag the caster", async () => {

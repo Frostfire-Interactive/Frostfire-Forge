@@ -1,4 +1,5 @@
 import AOI_CONFIG from "../../config/aoi.json";
+import { areDueling } from "../../systems/duels";
 import creatures from "../../systems/creatures";
 import player from "../../systems/player.ts";
 import playerCache from "../../services/playermanager.ts";
@@ -97,6 +98,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         // nor when either side stands in a no-PvP zone. Never those of one's own party or side of a battle (above). Tab then cycles creatures only.
         const map = currentPlayer.location.map;
         const fightable = await fightablePlayers(currentPlayer.location.position, playersInRange, (position) => player.isInPvPZone(map, position as any, PVP_BODY), pvpEnabled(currentPlayer.username));
+        // The opponent of a running duel is a tab target wherever the two stand (duels.ts).
+        const duelFoe = (playersInRange as any[]).find((p) => areDueling(String(currentPlayer.id), String(p.id)));
+        if (duelFoe && !(fightable as any[]).includes(duelFoe)) (fightable as any[]).push(duelFoe);
 
         const _tcT2 = PROFILE ? performance.now() : 0;
 

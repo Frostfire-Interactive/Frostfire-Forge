@@ -10,6 +10,7 @@ import { setting } from "./gamesettings/store";
 import { hurtByPlayer, lostTo, rememberAttacker, rememberDamage, rememberPlayerDamage, type From } from "./selfstate";
 import { leechPercent, whenPercent } from "./spellpower";
 import { tiesOf } from "./ties";
+import { duelClamp, duelShields, noteDuelAttack } from "./duels";
 
 // What becomes of damage on its way to a player's health, and healing that is not a heal spell's own.
 
@@ -59,7 +60,7 @@ let minions: MinionShield | null = null;
 export const setMinionShield = (shield: MinionShield | null): void => { minions = shield; };
 
 /** Damage of a player that comes later instead of now; set by aftermath.ts. */
-let putOff: ((target: any, spell: string, amount: number, seconds: number) => void) | null = null;
+let putOff: ((target: any, spell: string, amount: number, seconds: number, fromId?: string) => void) | null = null;
 export const setPutOff = (fn: typeof putOff): void => { putOff = fn; };
 
 /** What a heal is worth on this player: what runs on them, and less while they fight other players. */
@@ -144,18 +145,20 @@ export function survives(target: any, toHealth: number): number {
 /** The part of a hit others take for the player. */
 function sharedOut(target: any, amount: number, from: HitFrom | null): number {
   let out = 0;
+  // One whom a duel keeps out of this hit takes no part of it: it would be refused there, and be nobody's (duels.ts).
+  const mayTake = (other: any): boolean => !from || !duelShields(from.id, other.id);
   for (const { on, carried } of carriedBy(target, "share_damage")) {
     const part = (amount * Math.min(100, carried.value)) / 100;
     if (carried.more?.with === "linked") {
       // (the links themselves pass it on: aftermath.ts)
-      if (tiesOf(String(target.id), "link").length) out += part;
+      if (tiesOf(String(target.id), "link").some((t) => t.target.startsWith("c:") || !duelShields(target.id, t.target))) out += part;
     } else if (carried.more?.with === "party") {
-      const others = sharingWith(target, on.spell, carried.casterId), each = part / (others.length + 1);
+      const others = sharingWith(target, on.spell, carried.casterId).filter(mayTake), each = part / (others.length + 1);
       for (const other of others) passOn?.(other, each, from, on.spell);
       out += each * others.length;
     } else if (carried.more?.with === "caster") {
       const other = playerCache.get(carried.casterId);
-      if (!other || other.isDead || other.isGhost || String(other.id) === String(target.id) || String(other.location?.map) !== String(target.location?.map)) continue;
+      if (!other || other.isDead || other.isGhost || String(other.id) === String(target.id) || String(other.location?.map) !== String(target.location?.map) || !mayTake(other)) continue;
       passOn?.(other, part, from, on.spell);
       out += part;
       // (its last hit ends it once this one has landed)
@@ -184,10 +187,15 @@ export const setOnReturned = (fn: typeof onReturned): void => { onReturned = fn;
  */
 export function takeHit(target: any, amount: number, from: HitFrom | null = null): TakenHit {
   if (amount < 0) {
+    // Nobody outside a duel heals one of its two.
+    if (from && duelShields(from.id, target.id, false)) return { damage: 0, absorbed: 0, toHealth: 0 };
     const healed = healingTaken(target, -amount);
     return { damage: -healed, absorbed: 0, toHealth: -healed };
   }
   if (!(amount > 0)) return { damage: amount, absorbed: 0, toHealth: amount };
+  // A duel keeps out every blow that has no part in it, before a shield is spent on it (duels.ts).
+  if (from && duelShields(from.id, target.id)) return { damage: 0, absorbed: 0, toHealth: 0 };
+  if (from) noteDuelAttack(from.id, target.id);
   const passed = !!from?.passed;
   if (from && !from.periodic && !passed && from.id !== String(target.id)) rememberAttacker(target, from.id);
   let worth = modifierFlag(target, "no_damage") && !from?.body ? 0 : amount * modifierFactor(target, "damage_taken") * (from?.crit ? modifierFactor(target, "crit_taken") : 1) * Math.max(0, 1 + whenPercent(target, "damage_taken", from) / 100) * (1 - Math.min(100, passed ? 0 : sheltered(target, from)) / 100) * byItself(target) * (1 - Math.min(100, weakened(target, from)) / 100);
@@ -209,12 +217,19 @@ export function takeHit(target: any, amount: number, from: HitFrom | null = null
       const later = Math.min(toHealth, Math.round((toHealth * carried.value) / 100));
       if (!(later > 0) || !putOff) continue;
       const comes = Math.round(later * (1 - (Number(carried.more?.gone) || 0) / 100));
-      if (comes > 0) putOff(target, on.spell, comes, Number(carried.more?.over) || 1);
+      // (whose hit it was goes along: a duel that ends takes back what its two still owe each other, aftermath.ts)
+      if (comes > 0) putOff(target, on.spell, comes, Number(carried.more?.over) || 1, from?.id);
       toHealth -= later;
       damage -= later;
     }
   }
   toHealth = survives(target, toHealth);
+  if (from) {
+    // Between the two of a duel health never loses its last point.
+    const kept = duelClamp(from.id, target, toHealth);
+    damage -= toHealth - kept;
+    toHealth = kept;
+  }
   if (damage > 0) {
     rememberDamage(target, damage);
     const answers = passed ? [] : guardsAnswer(target);

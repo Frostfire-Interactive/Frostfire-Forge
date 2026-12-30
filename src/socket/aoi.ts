@@ -21,6 +21,7 @@ import { entityById, playerLayer } from "../cluster/mirrors";
 import { isRecentAttacker } from "../cluster/attackers";
 import { forgetLook, holdsLook, noteLook } from "./looks";
 import { inParty } from "./partystate.ts";
+import { isInDuel } from "../systems/duels";
 import { ghostSight, inSight } from "../systems/ghostsight";
 
 const AOI_EXIT_HYSTERESIS = (AOI_CONFIG as any).EXIT_HYSTERESIS ?? 1.25;
@@ -76,7 +77,8 @@ export async function initializePlayerAOI(player: any): Promise<void> {
   const seat = layerSeats()?.take(String(player.username ?? "")) ?? null;
 
   if (seat) {
-    layerId = layerManager.assignPlayerToLayer(player.id, mapName, pos.x, pos.y, seat);
+    // (a duelist arriving from another node keeps the layer of their duel, also when it filled up meanwhile)
+    layerId = layerManager.assignPlayerToLayer(player.id, mapName, pos.x, pos.y, seat, isInDuel(String(player.id)));
   } else if (player.party_id) {
     const partyId = player.party_id;
     const partyLeader = await parties.getPartyLeader(partyId);
@@ -479,7 +481,11 @@ export async function updatePlayerAOI(
 
   try {
     const lowerLayerId = layerManager.updatePlayerBlock(player.id, currentPos.x, currentPos.y);
-    if (lowerLayerId && !hasPartyMemberOnLayer(player, player.aoi.layerId)) {
+    // A lower layer has room where they now stand: they go down to it, unless that would part them from their party
+    // or from their duel. A duelist stays on the layer of their duel until it is over: on another one the two no
+    // longer see each other, and the one who crossed a block border would have left the duel (duels.ts outOf). The
+    // emptying of overflow layers takes them down afterwards (condenseLayers).
+    if (lowerLayerId && !hasPartyMemberOnLayer(player, player.aoi.layerId) && !isInDuel(String(player.id))) {
       switchPlayerLayer(player, lowerLayerId, despawnBatchQueue);
     }
 
@@ -1361,8 +1367,9 @@ export async function syncPartyLayers(
 
     const mapName = leaderPlayer.location.map.replaceAll(".json", "");
 
+    // A duelist stays on the layer of their duel until it is over: a later pass brings them along (duels.ts).
     const membersOnSameMap = onlineMembers.filter(m =>
-      m.location.map.replaceAll(".json", "") === mapName
+      m.location.map.replaceAll(".json", "") === mapName && !isInDuel(String(m.id))
     );
 
     if (membersOnSameMap.length === 0) {
@@ -1469,6 +1476,8 @@ export async function movePlayerToLayerHere(
   sendAnimationToFn: (targetWs: any, name: string, playerId: string) => Promise<void>
 ): Promise<boolean> {
   if (!player?.aoi || player.aoi.layerId === layerId) return false;
+  // A duelist stays on the layer of their duel until it is over (duels.ts).
+  if (isInDuel(String(player.id))) return false;
   const pos = player.location?.position;
   const mapName = String(player.location?.map ?? "").replaceAll(".json", "");
   if (!pos || !layerId.startsWith(`${mapName}:layer_`)) return false;
@@ -1601,6 +1610,8 @@ export async function condenseLayers(
       for (const playerId of layerManager.getPlayersInLayer(layerId)) {
         const player = playerCache.get(playerId);
         if (!player || !player.aoi) continue;
+        // A duelist stays on the layer of their duel until it is over: a later pass takes them down (duels.ts).
+        if (isInDuel(playerId)) continue;
 
         // Counts are live, so players moved earlier in this pass are included.
         const targetLayerId = layerManager.lowerLayerWithRoom(playerId);

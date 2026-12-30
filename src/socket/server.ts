@@ -17,6 +17,7 @@ import packetReceiver, { watchEventLoop, despawnBatchQueue, clearBatchQueuesForP
 import eventEmitter from "node:events";
 import { listener } from "../modules/event_bus.ts";
 import { Events, setPlayerCombat } from "../systems/events";
+import { duelRecordOf, onPlayerDisconnect as leaveDuel, type DuelRecord } from "../systems/duels";
 import { pvpFlagExpired, regenTo, manaRegenPercent } from "../systems/regen";
 import { setting } from "../systems/gamesettings/store";
 const event = new eventEmitter();
@@ -836,6 +837,8 @@ export function handoffState(p: any): {
   cutscene: cutscenePlayer.CarriedScene | null;
   /** The chain of cutscenes moving the player to the new node, or null: its next scene begins there. */
   cutsceneChain: cutscenePlayer.CarriedChain | null;
+  /** The duel the player is in, or null: the new node holds a copy of it from the moment they arrive. */
+  duel: DuelRecord | null;
 } {
   const id = String(p.id);
   const now = performance.now();
@@ -869,6 +872,7 @@ export function handoffState(p: any): {
     poseRev: Number.isSafeInteger(p.poseRev) && p.poseRev > 0 ? p.poseRev : 0,
     cutscene: cutscenePlayer.carriedScene(p),
     cutsceneChain: cutscenePlayer.carriedChain(p),
+    duel: duelRecordOf(p.id),
   };
 }
 
@@ -969,6 +973,8 @@ async function saveHandedOff(p: any): Promise<void> {
 export async function saveKickedPlayer(p: any): Promise<void> {
   if (!p || p.isGuest) return;
   p.leftByKick = true;
+  // (their duel ends before they are saved, as at a disconnect below)
+  leaveDuel(p.id);
   saveLeavingEffects(p);
   loot.scheduleCleanup(p.username);
   if (fencedSaves(p)) {
@@ -1652,6 +1658,10 @@ listener.on("onDisconnect", async (data) => {
     }
 
     if (!playerData.isGuest) {
+      // Their duel ends here, before what is on them is saved: what the opponent left on them goes with the duel.
+      // Left to PLAYER_DISCONNECT below, the opponent's damage over time was saved first and came back at the next
+      // login, when no duel holds it to 1 health any more.
+      leaveDuel(playerData.id);
       saveLeavingEffects(playerData);
       loot.scheduleCleanup(playerData.username);
     }

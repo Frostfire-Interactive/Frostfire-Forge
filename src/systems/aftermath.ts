@@ -16,7 +16,8 @@ import { broadcastEffectsUpdate, extendVisual } from "./spelleffects";
 import { damageTaken, setOwing } from "./selfstate";
 import { passivesOf, passiveSum, setCounter } from "./spellpower";
 import { talentRules } from "./talents";
-import { isUnder, setTieClock, sweepTies, tiesOf, tiesOn, tieCount, untie, untieAllOf, type Tie } from "./ties";
+import { duelSpares, duelStriker, onDuelOver } from "./duels";
+import { isUnder, setTieClock, sweepTies, tiesOf, tiesOn, tieCount, untie, untieAllOf, untieBy, type Tie, type TieKind } from "./ties";
 
 // What comes after damage: what a link passes on, what is written down, answers to a blow, heals in need, and damage put
 // off. It works for whoever is hurt, creature or player.
@@ -407,19 +408,60 @@ export function playerDied(target: any, killer: any): void {
 
 // ------------------------------------------------------- damage put off
 
-interface Part { each: number; left: number }
+/** A hit that was put off, in what is still to come of it. `by`: whose hit it was, where it was somebody's. */
+interface Part { each: number; left: number; by?: string }
 const owedBy = (player: any, now: number) => carriedBy(player, "owed", now);
 setOwing((player, now) => owedBy(player, now).length > 0);
 
-setPutOff((target, spell, amount, seconds) => {
+setPutOff((target, spell, amount, seconds, fromId) => {
   const now = Date.now();
   const ticks = Math.max(1, Math.round(seconds));
   const before = owedBy(target, now).find(({ on }) => on.spell === spell)?.carried;
-  const parts: Part[] = [...(before?.more?.parts ?? []), { each: amount / ticks, left: ticks }];
+  const parts: Part[] = [...(before?.more?.parts ?? []), { each: amount / ticks, left: ticks, ...(fromId ? { by: fromId } : {}) }];
   // (one tick more than it needs: the last part is paid before its time is over)
   addCarried(target, spell, { type: "owed", value: 0, casterId: String(target.id), text: "Damage put off", more: { parts }, seconds: ticks + 2 }, { icon: null, particles: null }, now);
   owing.add(String(target.id));
   keepTime();
+});
+
+// A duel is over: what its two still owe of each other's hits is not paid. A duel is fought to 1 health, and the debt
+// of a hit taken in it would be paid after it, on a loser who has 1 health left: they would die of the duel after all.
+// During the duel duelSpares holds such a payment to 1 health, but that ends with the duel. What was owed was one sum
+// for all hits, whoever dealt them, so each part now says whose hit it was (Part.by) and only the opponent's go: a debt
+// from a creature, or from a fight before the duel, is still paid. A duel is no way out of that.
+onDuelOver((aId, bId) => {
+  const now = Date.now();
+  for (const [targetId, strikerId] of [[aId, bId], [bId, aId]]) {
+    const target = playerCache.get(targetId);
+    if (!target) continue;
+    let forgiven = false;
+    for (const { carried } of owedBy(target, now)) {
+      const parts = carried.more.parts as Part[];
+      const kept = parts.filter((p) => p.by === undefined || duelStriker(p.by) !== strikerId);
+      if (kept.length === parts.length) continue;
+      carried.more.parts = kept;
+      // (nothing left of it: it is over, as when its last part was paid)
+      if (!kept.length) carried.expiresAt = now;
+      forgiven = true;
+    }
+    if (forgiven) broadcastEffectsUpdate(target);
+  }
+});
+
+/**
+ * The ties that end with a duel: all that work against who is tied. Four of them deal damage by themselves, long
+ * after the moment in which the two cannot harm each other is over (DUEL_GRACE_MS): a link passes on what its caster
+ * takes, a doll what its caster deals to others, a debt is paid and a strike that waits comes when their time is up.
+ * On a loser at 1 health any of them kills. The others make the caster's next blows worse (sure critical hits, a
+ * cloud that strikes along) or belong to damage over time that is gone already.
+ * Not "under": it says no more than that a spell was cast on them, and a friendly one stays.
+ */
+const ENDS_WITH_DUEL: ReadonlySet<TieKind> = new Set<TieKind>(["link", "doll", "debt", "later", "cloud", "sure", "carrier", "haste", "keeps"]);
+
+// A duel is over: what its two hold on each other is ended, and none of it is answered (a debt is not paid, a strike
+// that waited does not come). What shows of it on them is taken off in modifiereffects.ts.
+onDuelOver((aId, bId) => {
+  for (const [targetId, casterId] of [[aId, bId], [bId, aId]]) untieBy(targetId!, (by) => duelStriker(by) === casterId, ENDS_WITH_DUEL);
 });
 
 /** Goes on with what a player owes: they came from another server. */
@@ -455,7 +497,8 @@ function payOwed(id: string, now: number): void {
 /** Health lost that nothing makes less any more. */
 async function lose(target: any, amount: number, killer: any, source: string): Promise<void> {
   if (!target?.stats || target.isDead || target.isGhost || isHeld(target)) return;
-  const damage = survives(target, amount);
+  // (a duelist is not killed by what was put off or passed on: a duel is fought to 1 health)
+  const damage = duelSpares(target, survives(target, amount));
   if (!(damage > 0)) return;
   target.stats.health = Math.round(target.stats.health - damage);
   listener.emit(Events.PLAYER_DAMAGED, { attacker: killer, target, damage, isCrit: false, source } as any);

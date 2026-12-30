@@ -191,8 +191,12 @@ export function characterDatabaseModule<T extends { default: (sql: string, value
   return databaseModule(characterKeyedByName(standIn));
 }
 
-export function withLeaveSaves<T extends Record<string, any>>(given: T): T & LeaveSaves {
-  return { ...given, ...leaveSaves(given as unknown as LeaveSaveDeps) };
+/**
+ * What the server's leave code is given beside its own stand-ins: the leave saves as written, and the end of the
+ * leaving player's duel (server.ts leaveDuel), which a test may give itself to see when it is called.
+ */
+export function withLeaveSaves<T extends Record<string, any>>(given: T): T & LeaveSaves & { leaveDuel(playerId: unknown): void } {
+  return { leaveDuel: () => {}, ...given, ...leaveSaves(given as unknown as LeaveSaveDeps) };
 }
 
 export const mockAssetCache = {

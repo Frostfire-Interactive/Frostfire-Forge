@@ -77,6 +77,22 @@ export function untie(target: string, spell?: string): void {
   }
 }
 
+/**
+ * Ends what somebody holds on a target, of the kinds given: `theirs` says whose it is. What was ended, so that who
+ * shows it can take it off. Nothing of it is answered: a debt taken off this way is not paid, a strike that waited
+ * does not come.
+ */
+export function untieBy(target: string, theirs: (casterId: string) => boolean, kinds: ReadonlySet<TieKind>): Tie[] {
+  const list = byTarget.get(target);
+  if (!list) return [];
+  const gone = list.filter((t) => kinds.has(t.kind) && theirs(t.casterId));
+  if (!gone.length) return gone;
+  const left = list.filter((t) => !gone.includes(t));
+  if (left.length) byTarget.set(target, left);
+  else byTarget.delete(target);
+  return gone;
+}
+
 /** Ends what a caster holds on anybody. */
 export function untieAllOf(casterId: string): void {
   for (const [target, list] of [...byTarget]) {

@@ -4,6 +4,7 @@ import { askPlayer, deliverToPlayer, registerPlayerAction, runOnPlayer } from ".
 import { invitations } from "../cluster/invitations";
 import { summonClaims, stoneKey } from "../cluster/summonclaims";
 import { isCopyKey } from "../systems/dungeons/copykey";
+import { isInDuel } from "../systems/duels";
 import { PROMPT_MS, SESSION_TICK_MS, WAIT_MS, check, touch, type Member, type Session, type Step, type Stone } from "../systems/summonsession";
 import { randomBytes } from "../modules/hash";
 import type { SummonSpot } from "./summonmove";
@@ -24,10 +25,12 @@ export function summonSpot(stone: { map: string; x: number; y: number }): Summon
 }
 
 /** Why the target cannot be summoned now, or null. A player who is not online is null here: `t` is null for that. */
-export function targetProblem(t: { username: string; isDead?: boolean; isGhost?: boolean; location: { map: string } } | null, inDungeon: boolean, name?: string): string | null {
+export function targetProblem(t: { id?: unknown; username: string; isDead?: boolean; isGhost?: boolean; location: { map: string } } | null, inDungeon: boolean, name?: string): string | null {
   if (!t) return name ? `${shown(name)} is not online.` : "That player is not online.";
   const who = shown(t.username);
   if (t.isDead || t.isGhost) return `${who} is dead.`;
+  // A summon takes its target off the ground of their duel, and they would lose it: nobody else decides a duel.
+  if (t.id !== undefined && isInDuel(String(t.id))) return `${who} is in a duel.`;
   if (isCopyKey(String(t.location?.map ?? "")) || inDungeon) return `${who} is inside a dungeon.`;
   return null;
 }

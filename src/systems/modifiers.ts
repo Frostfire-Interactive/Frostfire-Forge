@@ -5,7 +5,12 @@ import { addsUp, hasFlag, modifierHarms, modifierSum, modifierText } from "./mod
 // The stat changes and the heals on being hit that run on players, and what they add up to. What gives them and shows
 // them is in modifiereffects.ts; those on creatures are auras (creatures/auras.ts).
 
-export interface ModifierChange { stat: string; value: number; expiresAt: number }
+/**
+ * One stat a spell changes. `by`: the player who put it on somebody else, where a spell cast at them did. A modifier
+ * is kept per spell and not per caster, so without it nothing could tell whose change it is: a duel that ends has to,
+ * to take off what its two put on each other and nothing else (endHarmBy).
+ */
+export interface ModifierChange { stat: string; value: number; expiresAt: number; by?: string }
 
 /** What a spell gives its target for a time: one per spell, casting it again starts its time over. */
 export interface ModifierInstance {
@@ -124,13 +129,40 @@ function lasts(m: ModifierInstance, seconds: number, now: number): number {
   return until;
 }
 
-export function addModifier(player: any, spell: string, change: { stat: string; value: number; seconds: number; most?: number }, look: { icon: string | null; particles: Particle[] | null }, now: number = Date.now()): ModifierInstance | null {
+export function addModifier(player: any, spell: string, change: { stat: string; value: number; seconds: number; most?: number; by?: string }, look: { icon: string | null; particles: Particle[] | null }, now: number = Date.now()): ModifierInstance | null {
   if (!player?.id || !(change.seconds > 0) || !change.stat) return null;
   const m = instanceFor(player, spell, look);
   const had = change.most ? m.changes.find((c) => c.stat === change.stat && c.expiresAt > now)?.value ?? 0 : 0;
   const expiresAt = lasts(m, change.seconds, now);
-  m.changes = [...m.changes.filter((c) => c.stat !== change.stat), { stat: change.stat, value: addsUp(had, change.value, change.most), expiresAt }];
+  m.changes = [...m.changes.filter((c) => c.stat !== change.stat), { stat: change.stat, value: addsUp(had, change.value, change.most), expiresAt, ...(change.by ? { by: change.by } : {}) }];
   return m;
+}
+
+/**
+ * Takes off a player what somebody put on them to their harm, before its time: `theirs` says whose. That is the
+ * harmful stat changes, and the harmful things a spell has them carry (a link, a debt, a strike that waits: what
+ * shows on them of the ties in ties.ts, which whoever calls this ends as well). A spell that held nothing else is
+ * gone with them; one that holds more (a change from somebody else, something of their own) stays with what is
+ * left. Whoever has to know is told as for any that ended. Whether anything went.
+ */
+export function endHarmBy(player: any, theirs: (by: string) => boolean, now: number = Date.now()): boolean {
+  const gone: ModifierInstance[] = [];
+  let sheet = false, any = false;
+  for (const m of [...listOf(player)]) {
+    const off = m.changes.filter((c) => c.by !== undefined && c.expiresAt > now && modifierHarms(c.stat, c.value) && theirs(c.by));
+    // (what a player carries of their own making, such as damage they put off, names themselves as its caster)
+    const carriedOff = (m.carried ?? []).filter((c) => c.harms && c.expiresAt > now && c.casterId !== String(player.id) && theirs(c.casterId));
+    if (!off.length && !carriedOff.length) continue;
+    any = true;
+    if (off.some((c) => SHEET_STATS.has(c.stat))) sheet = true;
+    m.changes = m.changes.filter((c) => !off.includes(c));
+    if (carriedOff.length) m.carried = m.carried!.filter((c) => !carriedOff.includes(c));
+    if (m.changes.length || m.guard || m.ready?.length || m.carried?.length) continue;
+    const dropped = dropModifier(player, m.id);
+    if (dropped) gone.push(dropped);
+  }
+  if (any) onEnded?.(player, gone, sheet);
+  return any;
 }
 
 export function addGuard(player: any, spell: string, guard: { heal: number; hits: number; seconds: number; casterId: string }, look: { icon: string | null; particles: Particle[] | null }, now: number = Date.now()): ModifierInstance | null {

@@ -27,7 +27,8 @@ import { summonSpot, targetProblem, touchStone } from "../summonstones";
 import { randomBytes } from "../../modules/hash";
 import { forgetLook } from "../looks";
 import { syncPartyLayers, queueSpawnPlayerPacket, broadcastPlayerUpdate } from "../aoi";
-import { answerTradeIfAcross, channelLineOk, chatHearing, chatLinksOf, getAnimationNameForDirection, guildDone, guildEditOk, isQuestRateLimited, kickedFromGuild, offerInvitation, officerChat, pushGuild, partyViewChanged, queueSpawnForReceivers, sendAnimationTo, sendIgnoreAnswer, sendPacket, sendReport, sendTradeState, shownName, subscriptionLocked, tradeRefusal, withSender } from "../receiver";
+import { answerDuelAcross, answerTradeIfAcross, channelLineOk, chatHearing, chatLinksOf, duelPlaceRefusal, duelRefusal, getAnimationNameForDirection, guildDone, guildEditOk, isQuestRateLimited, kickedFromGuild, offerInvitation, officerChat, pushGuild, partyViewChanged, queueSpawnForReceivers, sendAnimationTo, sendIgnoreAnswer, sendPacket, sendReport, sendTradeState, shownName, subscriptionLocked, tradeRefusal, withSender } from "../receiver";
+import { startDuel as beginDuel } from "../../systems/duels";
 import type { PacketContext } from "./context";
 
 /** The sixth player has accepted: the leader is asked to turn the full party into a raid group, and the joiner is told it is full if the leader does not agree. */
@@ -865,6 +866,39 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
             break;
           }
           await sendTradeState(trade);
+          break;
+        }
+
+        if (action.toUpperCase() === "DUEL_REQUEST") {
+          const inviter = playerCache.get(originator);
+          if (!inviter) {
+            // The challenger may be held by another node, which then holds the challenge too: it is asked.
+            if (!(await answerDuelAcross(wt, currentPlayer, originator, authorization, response))) inviterGone();
+            return;
+          }
+
+          const invite = inviter.invitations.find((inv: any) => inv.authorization === authorization);
+          if (!invite || invite.action !== action || invite.originator !== originator) {
+            notFound();
+            return;
+          }
+
+          inviter.invitations = inviter.invitations.filter((inv: any) => inv.authorization !== authorization);
+          playerCache.set(inviter.id, inviter);
+
+          // Only the intended target can answer it.
+          if (invite.target !== currentPlayer.id.toString()) break;
+          if (response.toUpperCase() !== "ACCEPT") {
+            sendPacket(inviter.wt, packetManager.notify({ message: `${shownName(currentPlayer.username)} declined your duel challenge` }));
+            break;
+          }
+          // Re-validate — things may have changed since the request was sent.
+          const refusal = duelRefusal(currentPlayer, inviter) ?? (await duelPlaceRefusal(currentPlayer, inviter));
+          if (refusal) {
+            sendPacket(wt, packetManager.notify({ message: refusal }));
+            break;
+          }
+          if (!beginDuel(inviter, currentPlayer)) sendPacket(wt, packetManager.notify({ message: "The duel could not be started." }));
           break;
         }
 

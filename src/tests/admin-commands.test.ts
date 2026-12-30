@@ -45,7 +45,7 @@ const NAMES = [
   "restartState", "toggleRestart", "shutdownEverywhere", "sendServerOrder",
   "resetCooldowns", "assetCache", "inventory", "getIconUrl", "settleStoreAttached", "settleForAdmin", "settlingNotice", "noticeRegion",
   "MAX_SPEED_OVERRIDE", "MIN_SPEED_OVERRIDE", "MAX_BODY_SIZE", "MIN_BODY_SIZE", "bodySizeOf", "broadcastBodySize",
-  "summonMove", "isCopyKey", "copyRespawn", "battleGraveyard", "placePlayer",
+  "summonMove", "isCopyKey", "copyRespawn", "battleGraveyard", "placePlayer", "cancelDuel",
 ];
 /** Functions beside the commands that they call, which use the same names. */
 const HELPERS = ["serverOrderDeps", "respawnPlayer", "endCooldowns", "killRefusal", "giveItem", "notSent"];
@@ -94,6 +94,8 @@ let timeouts: Array<{ run: () => any; ms: number; cleared: boolean }>;
 let intervals: Array<{ run: () => any; ms: number; cleared: boolean }>;
 let moved: any[][];
 let transitions: any[][];
+/** Whose duel was called off, and how many moves had been made by then. */
+let calledOff: any[][];
 /** Each player put on another map: who, whether they were still dead, and where. */
 let placed: any[][];
 /** Rows the location update reports as changed. */
@@ -264,6 +266,7 @@ function names(name: string, args: string[], over: Row = {}): Row {
     noticeRegion: (message: string, audience: any) => { regionNotices.push([message, audience]); },
     panelHears: () => {},
     heldInScene: () => false,
+    cancelDuel: (id: string) => { calledOff.push([id, moved.length]); return true; },
     restartState,
     toggleRestart,
     shutdownEverywhere,
@@ -335,6 +338,7 @@ beforeEach(async () => {
   transitions = [];
   placed = [];
   locationRows = 1;
+  calledOff = [];
   elsewhere = new Set();
   storeOut = false;
   ran = [];
@@ -625,6 +629,8 @@ describe("/warp", () => {
     expect(transitions).toHaveLength(1);
     expect(transitions[0].slice(0, 4)).toEqual([boss, "cave", { x: 160, y: 320, direction: "down" }, boss.wt]);
     expect(told(boss)).toEqual([]);
+    // (a duel of theirs is called off first)
+    expect(calledOff).toEqual([["9101", 0]]);
     expect(emitted).toEqual([]);
   });
 

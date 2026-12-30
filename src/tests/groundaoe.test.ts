@@ -390,3 +390,40 @@ test("a zone's barrier reaches the player's bars and their party frames, as a ca
     groundAoe.setPartyStatsSender(null);
   }
 });
+
+test("a duelist's harmful area reaches their opponent on another node though the two share a party, and nobody else there", async () => {
+  const duels = await import("../systems/duels");
+  try {
+    const caster = addPlayer("1", 1000, 1000);
+    const foe = addMirror("m1", 1100, 1000, caster.aoi.layerId);
+    const friend = addMirror("m2", 1050, 1000, caster.aoi.layerId);
+    caster.party = [foe.username, friend.username];
+    playerCache.set("1", caster);
+    const hits = recordMirrorHits();
+    const burn = () => {
+      const zone = groundAoe.spawnZone({
+        spellId: 2, spellName: "Burn", casterId: caster.id, casterUsername: caster.username, mapName: `${map}.json`, position: { x: 1000, y: 1000 },
+        radius: 200, duration: 30, tickInterval: 1, damagePerTick: 10, damageType: "damage", particles: null, effects: null, spell: null,
+      });
+      zone.nextTickAt = 0;
+      return zone;
+    };
+
+    // No duel: a party member is not harmed, on another node as on this one.
+    burn();
+    await groundAoe.processZoneTicks();
+    expect(hits).toEqual([]);
+
+    // A duel that runs between the caster and the first of them (this node's copy of it).
+    expect(duels.adoptDuel({
+      id: "duel-ground", challengerId: "1", challengerUsername: caster.username, acceptorId: "m1", acceptorUsername: foe.username, map, layerId: caster.aoi.layerId,
+      center: { x: 1050, y: 1000 }, radiusPx: 400, countdownEndsAt: Date.now() - 1000, avoidance: false, forfeitTimeoutMs: 0,
+    })).toBe(true);
+    const zone = burn();
+    await groundAoe.processZoneTicks();
+    expect(hits.filter((hit) => hit.zone === zone.id).map((hit) => hit.mirror)).toEqual(["m1"]);
+  } finally {
+    duels.forfeitDuel("1");
+    mirrorPlayers.clear();
+  }
+});

@@ -12,6 +12,7 @@ import { healingFactor, healPlayer, leech, restoredOf, takeHit } from "./hits";
 import { armorOf, modifierFlag, setBroughtStats } from "./modifiers";
 import { againstPlayers } from "./spellpower";
 import { attackedBy } from "./selfstate";
+import { duelShields, duelStriker, onDuelOver } from "./duels";
 import { momentOf, strongestBrought, type BroughtStat, type LaterDot } from "./modifierstats";
 import { tiesOn } from "./ties";
 
@@ -129,6 +130,9 @@ export async function applyDot(caster: any, target: any, spell: SpellData, baseE
 
   // Creature DoTs live in the creature aura system; this store is players only.
   if (!target?.stats) return;
+  // The duel of the two may have been decided or have ended while that was looked up. What the end of a duel took
+  // off the loser must not be put back on them a moment later: at 1 health its first tick would kill.
+  if (valuePerTick > 0 && duelShields(caster?.id, target.id)) return;
   const key = String(target.id);
   let list = playerDots.get(key);
   if (!list) {
@@ -319,6 +323,8 @@ async function tickPlayerDot(targetKey: string, dot: DotInstance): Promise<boole
   const isHeal = dot.damagePerTick < 0;
   const amount = Math.round(Math.abs(dot.damagePerTick) * dot.stacks * (isHeal ? healingFactor(target) : momentOf(dot.later, dot.expiresAt - Date.now(), dot.duration * 1000, !!target.moving, (100 * target.stats.health) / Math.max(1, target.stats.total_max_health), !!target.combat && !!caster && !attackedBy(caster, String(target.id)))));
 
+  // A duel keeps out what has no part in it: the tick passes, and the effect runs out as usual (duels.ts).
+  if (duelShields(dot.casterId, targetKey, !isHeal)) return true;
   if (isHeal) {
     const missing = target.stats.total_max_health - target.stats.health;
     target.stats.health = Math.round(Math.min(target.stats.health + amount, target.stats.total_max_health));
@@ -468,6 +474,22 @@ registerSpellEffect("heal_over_time", ({ caster, target, spell, effect }) => {
   if (!target) return;
   const healEffect = { ...effect, value: -Math.abs(Number(effect.value) || 0) };
   applyDot(caster, target, spell, healEffect);
+});
+
+// A duel is over: the damage over time its two players left on each other goes with it.
+onDuelOver((aId, bId) => {
+  for (const [targetId, casterId] of [[aId, bId], [bId, aId]]) {
+    const dots = playerDots.get(targetId);
+    if (!dots) continue;
+    // (what a minion left is its owner's)
+    const kept = dots.filter((d) => duelStriker(d.casterId) !== casterId || d.damagePerTick < 0);
+    if (kept.length === dots.length) continue;
+    if (kept.length) playerDots.set(targetId, kept);
+    else playerDots.delete(targetId);
+    const target = playerCache.get(targetId);
+    if (target) sendEffectsToTarget(target);
+  }
+  stopSchedulerIfIdle();
 });
 
 export function getPlayerDots(playerId: string): DotInstance[] | undefined {

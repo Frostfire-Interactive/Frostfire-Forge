@@ -4,6 +4,7 @@ import playerCache from "../../services/playermanager";
 import { getPlayerSpriteSheetData, type NpcSpriteLayers } from "../../modules/spriteSheetManager";
 import { nextEntityId } from "../../cluster/entityids";
 import { inParty } from "../../socket/partystate";
+import { areDueling, duelShields, onDuelOver } from "../duels";
 import { setPlayerCombat } from "../events";
 import { healPlayer, setMinionShield } from "../hits";
 import { endModifier, modifiersOf, modifierFactor, modifierPercent } from "../modifiers";
@@ -80,19 +81,42 @@ export function* minionIds(): IterableIterator<number> {
   for (const list of byOwner.values()) for (const c of list) yield c.id;
 }
 
+/** The player a target is, or belongs to when it is a minion; null for a creature of the world. */
+const playerOf = (target: string): string | null => (target.startsWith("c:") ? registry.get(Number(target.slice(2)))?.owner ?? null : target);
+/**
+ * Whether a duel keeps the caster from this target now, so that their minions do not take it either. A target is kept
+ * until it is out of reach: one taken in the moment after a duel, by a later strike of the spell that decided it, would
+ * be attacked as soon as that moment is over, with the loser at 1 health.
+ */
+const keptFrom = (ownerId: string, target: string): boolean => duelShields(ownerId, playerOf(target));
+
 /** The caster attacks someone: so do their minions. `now` one already has a target, only the caster's own target changes it. */
 export function noteTarget(ownerId: string, target: string, main: boolean): void {
-  if (!byOwner.has(ownerId) || target === ownerId) return;
+  if (!byOwner.has(ownerId) || target === ownerId || keptFrom(ownerId, target)) return;
   if (main || !targets.has(ownerId)) targets.set(ownerId, target);
 }
 
 /** They all attack someone now, and hit them harder for a while. */
 export function command(owner: any, target: string, percent: number, seconds: number, now: number = Date.now()): void {
   const id = String(owner.id);
-  if (!byOwner.has(id)) return;
+  if (!byOwner.has(id) || keptFrom(id, target)) return;
   targets.set(id, target);
   for (const c of standing(id)) c.minion!.order = percent > 0 ? { target, percent, until: now + seconds * 1000 } : null;
 }
+
+/** What a player's minions attack ("c:" and a creature's id, or a player's id); null when nothing. */
+export const minionTarget = (ownerId: string): string | null => targets.get(String(ownerId)) ?? null;
+
+// A duel is over: the minions of the two let go of each other. A target is kept until it is out of reach, so the
+// winner's minions would stand by the loser through the moment the two cannot harm each other, and where PvP is open
+// attack again once it is over, with the loser at 1 health. What made them stronger against that target ends too.
+onDuelOver((aId, bId) => {
+  for (const [owner, foe] of [[aId, bId], [bId, aId]] as const) {
+    const target = targets.get(owner);
+    if (target !== undefined && playerOf(target) === foe) targets.delete(owner);
+    for (const c of byOwner.get(owner) ?? []) if (c.minion?.order && playerOf(c.minion.order.target) === foe) c.minion.order = null;
+  }
+});
 
 // ------------------------------------------------------- coming and going
 
@@ -344,10 +368,18 @@ function standsOpen(p: any, now: number): boolean {
   return known.ok && now - known.at < OPEN_COUNTS_MS;
 }
 
-/** Whether a player may harm a minion: as they may harm its owner, where it stands. */
+/**
+ * Whether a player may harm a minion: as they may harm its owner, where it stands. A duel goes first, as it does for
+ * the owner (duels.ts): nobody outside it harms a duelist's minion and a duelist harms nobody else's, nothing is harmed
+ * before the duel has begun or just after it, and the two of a running duel harm each other's wherever they stand and
+ * though they are of one party.
+ */
 export function mayHarm(p: any, c: CreatureInstance, now: number = Date.now()): boolean {
   const owner = playerCache.get(c.owner!);
-  return !!owner && pvpEnabled(owner.username) && String(p.id) !== c.owner && !inParty(p, owner.username) && !!c.minion?.open && standsOpen(p, now);
+  if (!owner || String(p.id) === c.owner) return false;
+  if (duelShields(p.id, c.owner)) return false;
+  if (areDueling(String(p.id), c.owner!)) return true;
+  return pvpEnabled(owner.username) && !inParty(p, owner.username) && !!c.minion?.open && standsOpen(p, now);
 }
 
 setGuarded((p) => standing(String(p.id)).some((c) => c.minion!.draws));

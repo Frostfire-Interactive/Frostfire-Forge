@@ -208,7 +208,8 @@ export class LayerManager {
     else counts.delete(block);
   }
 
-  assignPlayerToLayer(playerId: string, mapName: string, x: number, y: number, preferredLayerId?: string): string {
+  /** `keeps`: the player stays on the preferred layer however full it is (a duelist, who would leave their duel with it). */
+  assignPlayerToLayer(playerId: string, mapName: string, x: number, y: number, preferredLayerId?: string, keeps: boolean = false): string {
 
     this.removePlayerFromLayer(playerId);
 
@@ -216,7 +217,7 @@ export class LayerManager {
 
     if (preferredLayerId) {
       const preferredLayer = this.layers.get(preferredLayerId);
-      if (preferredLayer && preferredLayer.mapName === mapName && this.hasRoom(preferredLayerId, block) && this.ownedIn(preferredLayerId, block)) {
+      if (preferredLayer && preferredLayer.mapName === mapName && (keeps || this.hasRoom(preferredLayerId, block)) && this.ownedIn(preferredLayerId, block)) {
         this.addToLayer(playerId, preferredLayerId, block);
         return preferredLayerId;
       }
