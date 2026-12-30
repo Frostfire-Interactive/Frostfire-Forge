@@ -47,11 +47,11 @@ listener.on(Events.DUEL_ENDED, (event: any) => ended.push(event));
 listener.on(Events.DUEL_STARTED, (event: any) => started.push(event));
 
 /** What this node asked of the cluster, and what the cluster answers. */
-let asked: { kept: DuelRecord[]; settled: DuelVerdict[]; told: { username: string; duelId: string; verdict: DuelVerdict }[]; looked: (string | null)[] };
-let answers: { first: DuelVerdict | null; found: DuelVerdict | null; gone: boolean };
+let asked: { kept: DuelRecord[]; settled: DuelVerdict[]; told: { username: string; duelId: string; verdict: DuelVerdict }[]; looked: (string | null)[]; idle: string[] };
+let answers: { first: DuelVerdict | null; found: DuelVerdict | null; gone: boolean; idle: number | null | Error };
 beforeEach(() => {
-  asked = { kept: [], settled: [], told: [], looked: [] };
-  answers = { first: null, found: null, gone: false };
+  asked = { kept: [], settled: [], told: [], looked: [], idle: [] };
+  answers = { first: null, found: null, gone: false, idle: null };
   setDuelCluster({
     keep: (record) => { asked.kept.push(record); },
     // (`first`: another node said how it ended before this one did)
@@ -63,6 +63,11 @@ beforeEach(() => {
     look: async (_record, away) => {
       asked.looked.push(away);
       return { verdict: answers.found, gone: answers.gone };
+    },
+    idleOf: async (_record, away) => {
+      asked.idle.push(away);
+      if (answers.idle instanceof Error) throw answers.idle;
+      return answers.idle;
     },
   });
 });
@@ -358,6 +363,67 @@ describe("how a duel across nodes ends", () => {
     expect(isInDuel(a.id)).toBe(true);
   });
 
+  describe("for not attacking", () => {
+    const idle = () => setting("duelInactivitySeconds") * 1000 + 1;
+    /** The duelist here has not attacked in time; the node of the other answers how long theirs has not. */
+    async function ownIdle(theirs: number | null | Error): Promise<[any, any]> {
+      const [a, b] = fightingAcross();
+      answers.idle = theirs;
+      duelTick(afterCountdown() + idle());
+      await settle();
+      await settle();
+      expect(asked.idle).toEqual([b.username]);
+      return [a, b];
+    }
+
+    test("nobody wins when the duelist on the other node did not attack either, as on one server", async () => {
+      await ownIdle(idle() + 500);
+      expect(asked.settled).toEqual([{ winnerId: null, reason: "no_action" }]);
+    });
+
+    test("the other wins when they did attack", async () => {
+      const [, b] = await ownIdle(2000);
+      expect(asked.settled).toEqual([{ winnerId: b.id, reason: "no_action" }]);
+    });
+
+    test("the other wins when their node does not say", async () => {
+      const [, b] = await ownIdle(null);
+      expect(asked.settled).toEqual([{ winnerId: b.id, reason: "no_action" }]);
+      const [, d] = await (async () => { asked.idle.length = 0; return ownIdle(new Error("no answer")); })();
+      expect(asked.settled[1]).toEqual({ winnerId: d.id, reason: "no_action" });
+    });
+
+    test("nothing harmful passes while the other node is asked, and nothing else ends the duel", () => {
+      const [a, b] = fightingAcross();
+      duelTick(afterCountdown() + idle());
+      expect(duelShields(b.id, a.id)).toBe(true);
+      forfeitDuel(a.id);
+      expect(asked.settled).toEqual([]);
+    });
+
+    test("a node says how long its own duelist has not attacked, and nothing of a duel or a player it does not hold", () => {
+      const [a, b] = fightingAcross();
+      const begun = afterCountdown();
+      expect(duelIdleMs(a.id, "duel-given", begun + 4000)).toBeGreaterThanOrEqual(3999);
+      setSystemTime(new Date(begun + 5000));
+      noteDuelAttack(a.id, b.id);
+      expect(duelIdleMs(a.id, "duel-given", begun + 6000)).toBe(1000);
+      setSystemTime();
+      expect(duelIdleMs(a.id, "another-duel")).toBeNull();
+      expect(duelIdleMs("somebody", "duel-given")).toBeNull();
+    });
+
+    test("two duelists on one node are judged together, without a question", async () => {
+      const a = here(100, 100), b = here(140, 100);
+      startDuel(a, b);
+      duelTick(afterCountdown());
+      duelTick(afterCountdown() + idle());
+      await settle();
+      expect(asked.idle).toEqual([]);
+      expect(asked.settled).toEqual([{ winnerId: null, reason: "no_action" }]);
+    });
+  });
+
   test("staff calling it off, and a duel that had not begun, end with nobody winning on both nodes", async () => {
     const [a] = fightingAcross();
     cancelDuel(a.id);
@@ -375,7 +441,7 @@ describe("how a duel across nodes ends", () => {
 // ---------------------------------------------------------------- what carries a duel between nodes (socket/receiver.ts)
 
 const { readFileSync } = await import("node:fs");
-const { DUEL_END_REASONS, duelRecordFrom, getDuelId } = await import("../systems/duels");
+const { DUEL_END_REASONS, duelIdleMs, duelRecordFrom, getDuelId, noteDuelAttack } = await import("../systems/duels");
 const { arrivalLimits, handoffStateOf } = await import("../socket/arrival");
 const { sameName } = await import("../modules/names");
 
@@ -386,7 +452,7 @@ function carrier(given: { cellsOn?: boolean; refusal?: string | null; answer?: a
   const code = receiver.slice(from, receiver.indexOf("\n}\n", last) + 2).replace(/^export /gm, "");
   const names = [
     "CELLS_ON", "duelBook", "runOnPlayer", "askPlayer", "log", "mirrorPlayers", "sendPacket", "packetManager", "duelRefusal", "duelPlaceRefusal", "nodeId", "randomBytes",
-    "adoptDuel", "showDuelTo", "registerPlayerAction", "playerCache", "shownName", "startDuel", "duelRecordOf", "getDuelId", "DUEL_END_REASONS", "duelOverElsewhere", "isInDuel", "sameName", "endDuelLeftovers", "duelRecordFrom",
+    "adoptDuel", "showDuelTo", "registerPlayerAction", "playerCache", "shownName", "startDuel", "duelRecordOf", "getDuelId", "DUEL_END_REASONS", "duelOverElsewhere", "isInDuel", "sameName", "endDuelLeftovers", "duelRecordFrom", "duelIdleMs",
   ];
   const body = new Bun.Transpiler({ loader: "ts" }).transformSync(`function make({ ${names.join(", ")} }: any) { ${code}\nreturn { answerDuelAcross, resumeDuelOf, dropDuelLeftovers, duelistGone }; }`);
   const seen = { asked: [] as any[], ran: [] as any[], notes: [] as string[], packets: [] as any[], shown: [] as any[], dropped: [] as string[][] };
@@ -416,7 +482,7 @@ function carrier(given: { cellsOn?: boolean; refusal?: string | null; answer?: a
     shownName: (name: string) => name,
     startDuel, duelRecordOf, getDuelId, DUEL_END_REASONS, duelOverElsewhere, isInDuel, sameName,
     endDuelLeftovers: (a: string, b: string) => { seen.dropped.push([a, b]); },
-    duelRecordFrom,
+    duelRecordFrom, duelIdleMs,
   });
   return { ...made, seen, actions, mirrors, book } as {
     answerDuelAcross(wt: any, acceptor: any, originator: string, authorization: string, response: string): Promise<boolean>;

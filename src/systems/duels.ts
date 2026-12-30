@@ -152,6 +152,8 @@ export interface DuelCluster {
    * the game, or play again as somebody the duel does not know (a new login has a new id).
    */
   look(record: DuelRecord, awayUsername: string | null): Promise<{ verdict: DuelVerdict | null; gone: boolean }>;
+  /** How long (ms) a duelist who is not here has gone without attacking, as their node knows it; null: not known. */
+  idleOf(record: DuelRecord, awayUsername: string): Promise<number | null>;
 }
 let cluster: DuelCluster | null = null;
 /** Answers what was set before. */
@@ -523,12 +525,35 @@ function endDuel(duelId: string, winnerId: string | null, reason: DuelEndReason)
   // on each other goes now and not when the store has answered. A player who is leaving the game is saved in this
   // same moment (server.ts), and would otherwise be saved with the opponent's damage over time still on them.
   if (duel.state === "active") endDuelLeftovers(duel.challengerId, duel.acceptorId);
-  const mine: DuelVerdict = { winnerId, reason };
-  cluster.settle(recordOf(duel), mine).then(
+  const nodes = cluster, record = recordOf(duel);
+  const say = (mine: DuelVerdict) => nodes.settle(record, mine).then(
     (settled) => finishDuel(duel, settled.verdict, settled.mine),
     // (the store could not be reached: this node's word is all there is)
     () => finishDuel(duel, mine, true),
   );
+  // Its own duelist did not attack in time, and the other is held by another node. This node cannot see whether that
+  // one attacked: their node is asked. When neither did, nobody wins, as on one server. Both nodes come here in the
+  // same moment then, each for its own duelist, and without the question each would name the other's the winner, with
+  // the first to say it deciding. No answer: the one who did not attack here has lost.
+  if (reason === "no_action" && winnerId !== null && !holds(winnerId)) {
+    const awayId = winnerId;
+    nodes.idleOf(record, nameIn(duel, awayId)).then(
+      (idleMs) => (idleMs !== null && duel.forfeitTimeoutMs > 0 && idleMs > duel.forfeitTimeoutMs ? null : awayId),
+      () => awayId,
+    ).then((winner) => say({ winnerId: winner, reason }));
+    return;
+  }
+  say({ winnerId, reason });
+}
+
+/**
+ * How long a duelist has gone without attacking, in a duel that has begun: null when that is not known here (they are
+ * not in that duel on this node). Asked by the node of their opponent before it ends the duel for not attacking.
+ */
+export function duelIdleMs(playerId: unknown, duelId: unknown, now: number = Date.now()): number | null {
+  const pid = String(playerId ?? ""), duel = duels.get(String(duelId ?? ""));
+  if (!duel || duel.state !== "active" || (duel.challengerId !== pid && duel.acceptorId !== pid)) return null;
+  return Math.max(0, now - (duel.lastOffensiveAction[pid] ?? duel.startedAt));
 }
 
 /**

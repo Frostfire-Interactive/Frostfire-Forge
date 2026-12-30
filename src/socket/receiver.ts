@@ -1831,7 +1831,7 @@ import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
 import { clusterEnabled, nodeId } from "../cluster/config";
 import { clientMapName, isCopyKey, templateOf } from "../systems/dungeons/copykey";
 import {
-  DUEL_END_REASONS, adoptDuel, areDueling, cancelDuel, duelOverElsewhere, duelRecordFrom, endDuelLeftovers, duelRadiusPx, duelRecordOf, duelShields, duelStriker, getDuelId, isInDuel, noteDuelAttack,
+  DUEL_END_REASONS, adoptDuel, areDueling, cancelDuel, duelIdleMs, duelOverElsewhere, duelRecordFrom, endDuelLeftovers, duelRadiusPx, duelRecordOf, duelShields, duelStriker, getDuelId, isInDuel, noteDuelAttack,
   onPlayerDisconnect as duelDisconnect, setDuelCluster, setDuelOwnerOf, showDuelTo, startDuel, type DuelEndReason, type DuelVerdict,
 } from "../systems/duels";
 import { editorPlaces } from "../systems/editorplaces";
@@ -4715,6 +4715,10 @@ if (CELLS_ON) {
       verdict: (await duelBook.verdictOf(record.id)) as DuelVerdict | null,
       gone: away ? await duelistGone(away, record.id) : false,
     }),
+    idleOf: async (record, away) => {
+      const answer = await askPlayer<number | null>(away, "duel-idle", { duelId: record.id }, DUEL_HELD_WAIT_MS);
+      return answer.status === "answered" && typeof answer.value === "number" && Number.isFinite(answer.value) ? answer.value : null;
+    },
   });
 }
 
@@ -4735,6 +4739,10 @@ async function duelistGone(username: string, duelId: string): Promise<boolean> {
     return false;
   }
 }
+
+// How long the player this node holds has not attacked in a duel: asked by the node of their opponent before it ends
+// the duel because its own player did not attack (duels.ts endDuel).
+registerPlayerAction("duel-idle", (target, args: any) => duelIdleMs(String(target.id), String(args?.duelId ?? "")));
 
 // Whether the player this node holds under a name is in a duel: asked by the node of their opponent (duelistGone).
 registerPlayerAction("duel-held", (target, args: any) => getDuelId(String(target.id)) === String(args?.duelId ?? ""));
