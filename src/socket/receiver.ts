@@ -1824,7 +1824,7 @@ import { handoffState, leaveKickedPlayer, saveKickedPlayer } from "./server.ts";
 import { realmWhitelist, isWhitelistEnabled } from "../services/whitelist";
 import { restartState } from "./serverorders";
 import { refusal as subscriptionRefusal } from "../systems/subscriptions";
-import { askPlayer, deliverToPlayer, hearDeliveries, isOnline, registerPlayerAction, runOnPlayer, whetherOnline } from "../cluster/deliver";
+import { askPlayer, deliverToPlayer, hearDeliveries, isOnline, registerPlayerAction, runOnPlayer } from "../cluster/deliver";
 import { duelBook } from "../cluster/duelbook";
 import { sameName } from "../modules/names";
 import { greetContacts, sendFriends, tellContactsOffline } from "./contacts";
@@ -4070,7 +4070,9 @@ async function completeLogin(result: any, arriving: ArrivingLogin): Promise<void
     // A duel they are in goes on here (duels across server nodes, below). Only now: they have their layer, and a duel
     // taken up before that would find them on none, which is off its ground (duels.ts outOf).
     // (kept with the player: what is put back on them later waits for it, dropDuelLeftovers)
-    if (arrival) _pcache.duelResumed = resumeDuelOf(_pcache).catch((error) => log.error(`The duel of ${_pcache.username} was not taken up after their handoff: ${error}`));
+    // At every login, not only an arrival: one who logs in anew while a duel of theirs still stands (the node that
+    // held them went down, so nothing ended it) has left it, and their opponent is told at once.
+    if (CELLS_ON) _pcache.duelResumed = resumeDuelOf(_pcache).catch((error) => log.error(`The duel of ${_pcache.username} was not looked up at their login: ${error}`));
     loot.cancelCleanup(_pcache.username);
     if (resume) {
       // The client shows these creatures already: the next refresh sends only what differs (Deviation 15).
@@ -4711,13 +4713,31 @@ if (CELLS_ON) {
       .catch((error) => log.debug(`The end of duel ${duelId} was not sent to the node of ${username}: ${error}`)),
     look: async (record, away) => ({
       verdict: (await duelBook.verdictOf(record.id)) as DuelVerdict | null,
-      // (null is "not known": the store is down, and nobody is taken for gone on that)
-      gone: away ? (await whetherOnline(away)) === false : false,
+      gone: away ? await duelistGone(away, record.id) : false,
     }),
   });
 }
 
 const DUEL_ANSWER_WAIT_MS = 5_000;
+const DUEL_HELD_WAIT_MS = 2_000;
+
+/**
+ * Whether a duelist another node holds is gone from their duel. Their node is asked whether the player of that name
+ * is in this duel. Whether somebody of that name is online does not say it: a player who logged in again is online,
+ * with a new id, in no duel, and their opponent would wait for them until they lose for not attacking.
+ * Not known (no answer, the store is down) is not gone.
+ */
+async function duelistGone(username: string, duelId: string): Promise<boolean> {
+  try {
+    const answer = await askPlayer<boolean>(username, "duel-held", { duelId }, DUEL_HELD_WAIT_MS);
+    return answer.status === "gone" || (answer.status === "answered" && answer.value === false);
+  } catch {
+    return false;
+  }
+}
+
+// Whether the player this node holds under a name is in a duel: asked by the node of their opponent (duelistGone).
+registerPlayerAction("duel-held", (target, args: any) => getDuelId(String(target.id)) === String(args?.duelId ?? ""));
 const DUEL_NOT_STARTED = "The duel could not be started.";
 
 /** A duel that was made on one node and could not be on the other is called off for both: nobody is left in half of one. */
@@ -4803,8 +4823,9 @@ registerPlayerAction("duel-over", (target, args: any) => {
 });
 
 /**
- * A player has walked onto this node. If they are in a duel it goes on here: this node makes its copy from what is
- * kept of it for all nodes. If it ended while they were between two nodes, they are told how.
+ * A player has logged in on this node or walked onto it. If they are in a duel it goes on here: this node makes its
+ * copy from what is kept of it for all nodes. If it ended while they were between two nodes, they are told how. If
+ * they come as somebody the duel does not know (a new login has a new id), they have left it.
  */
 export async function resumeDuelOf(p: any): Promise<void> {
   if (!CELLS_ON || !p?.username) return;
@@ -4824,6 +4845,8 @@ export async function resumeDuelOf(p: any): Promise<void> {
   if (!record || !playerCache.get(String(p.id))) return;
   const id = String(p.id), other = record.challengerId === id ? record.acceptorId : record.challengerId;
   if (kept!.verdict) {
+    // (one who logged in anew was told when it ended, or left before: there is nothing on their screen to end)
+    if (record.challengerId !== id && record.acceptorId !== id) return;
     const { winnerId, reason } = kept!.verdict, loserId = winnerId ? (winnerId === record.challengerId ? record.acceptorId : record.challengerId) : null;
     const nameOf = (playerId: string | null) => (playerId === null ? null : playerId === record.challengerId ? record.challengerUsername : record.acceptorUsername);
     // (resumed: the client shows it only for the duel it still has on the screen)

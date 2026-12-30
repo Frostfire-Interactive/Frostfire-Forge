@@ -332,10 +332,30 @@ describe("how a duel across nodes ends", () => {
     answers.gone = true;
     duelTick(begun + DUEL_LOOK_MS + 1);
     await settle();
+    // Once is not enough: they may be on their way to another node, which has them but not yet their duel.
+    expect(asked.settled).toEqual([]);
+    duelTick(begun + 2 * DUEL_LOOK_MS + 2);
+    await settle();
     await settle();
     expect(asked.looked).toContain(b.username);
     expect(asked.settled).toEqual([{ winnerId: a.id, reason: "disconnect" }]);
     expect(isInDuel(a.id)).toBe(false);
+  });
+
+  test("an opponent found gone once and there again at the next look is not gone", async () => {
+    const [a] = fightingAcross();
+    const begun = afterCountdown();
+    answers.gone = true;
+    duelTick(begun + DUEL_LOOK_MS + 1);
+    await settle();
+    answers.gone = false;
+    duelTick(begun + 2 * DUEL_LOOK_MS + 2);
+    await settle();
+    answers.gone = true;
+    duelTick(begun + 3 * DUEL_LOOK_MS + 3);
+    await settle();
+    expect(asked.settled).toEqual([]);
+    expect(isInDuel(a.id)).toBe(true);
   });
 
   test("staff calling it off, and a duel that had not begun, end with nobody winning on both nodes", async () => {
@@ -368,7 +388,7 @@ function carrier(given: { cellsOn?: boolean; refusal?: string | null; answer?: a
     "CELLS_ON", "duelBook", "runOnPlayer", "askPlayer", "log", "mirrorPlayers", "sendPacket", "packetManager", "duelRefusal", "duelPlaceRefusal", "nodeId", "randomBytes",
     "adoptDuel", "showDuelTo", "registerPlayerAction", "playerCache", "shownName", "startDuel", "duelRecordOf", "getDuelId", "DUEL_END_REASONS", "duelOverElsewhere", "isInDuel", "sameName", "endDuelLeftovers", "duelRecordFrom",
   ];
-  const body = new Bun.Transpiler({ loader: "ts" }).transformSync(`function make({ ${names.join(", ")} }: any) { ${code}\nreturn { answerDuelAcross, resumeDuelOf, dropDuelLeftovers }; }`);
+  const body = new Bun.Transpiler({ loader: "ts" }).transformSync(`function make({ ${names.join(", ")} }: any) { ${code}\nreturn { answerDuelAcross, resumeDuelOf, dropDuelLeftovers, duelistGone }; }`);
   const seen = { asked: [] as any[], ran: [] as any[], notes: [] as string[], packets: [] as any[], shown: [] as any[], dropped: [] as string[][] };
   const actions = new Map<string, (target: any, args: any) => any>();
   const mirrors = new Map<string, any>();
@@ -402,6 +422,7 @@ function carrier(given: { cellsOn?: boolean; refusal?: string | null; answer?: a
     answerDuelAcross(wt: any, acceptor: any, originator: string, authorization: string, response: string): Promise<boolean>;
     resumeDuelOf(p: any): Promise<void>;
     dropDuelLeftovers(p: any): Promise<void>;
+    duelistGone(username: string, duelId: string): Promise<boolean>;
     seen: typeof seen; actions: typeof actions; mirrors: typeof mirrors; book: InstanceType<typeof DuelBook>;
   };
 }
@@ -530,6 +551,38 @@ describe("the challenger's node, asked for the answer", () => {
   });
 });
 
+describe("whether a duelist another node holds is gone from the duel", () => {
+  test("their node says whether the player of that name is in this duel", () => {
+    const c = carrier(), [a] = fightingAcross();
+    const held = c.actions.get("duel-held")!;
+    expect(held(a, { duelId: "duel-given" })).toBe(true);
+    expect(held(a, { duelId: "another-duel" })).toBe(false);
+    // One who logged in again under the same name: another id, in no duel.
+    expect(held(here(100, 100), { duelId: "duel-given" })).toBe(false);
+  });
+
+  test("gone: nobody of that name is online, or who is online is not in this duel", async () => {
+    expect(await carrier({ answer: { status: "gone" } }).duelistGone("bob", "duel-1")).toBe(true);
+    expect(await carrier({ answer: { status: "answered", value: false } }).duelistGone("bob", "duel-1")).toBe(true);
+  });
+
+  test("not gone: they are in it, or it is not known", async () => {
+    expect(await carrier({ answer: { status: "answered", value: true } }).duelistGone("bob", "duel-1")).toBe(false);
+    expect(await carrier({ answer: { status: "unsure" } }).duelistGone("bob", "duel-1")).toBe(false);
+    expect(await carrier({ answer: { status: "unreached" } }).duelistGone("bob", "duel-1")).toBe(false);
+    expect(await carrier({ answer: () => { throw new Error("the bus is down"); } }).duelistGone("bob", "duel-1")).toBe(false);
+    const c = carrier({ answer: { status: "answered", value: true } });
+    await c.duelistGone("bob", "duel-1");
+    expect(c.seen.asked[0]).toMatchObject({ username: "bob", action: "duel-held", args: { duelId: "duel-1" } });
+  });
+
+  test("a duel is looked up at every login in a cluster, not only for a player who arrives by handoff", () => {
+    const receiver = readFileSync(new URL("../socket/receiver.ts", import.meta.url), "utf8");
+    expect(receiver).toContain("if (CELLS_ON) _pcache.duelResumed = resumeDuelOf(_pcache)");
+    expect(receiver).not.toContain("if (arrival) _pcache.duelResumed");
+  });
+});
+
 describe("the end of a duel, as another node says it", () => {
   test("ends this node's copy of that duel, and of no other", () => {
     const c = carrier(), [a] = fightingAcross();
@@ -631,6 +684,16 @@ describe("a duelist who walks onto this node", () => {
     expect(layered).toBeGreaterThan(-1);
     expect(resumed).toBeGreaterThan(layered);
     expect(receiver.indexOf("resumeDuelOf(_pcache)", resumed + 3)).toBe(-1);
+  });
+
+  test("who logs in anew after their duel is over is told nothing of it", async () => {
+    const c = carrier(), b = here(140, 100), a = elsewhere(100, 100);
+    const record = { ...recordFor(a, b, "duel-walked"), acceptorId: "the-id-they-had" };
+    await c.book.keep(record);
+    await c.book.settle(record, { winnerId: a.id, reason: "forfeit" });
+    await c.resumeDuelOf(b);
+    expect(c.seen.packets).toEqual([]);
+    expect(c.seen.ran).toEqual([]);
   });
 
   test("nothing happens for a player who is in no duel, or on a single server", async () => {

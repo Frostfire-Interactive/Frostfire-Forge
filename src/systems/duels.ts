@@ -62,6 +62,8 @@ export interface Duel {
   lookedAt?: number;
   /** When this node last wrote it where every node can read it. */
   keptAt?: number;
+  /** How many looks running found the duelist who is elsewhere gone from it. */
+  awayMissed?: number;
   /**
    * The hit that leaves one of the two at 1 health has landed. The duel ends a moment later (once that hit has been
    * taken off, duelClamp), and nothing harmful passes between the two in that moment: what the finishing hit would
@@ -145,7 +147,10 @@ export interface DuelCluster {
   settle(record: DuelRecord, verdict: DuelVerdict): Promise<{ verdict: DuelVerdict; mine: boolean }>;
   /** Tells the node of a duelist who is not here how it ended. */
   tell(username: string, duelId: string, verdict: DuelVerdict): void;
-  /** How it ended, if another node has said so; and whether a duelist who is not here has left the game. */
+  /**
+   * How it ended, if another node has said so; and whether a duelist who is not here is gone from the duel: they left
+   * the game, or play again as somebody the duel does not know (a new login has a new id).
+   */
   look(record: DuelRecord, awayUsername: string | null): Promise<{ verdict: DuelVerdict | null; gone: boolean }>;
 }
 let cluster: DuelCluster | null = null;
@@ -616,7 +621,11 @@ function lookElsewhere(duel: Duel, now: number): void {
   cluster.look(record, awayId ? nameIn(duel, awayId) : null).then((found) => {
     if (duel.state === "ended") return;
     if (found.verdict) finishDuel(duel, found.verdict, false);
-    else if (found.gone && awayId && !holds(awayId)) endDuel(duel.id, otherOf(duel, awayId), "disconnect");
+    else if (found.gone && awayId && !holds(awayId)) {
+      // Found gone twice running: once can be the moment in which the node they walk onto has them but not yet their duel.
+      duel.awayMissed = (duel.awayMissed ?? 0) + 1;
+      if (duel.awayMissed >= 2) endDuel(duel.id, otherOf(duel, awayId), "disconnect");
+    } else duel.awayMissed = 0;
   }, () => { /* not known now: asked again at the next look */ });
 }
 
