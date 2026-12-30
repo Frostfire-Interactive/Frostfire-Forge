@@ -23,7 +23,8 @@ const { openDoors, passTime } = await import("../systems/aftermath");
 await import("../systems/spellextras");
 const { tiesOn, untie } = await import("../systems/ties");
 const { targetProblem } = await import("../socket/summonstones");
-const { mayHarm } = await import("../systems/creatures/minions");
+const { command, dismiss, mayHarm, minionTarget, noteTarget, raise, setMinionWorld } = await import("../systems/creatures/minions");
+const { normalizeTemplate } = await import("../systems/creatures/repository");
 const { CreatureCombatSystem } = await import("../systems/creatures/engine");
 
 let made = 0;
@@ -599,6 +600,54 @@ describe("the minions of duelists", () => {
     expect(ended[0]).toMatchObject({ reason: "no_action" });
     expect(ended[0].winner.id).toBe(b.id);
     setSystemTime();
+  });
+
+  const calls = { type: "minion", creature: "Bones", cast: "fling", value: 17, health: 30, count: 1, most: 2, duration: 60 };
+  /** As much of the creature system as calling a minion and sending it away needs. */
+  const withMinions = () => {
+    const bones = normalizeTemplate({ id: 1, name: "Bones", attack_speed_ms: 2000, move_speed_run: 7 });
+    setMinionWorld({
+      combat: { tickMinionAuras: () => {}, removeUnit: () => {} } as any, sync: { onSpawn: () => {}, onDespawn: () => {} } as any, grid: () => undefined,
+      templateNamed: () => bones, template: () => bones, despawn: () => {},
+    });
+  };
+
+  test("when the duel is over the minions of the two let go of each other, and keep what else they attack", async () => {
+    withMinions();
+    const [a, b] = fighting(), c = stand(120, 100);
+    const raised = [...(await raise(a, { name: "Call" } as any, calls)), ...(await raise(b, { name: "Call" } as any, calls)), ...(await raise(c, { name: "Call" } as any, calls))];
+    try {
+      const [ofA, ofB] = raised;
+      // The winner's go at the loser, by order; the loser's go at the winner's minion; a third player's at a creature.
+      command(a, String(b.id), 50, 60);
+      noteTarget(String(b.id), `c:${ofA!.id}`, true);
+      noteTarget(String(c.id), "c:999999", true);
+      expect(minionTarget(a.id)).toBe(String(b.id));
+      hit(a, b, 500);
+      await settle();
+      expect(ended).toHaveLength(1);
+      expect(minionTarget(a.id)).toBeNull();
+      expect(ofA!.minion!.order).toBeNull();
+      expect(minionTarget(b.id)).toBeNull();
+      expect(ofB!.minion!.order).toBeNull();
+      expect(minionTarget(c.id)).toBe("c:999999");
+    } finally {
+      for (const minion of raised) dismiss(minion);
+    }
+  });
+
+  test("a minion that attacks something else keeps its target when its owner's duel ends", async () => {
+    withMinions();
+    const [a, b] = fighting();
+    const raised = await raise(a, { name: "Call" } as any, calls);
+    try {
+      noteTarget(String(a.id), "c:999999", true);
+      forfeitDuel(b.id);
+      await settle();
+      expect(minionTarget(a.id)).toBe("c:999999");
+    } finally {
+      for (const minion of raised) dismiss(minion);
+    }
   });
 
   test("nobody outside harms a duelist's minion, and a duelist harms nobody else's", () => {

@@ -4,7 +4,7 @@ import playerCache from "../../services/playermanager";
 import { getPlayerSpriteSheetData, type NpcSpriteLayers } from "../../modules/spriteSheetManager";
 import { nextEntityId } from "../../cluster/entityids";
 import { inParty } from "../../socket/partystate";
-import { areDueling, duelShields } from "../duels";
+import { areDueling, duelShields, onDuelOver } from "../duels";
 import { setPlayerCombat } from "../events";
 import { healPlayer, setMinionShield } from "../hits";
 import { endModifier, modifiersOf, modifierFactor, modifierPercent } from "../modifiers";
@@ -94,6 +94,24 @@ export function command(owner: any, target: string, percent: number, seconds: nu
   targets.set(id, target);
   for (const c of standing(id)) c.minion!.order = percent > 0 ? { target, percent, until: now + seconds * 1000 } : null;
 }
+
+/** What a player's minions attack ("c:" and a creature's id, or a player's id); null when nothing. */
+export const minionTarget = (ownerId: string): string | null => targets.get(String(ownerId)) ?? null;
+
+/** Whether a target is a player or one of their minions. */
+const isOf = (target: string, playerId: string): boolean =>
+  target === playerId || (target.startsWith("c:") && registry.get(Number(target.slice(2)))?.owner === playerId);
+
+// A duel is over: the minions of the two let go of each other. A target is kept until it is out of reach, so the
+// winner's minions would stand by the loser through the moment the two cannot harm each other, and where PvP is open
+// attack again once it is over, with the loser at 1 health. What made them stronger against that target ends too.
+onDuelOver((aId, bId) => {
+  for (const [owner, foe] of [[aId, bId], [bId, aId]] as const) {
+    const target = targets.get(owner);
+    if (target !== undefined && isOf(target, foe)) targets.delete(owner);
+    for (const c of byOwner.get(owner) ?? []) if (c.minion?.order && isOf(c.minion.order.target, foe)) c.minion.order = null;
+  }
+});
 
 // ------------------------------------------------------- coming and going
 
