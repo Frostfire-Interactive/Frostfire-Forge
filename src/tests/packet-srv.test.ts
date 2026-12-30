@@ -201,19 +201,18 @@ describe("broadcastToAOI framing", () => {
     expect(holders[1]).toBe(kept[0]);
   });
 
-  test("a stealthed source: only admins and party members get it, all through the one holder", () => {
+  test("a vanished source: only admins and party members get it, all through the one holder; a stealthed one: only admins", () => {
     const { source, holders } = world(3);
-    source.isStealth = true;
+    source.isVanished = true;
     playerCache.get("100").isAdmin = true;
     playerCache.get("101").party = [source.username];
     broadcastToAOI(source, packet, false);
     expect(holders.length).toBe(2);
     expect(holders[0]).toBe(holders[1]);
-    source.isStealth = false;
-    source.isVanished = true;
+    source.isStealth = true;
     holders.length = 0;
     broadcastToAOI(source, packet, false);
-    expect(holders.length).toBe(2);
+    expect(holders.length).toBe(1);
   });
 
   test("a broadcast nobody receives still sends nothing", () => {
@@ -613,21 +612,21 @@ describe("BATCH_MOVEXY self entry", () => {
 // ---- 4. UPDATESTATS for observers
 
 describe("observer stats", () => {
-  const stats = { health: 820, max_health: 1000, total_max_health: 1150, stamina: 300, max_stamina: 400, total_max_stamina: 450, level: 23, xp: 12345, max_xp: 20000, stat_critical_damage: 12, stat_critical_chance: 8, stat_armor: 14, stat_damage: 41, stat_health: 60, stat_stamina: 20, stat_avoidance: 5, absorbtion: 0 };
+  const stats = { health: 820, max_health: 1000, total_max_health: 1150, mana: 300, max_mana: 400, total_max_mana: 450, level: 23, xp: 12345, max_xp: 20000, stat_critical_damage: 12, stat_critical_chance: 8, stat_armor: 14, stat_damage: 41, stat_health: 60, stat_mana: 20, stat_avoidance: 5, absorbtion: 0 };
 
-  test("health, stamina and both totals are always there; nothing the client never reads for another player", () => {
+  test("health, mana and both totals are always there; nothing the client never reads for another player", () => {
     const out = observerStats(stats);
     expect(out.health).toBe(820);
-    expect(out.stamina).toBe(300);
+    expect(out.mana).toBe(300);
     expect(out.total_max_health).toBe(1150);
-    expect(out.total_max_stamina).toBe(450);
-    for (const gone of ["xp", "max_xp", "max_health", "max_stamina", "stat_health", "stat_stamina"]) expect(gone in out).toBe(false);
+    expect(out.total_max_mana).toBe(450);
+    for (const gone of ["xp", "max_xp", "max_health", "max_mana", "stat_health", "stat_mana"]) expect(gone in out).toBe(false);
   });
 
   test("absorbtion stays: the nameplate and target frame draw the shield from it", () => {
     expect(observerStats({ ...stats, absorbtion: 35 }).absorbtion).toBe(35);
     expect(observerStats({ ...stats, absorbtion: 0 }).absorbtion).toBe(0);
-    expect("absorbtion" in observerStats({ health: 1, stamina: 1, total_max_health: 1, total_max_stamina: 1 })).toBe(false);
+    expect("absorbtion" in observerStats({ health: 1, mana: 1, total_max_health: 1, total_max_mana: 1 })).toBe(false);
   });
 
   test("regen audience: the player and party members get the full frame, other observers the trimmed one", () => {
@@ -660,10 +659,10 @@ describe("observer stats", () => {
   });
 
   test("the client's merge of the partial stats ends where the full ones would for every field it displays", () => {
-    const before = { ...stats, health: 800, stamina: 280 };
+    const before = { ...stats, health: 800, mana: 280 };
     const full = { ...before, ...stats };
     const partial = { ...before, ...observerStats(stats) };
-    for (const key of ["health", "stamina", "total_max_health", "total_max_stamina", "level", "stat_damage", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance"]) {
+    for (const key of ["health", "mana", "total_max_health", "total_max_mana", "level", "stat_damage", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance"]) {
       expect((partial as any)[key]).toBe((full as any)[key]);
     }
   });
@@ -676,8 +675,8 @@ describe("observer stats", () => {
   });
 
   test("a field the player lacks is not invented", () => {
-    const out = observerStats({ health: 1, stamina: 2, total_max_health: 3, total_max_stamina: 4 });
-    expect(Object.keys(out)).toEqual(["health", "stamina", "total_max_health", "total_max_stamina"]);
+    const out = observerStats({ health: 1, mana: 2, total_max_health: 3, total_max_mana: 4 });
+    expect(Object.keys(out)).toEqual(["health", "mana", "total_max_health", "total_max_mana"]);
   });
 });
 
@@ -685,7 +684,7 @@ describe("players' combat state for viewers", () => {
   const parse = (b: Uint8Array) => JSON.parse(dec.decode(b));
   const spawn = (over: any = {}) => ({
     id: "7", userid: 1, username: "ann", location: { map: "main", x: 1, y: 2, direction: "down" },
-    stats: { health: 10, total_max_health: 10, stamina: 5, total_max_stamina: 5 }, ...over,
+    stats: { health: 10, total_max_health: 10, mana: 5, total_max_mana: 5 }, ...over,
   });
 
   test("a spawn says when the player is in combat, and says nothing otherwise", () => {

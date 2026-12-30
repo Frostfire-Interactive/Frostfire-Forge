@@ -1,4 +1,5 @@
 import log from "../../modules/logger";
+import { byAnyCase } from "../../modules/lookup";
 import { getIconUrl } from "../../modules/spriteSheetManager";
 import assetCache from "../../services/assetCache";
 import playerCache from "../../services/playermanager";
@@ -15,13 +16,18 @@ import { packetManager } from "../../socket/packet_manager";
 import bags from "../bags";
 import currency from "../currency";
 import { Events, listener } from "../events";
+import { setting } from "../gamesettings/store";
 import inventory from "../inventory";
 import { slotPerCopyOf } from "../itembinding";
-import lootTable from "../lootTable";
+import lootTable, { isGear } from "../lootTable";
+import { dungeonDefs } from "../dungeons/definitions";
+import { gearPeriod, lootTableIn, type DungeonMode } from "../dungeons/modes";
+import { dungeonProgress } from "../dungeons/progress";
 import { itemsReceived } from "../lootview";
 import { credit, stillNeeds } from "../quests/objectives";
 import { markersFor } from "../quests/markers";
 import { corpseEmptyMs, corpseWithLootMs, CreatureFlags, randInt, yards } from "./constants";
+import { bossShares } from "./bossloot";
 import { CorpseLootStore, splitCopper, type CorpseItem } from "./loot";
 import { isCopyKey } from "../dungeons/copykey";
 import { baseKillXp, distributeKillXp, groupBonus, rankMultiplier, REWARD_RANGE_YD } from "./rewards";
@@ -135,11 +141,6 @@ async function creditQuests(members: any[], creature: CreatureInstance, template
       }
       for (const [questId, questUpdates] of byQuest) {
         send(member.wt, packetManager.questProgress({ questId, updates: questUpdates }));
-        for (const u of questUpdates) {
-          if (!u.questReady) {
-            send(member.wt, packetManager.notify({ message: `${template.name} slain: ${u.count}/${u.required}` }));
-          }
-        }
       }
       try {
         const map = member?.location?.map;
@@ -159,17 +160,66 @@ async function creditQuests(members: any[], creature: CreatureInstance, template
 
 /** One roll of the creature's loot table, with the items' own icons. An item of type "quest" is kept only when one of
  * `looters` still needs it for an active quest's collect objective, so quest items do not fill everyone's bags. */
-async function rollItems(template: CreatureTemplate, looters: string[]): Promise<CorpseItem[]> {
-  const rolled: CorpseItem[] = template.loot_table_id ? ((await lootTable.roll(template.loot_table_id)) as CorpseItem[]) : [];
+async function rollItems(template: CreatureTemplate, looters: string[], mode?: DungeonMode): Promise<CorpseItem[]> {
+  const table = lootTableIn(template, mode);
+  const rolled: CorpseItem[] = table ? ((await lootTable.roll(table)) as CorpseItem[]) : [];
   // The roll names an icon after the item; the item's own icon is the one the bags show.
   const known = ((await assetCache.get("items")) as any[]) || [];
   const out: CorpseItem[] = [];
   for (const item of rolled) {
-    const def = known.find((k) => lower(k?.name) === lower(item.itemName));
+    const def = byAnyCase(known, item.itemName);
     if (lower(def?.type) === "quest" && !looters.some((name) => stillNeeds(name, item.itemName))) continue;
     out.push(def?.icon ? { ...item, iconUrl: getIconUrl(def.icon) || item.iconUrl } : item);
   }
   return out;
+}
+
+/** Takes a member's gear of this creature for the day or week, where its mode limits it. False, and they are told, when they have had it. */
+async function mayHaveGear(creature: CreatureInstance, template: CreatureTemplate, name: string): Promise<boolean> {
+  const period = gearPeriod(creature.gearReset, Date.now(), { hour: Number(setting("dungeonResetHour")) || 0, weekday: Number(setting("dungeonResetDay")) || 0 });
+  if (period === null) return true;
+  try {
+    if (await dungeonProgress.claimGear(name, template.id, creature.mode ?? "normal", period)) return true;
+  } catch (error) {
+    // A limit that cannot be kept takes nothing from the player.
+    log.error(`The gear limit of ${name} for ${template.name} could not be kept: ${error}`);
+    return true;
+  }
+  const member = findPlayerByUsername(name);
+  if (member) send(member.wt, packetManager.notify({ message: `You already received gear from ${template.name} ${creature.gearReset === "weekly" ? "this week" : "today"}.` }));
+  return false;
+}
+
+/** What is left of a member's roll when they have had this creature's gear for the day or week: everything but gear. */
+async function withinGearLimit(creature: CreatureInstance, template: CreatureTemplate, name: string, items: CorpseItem[]): Promise<CorpseItem[]> {
+  const known = ((await assetCache.get("items")) as any[]) || [];
+  const gear = new Set(items.filter((item) => isGear(byAnyCase(known, item.itemName))));
+  if (gear.size === 0 || await mayHaveGear(creature, template, name)) return items;
+  return items.filter((item) => !gear.has(item));
+}
+
+const isRaid = async (map: string) => (await dungeonDefs.byMap(map))?.type === "raid";
+
+/** Each member's items of a creature killed in a dungeon copy. A boss gives a set number of pieces to random members;
+ * any other creature gives every member a roll of their own. */
+async function copyShares(creature: CreatureInstance, template: CreatureTemplate, names: string[]): Promise<Map<string, CorpseItem[]>> {
+  if (template.rank !== "boss") {
+    const shares = new Map<string, CorpseItem[]>();
+    for (const name of names) shares.set(name, await withinGearLimit(creature, template, name, await rollItems(template, [name], creature.mode)));
+    return shares;
+  }
+  const raid = await isRaid(creature.map);
+  const table = lootTableIn(template, creature.mode);
+  const known = ((await assetCache.get("items")) as any[]) || [];
+  const pieces = table ? await lootTable.drawGear(table, setting(raid ? "raidBossGear" : "dungeonBossGear")) : [];
+  return bossShares(names, pieces as CorpseItem[], {
+    own: (name) => rollItems(template, [name], creature.mode),
+    sort: (item) => {
+      const def = byAnyCase(known, item.itemName);
+      return isGear(def) ? "gear" : lower(def?.type) === "quest" ? "quest" : "other";
+    },
+    mayHaveGear: (name) => mayHaveGear(creature, template, name),
+  });
 }
 
 function tellLootable(name: string, lootable: boolean, creatureId: number): void {
@@ -181,14 +231,15 @@ function tellLootable(name: string, lootable: boolean, creatureId: number): void
 }
 
 async function createCorpseLoot(creature: CreatureInstance, template: CreatureTemplate, members: any[]): Promise<void> {
-  const copper = template.gold_max > 0 ? randInt(template.gold_min, template.gold_max) : 0;
+  const copper = template.gold_max > 0 ? Math.round(randInt(template.gold_min, template.gold_max) * (creature.moneyMult ?? 1)) : 0;
   const names = members.map((m) => lower(m.username));
   if (isCopyKey(creature.map)) {
-    // Inside a dungeon copy every member gets their own roll; the money is rolled once and split.
+    // Inside a dungeon copy every member has loot of their own. The money is rolled once: a raid's boss gives it to each of them in full, any other creature has it split.
     if (names.length === 0) return;
-    const shares = splitCopper(copper, names, names[0]);
+    const inFull = template.rank === "boss" && await isRaid(creature.map);
+    const shares = inFull ? new Map(names.map((name) => [name, copper])) : splitCopper(copper, names, names[0]);
     const perUser = new Map<string, { items: CorpseItem[]; copper: number }>();
-    for (const name of names) perUser.set(name, { items: await rollItems(template, [name]), copper: shares.get(name) ?? 0 });
+    for (const [name, items] of await copyShares(creature, template, names)) perUser.set(name, { items, copper: shares.get(name) ?? 0 });
     const personal = corpseLoot.createPersonal(creature.id, perUser);
     if (!personal || creature.state !== AIState.DEAD) {
       corpseLoot.remove(creature.id);
@@ -226,7 +277,9 @@ function activityMs(creature: CreatureInstance): number {
 
 /** Rewards for a creature that just died. Untapped kills give nothing. */
 export async function handleKill(creature: CreatureInstance, template: CreatureTemplate): Promise<void> {
-  const members = creature.combat.tapper ? eligibleMembers(creature) : [];
+  // Nobody gets anything for a creature of a battleground's side: what it is worth is the battle's to say. Nor for one
+  // that another called into its fight: there is no end to those.
+  const members = creature.combat.tapper && creature.side === undefined && creature.calledBy === undefined ? eligibleMembers(creature) : [];
   died(creature.id, members.map((member) => lower(member.username)), isCopyKey(creature.map));
   creature.combat.corpseUntil = Math.max(creature.combat.corpseUntil, Date.now() + activityMs(creature));
   if (members.length === 0) return lootKnown(creature.id);

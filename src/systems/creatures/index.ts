@@ -15,9 +15,10 @@ import { FLAG_MOVING, directionCode, directionName } from "../../cluster/linkpro
 import { bareMap, entityById, mirrorOwner, mirrorPlayers, mirrorsNearPoint, playerLayer } from "../../cluster/mirrors";
 import { linkCalls } from "../../cluster/linkcalls";
 import log from "../../modules/logger";
+import { byMap } from "../../modules/lookup";
 import assetCache from "../../services/assetCache";
 import { getWorldMap } from "../../modules/worldmaps";
-import { readHeldList, streamSource } from "../npcStreaming";
+import { readHeldList } from "../npcStreaming";
 import layerManager, { blockOf } from "../../services/layermanager";
 import mapIndex from "../../services/mapindex";
 import playerCache from "../../services/playermanager";
@@ -47,7 +48,7 @@ import { answerBody, type BodyHere } from "../activities/bodyremote";
 import { activities, ruleSets } from "../activities/store";
 import { bodyOf, corpseLoot, handleKill, openCorpse, setKnownTemplates, takeCorpseLoot, tapStateFor } from "./kill";
 import { setSpellLookup } from "../../cluster/playerhits";
-import { asShown } from "../spellranks";
+import { allAsShown } from "../spellranks";
 import { crowdFactor, fitted, passiveSum, reaches, stateFactor, withPowers } from "../spellpower";
 import { stateOfCreature } from "../targetstate";
 import { leech, refuses } from "../hits";
@@ -57,16 +58,18 @@ import { creatureDied, creatureKey, dealt, dottedDied, letGoOf, linksMove, payDe
 import { dotNews, paceOn } from "../dots";
 import type { BagRoom } from "../../cluster/remoteitems";
 import { DEBUG_EVERY_TICKS, LAYER_SYNC_EVERY_TICKS, SYNC_EVERY_TICKS, TICK_MS, rng } from "./constants";
-import { COMBAT_TEXT_KINDS, CreatureCombatSystem, damageFactor, type CombatText, type ForwardedHit, type PlayerUnit } from "./engine";
+import { COMBAT_TEXT_KINDS, CreatureCombatSystem, spellFactor, type CombatText, type ForwardedHit, type PlayerUnit } from "./engine";
 import { NavGridCache } from "./navgrid";
 import registry from "./registry";
 import { shownAreas } from "./areas";
 import repository, { CACHE_KEYS } from "./repository";
-import { CreatureSpawner, isOutOfCombat, withPoolCopies, type SpawnerData } from "./spawner";
-import { bossCount, bossSpots, copyInstances, scaleSpellDamage, type BossSpot } from "./copyspawn";
+import { CreatureSpawner, isOutOfCombat, withPoolCopies, rollLevel, type SpawnerData } from "./spawner";
+import { bossCount, bossSpots, calledInstances, copyInstances, headSprite, scaleSpellDamage, standing, type BossSpot, creaturesByMap, type MapCreatures } from "./copyspawn";
 import { nextEntityId } from "../../cluster/entityids";
 import { bareName, isCopyKey, templateOf } from "../dungeons/copykey";
-import type { ModeMultiplier } from "../dungeons/types";
+import { friendlyCreature } from "../battlegrounds/sides";
+import type { Side } from "../battlegrounds/types";
+import type { CopyScale } from "../dungeons/modes";
 import { CreatureSync, type SyncPlayer } from "./sync";
 import { bodyHurt, dismiss, dismissAll, mayHarm, minionIds, minionUnit, setMinionWorld, sizeOf, tickMinion } from "./minions";
 import { AIState, type CreatureAbility, type CreatureInstance, type CreatureMoveState, type CreaturePatrolPath, type CreatureSpawn, type CreatureSpawnPool, type CreatureTemplate } from "./types";
@@ -403,6 +406,17 @@ export const combat = new CreatureCombatSystem(registry, {
     if (template) handleKill(creature, template).catch((error) => log.error(`Creature kill rewards failed: ${error}`));
   },
   onTapChanged: (creature) => sendTapStates(creature),
+  callIn: (creature, templateId, spots, health) => {
+    const template = templates.get(templateId);
+    if (!template) return [];
+    const made = calledInstances(creature, template, spots, copyScales.get(bareName(creature.map)), nextEntityId, Date.now(), health);
+    for (const c of made) {
+      registry.add(c);
+      sync.onSpawn(c);
+    }
+    return made;
+  },
+  sendOff: (ids) => dismissCreatures(ids),
   forwardHit: (creature, hit) => {
     const owner = ghosts.ownerOf("creature", creature.id);
     if (!owner) return;
@@ -411,7 +425,7 @@ export const combat = new CreatureCombatSystem(registry, {
   spell: (id) => spellsById.get(id),
   abilities: (templateId) => abilitiesByTemplate.get(templateId) ?? NO_ABILITIES,
   applySpellEffectsToPlayer: (creature, playerId, rawSpell) => {
-    const spell = scaleSpellDamage(rawSpell, damageFactor(creature));
+    const spell = scaleSpellDamage(rawSpell, spellFactor(creature));
     const minion = minionOf(playerId);
     if (minion) return combat.applySpellToCreature(minion, `creature:${creature.id}`, spell, Date.now());
     if (!playerCache.get(playerId)) {
@@ -452,7 +466,7 @@ export const combat = new CreatureCombatSystem(registry, {
       targetId: cast.target.kind === "creature" ? `creature:${cast.target.id}` : cast.target.id,
       ...shownAreas(cast),
       // what lands on marked ground, shown as it does
-      ...(cast.area ? { particles: groundParticles.get(cast.spellName) } : {}),
+      ...(cast.area ? { particles: groundParticles.get(cast.spellName) } : cast.warning ? { warning: cast.warning } : {}),
     });
     toViewers(creature.id, packets);
   },
@@ -613,16 +627,20 @@ export async function refreshAbilities(): Promise<void> {
 /** The lists refreshSpells last built its maps from. */
 let lastSpellList: SpellData[] | null = null;
 let lastParticleList: Array<Record<string, unknown>> | null = null;
+/** Set by every write of either list: an editor may change the list held where it stands. */
+let looksChanged = true;
+for (const key of ["spells", "particles"]) assetCache.onChange?.(key, () => { looksChanged = true; });
 
 /** Spells are editable at runtime; keep a synchronous id lookup for the tick loop. */
 export async function refreshSpells(): Promise<void> {
   const list = ((await readHeldList<SpellData>("spells")) || []) as SpellData[];
   const particles = ((await readHeldList<Record<string, unknown>>("particles")) || []) as Array<Record<string, unknown>>;
-  if (streamSource.redis() && list === lastSpellList && particles === lastParticleList) return;
+  if (!looksChanged && list === lastSpellList && particles === lastParticleList) return;
+  looksChanged = false;
   lastSpellList = list;
   lastParticleList = particles;
   // (named as players see them: a creature's higher rank shows under the first rank's name)
-  spellsById = new Map(list.filter((s) => s?.id != null).map((s) => [Number(s.id), asShown(list, s)]));
+  spellsById = new Map(allAsShown(list.filter((s) => s?.id != null)).map((s) => [Number(s.id), s]));
   storedNames = new Map(list.filter((s) => s?.id != null).map((s) => [Number(s.id), s.name]));
   spellIcons = new Map(list.filter((s) => s?.name).map((s) => [s.name, getSpriteUrl((s as any).icon ?? null)]));
   effectParticles = new Map();
@@ -734,19 +752,16 @@ const extraNavMaps = new Set<string>();
 /** Builds (or keeps fresh, every server tick) the nav grids of these maps too. */
 export async function wantNavGrids(maps: Iterable<string>): Promise<void> {
   for (const map of maps) extraNavMaps.add(normMap(map));
-  await refreshNavGrids(spawnCache);
+  await refreshNavGrids();
 }
 
 /** Rebuild navigation grids for every map that has creature spawns (no-op if unchanged). */
-async function refreshNavGrids(spawns: Iterable<CreatureSpawn>): Promise<void> {
-  const maps = new Set<string>();
-  for (const s of spawns) maps.add(s.map);
-  const creatureMaps = new Set(maps);
-  for (const map of extraNavMaps) maps.add(map);
+async function refreshNavGrids(): Promise<void> {
+  const maps = new Set([...creatureMaps, ...extraNavMaps]);
   if (maps.size === 0) return;
   const props = ((await readHeldList("mapProperties")) || []) as any[]; // held list: read only
   for (const map of maps) {
-    const prop = props.find((m) => normMap(m?.name) === map);
+    const prop = byMap(props, map);
     // A world (modules/worldmaps.ts) has a collision bitset, not run lengths: its grid searches inside a window
     const world = getWorldMap(map);
     if (world) {
@@ -770,11 +785,27 @@ function currentLayers(): Map<string, string[]> {
 }
 
 let spawnCache: CreatureSpawn[] = [];
+/** What stands on each map, worked out when the spawns are loaded: there are too many to go through each time a player asks about a dungeon. */
+let onMaps = new Map<string, MapCreatures>();
+/** The maps the spawns stand on, as they name them. */
+let creatureMaps = new Set<string>();
+
+/** Takes in the spawns just loaded, at the start and after a change in an editor. */
+async function takeSpawns(data: SpawnerData): Promise<void> {
+  spawnCache = [...data.spawns.values()];
+  onMaps = creaturesByMap(spawnCache, data.templates);
+  creatureMaps = new Set(spawnCache.map((spawn) => spawn.map));
+  await refreshNavGrids();
+}
+
+/** How the creatures of each copy are scaled, for those that are called into a fight there. */
+const copyScales = new Map<string, CopyScale>();
 
 /** The creatures of a copy of a template map, scaled by the mode, and how many of them are bosses. Not yet in the world. */
-export async function copyCreatures(template: string, key: string, mult: ModeMultiplier): Promise<{ instances: CreatureInstance[]; bosses: number }> {
+export async function copyCreatures(template: string, key: string, mult: CopyScale): Promise<{ instances: CreatureInstance[]; bosses: number }> {
   const list = ((await assetCache.get(CACHE_KEYS.pools)) || []) as CreatureSpawnPool[];
   const pools = new Map<number, CreatureSpawnPool>(list.map((p) => [p.id, p]));
+  copyScales.set(bareName(key), mult);
   const instances = copyInstances(spawnCache, templates, template, key, mult, nextEntityId, { pools });
   return { instances, bosses: bossCount(instances, templates) };
 }
@@ -782,7 +813,30 @@ export async function copyCreatures(template: string, key: string, mult: ModeMul
 /** The bosses of a dungeon, for the world map of a player in it: `map` is the copy they are in, or the dungeon's own map. */
 export function dungeonBosses(map: string): BossSpot[] {
   const key = bareName(map);
-  return bossSpots(spawnCache, templates, templateOf(key), isCopyKey(key) ? registry.onMap(key) : null, (id) => spriteLayersByTemplate.get(id));
+  return bossSpots(onMaps.get(templateOf(key))?.bosses ?? [], templates, templateOf(key), isCopyKey(key) ? registry.onMap(key) : null, (id) => spriteLayersByTemplate.get(id));
+}
+
+/** What a player is told of the bosses of a dungeon's map before they are in it: who they are, and what they do on Normal, each spell with its description. */
+export function bossDetails(map: string): Array<{ name: string; subname: string | null; level: number; type: string; head: BossSpot["sprite"]; x: number; y: number; abilities: Array<{ name: string; text: string }> }> {
+  const key = templateOf(bareName(map));
+  return (onMaps.get(key)?.bosses ?? []).flatMap((spawn) => {
+    const t = templates.get(spawn.template_id);
+    if (!t) return [];
+    const spells = (abilitiesByTemplate.get(t.id) ?? NO_ABILITIES).filter((a) => (a.min_mode ?? "normal") === "normal").map((a) => spellsById.get(a.spell_id)).filter((s): s is SpellData => !!s);
+    return [{ name: t.name, subname: t.subname, level: t.level_max, type: t.creature_type, head: headOf(t.id), x: spawn.x, y: spawn.y, abilities: spells.map((s) => ({ name: s.name, text: String(s.description ?? "") })) }];
+  });
+}
+
+/** What the head of a creature is drawn from; null when there is no such creature, or nothing to draw. */
+export function headOf(templateId: number): BossSpot["sprite"] {
+  const template = templates.get(templateId);
+  return template ? headSprite(template, spriteLayersByTemplate.get(templateId)) : null;
+}
+
+/** The lowest and the highest level of the creatures that stand on a map; null for a map without any. */
+export function levelsOn(map: string): [number, number] | null {
+  const here = onMaps.get(templateOf(bareName(map)));
+  return here ? [...here.levels] : null;
 }
 
 /** Puts a dungeon copy's creatures in the world. They are not spawn slots: nothing respawns them. */
@@ -794,8 +848,25 @@ export function spawnCopyCreatures(key: string, instances: CreatureInstance[]): 
   }
 }
 
+/** Creatures of a battleground's side, standing where they are put; the ids of those whose template is known. */
+export function spawnOfSide(key: string, side: Side, posts: Array<{ template: number; x: number; y: number }>): number[] {
+  const now = Date.now();
+  const made = posts.flatMap(({ template, x, y }) => {
+    const t = templates.get(template);
+    return t ? [{ ...standing(t, rollLevel(t, rng), { id: nextEntityId(), map: key, x, y, dir: "down", now }), side }] : [];
+  });
+  spawnCopyCreatures(key, made);
+  return made.map((creature) => creature.id);
+}
+
+/** Takes creatures away at once, without a corpse. */
+export function dismissCreatures(ids: number[]): void {
+  for (const id of ids) spawner.despawn(id, Date.now(), { respawn: false });
+}
+
 /** Removes every creature of a copy, corpses included, without scheduling anything. */
 export function despawnCopyCreatures(key: string): number {
+  copyScales.delete(bareName(key));
   const now = Date.now();
   const ids = [...registry.onMap(key)].map((c) => c.id);
   for (const id of ids) spawner.despawn(id, now, { respawn: false });
@@ -806,8 +877,7 @@ export function despawnCopyCreatures(key: string): number {
 export async function reload(): Promise<void> {
   await repository.loadIntoCache();
   const data = await buildSpawnerData();
-  spawnCache = [...data.spawns.values()];
-  await refreshNavGrids(spawnCache);
+  await takeSpawns(data);
   spawner.load(data, Date.now());
   spawner.setLayers(currentLayers(), Date.now());
   log.info(`Creatures reloaded: ${templates.size} template(s), ${localCreatureCount()} live`);
@@ -822,8 +892,7 @@ export interface CreatureDataChange {
 export async function applyDataChange(change: CreatureDataChange): Promise<void> {
   await repository.loadIntoCache();
   const data = await buildSpawnerData();
-  spawnCache = [...data.spawns.values()];
-  await refreshNavGrids(spawnCache);
+  await takeSpawns(data);
   const now = Date.now();
   spawner.updateData(data, now);
 
@@ -1047,6 +1116,7 @@ export function isTargetableBy(player: any, creature: CreatureInstance): boolean
   if (!player?.location || creature.state === AIState.DEAD) return false;
   if (player.isStealth) return false;
   if (normMap(player.location.map) !== creature.map) return false;
+  if (friendlyCreature(player.username, creature.side)) return false;
   if (creature.owner && !mayHarm(player, creature)) return false;
   return creature.layerId === null || creature.layerId === layerManager.getPlayerLayer(player.id);
 }
@@ -1474,8 +1544,7 @@ export async function init(): Promise<void> {
   initialized = true;
 
   const data = await buildSpawnerData();
-  spawnCache = [...data.spawns.values()];
-  await refreshNavGrids(spawnCache);
+  await takeSpawns(data);
   spawner.load(data, Date.now());
   spawner.setLayers(currentLayers(), Date.now());
   log.success(`Creature system started: ${templates.size} template(s), ${localCreatureCount()} creature(s) spawned`);
@@ -1526,6 +1595,7 @@ export async function init(): Promise<void> {
     for (const creature of registry.queryRadius(normMap(zone.mapName), zone.position.x, zone.position.y, spanOf(zone))) {
       if (creature.state === AIState.DEAD || (zone.points && !inZone(zone, creature))) continue;
       if (creature.layerId !== null && creature.layerId !== casterLayer) continue;
+      if (friendlyCreature(caster?.username, creature.side)) continue;
       if (creature.owner && !(caster && mayHarm(caster, creature))) continue;
       reached.push(creature);
     }
@@ -1533,13 +1603,15 @@ export async function init(): Promise<void> {
     for (const creature of reached) {
       const state = { ...stateOfCreature(creature, sourceId, now), alone: count === 1 };
       if (!reaches(zone.spell, state)) continue;
-      zoneHit(zone, caster, state);
-      // A mirror inside the zone takes the tick on its owner, which shows the text.
-      if (zone.damagePerTick > 0) dealt += combat.damageCreature(creature, sourceId, zone.damagePerTick * growth(zone, creatureKey(creature.id)) * crowdFactor(zone.spell, count, creature === reached[0], false) * (caster ? stateFactor(caster, zone.spell, state) : 1), now, 1, "spell");
-      if (zone.spell && Array.isArray(zone.effects) && zone.effects.length > 0 && (creature.state as AIState) !== AIState.DEAD) {
-        combat.applySpellToCreature(creature, sourceId, fitted({ ...zone.spell, effects: tickEffects(zone, creatureKey(creature.id)) }, state), now);
-        if (caster) tieCreature(caster, creature, zone.spell);
-      }
+      combat.lingering(creature, sourceId, zone.createdAt, () => {
+        zoneHit(zone, caster, state);
+        // A mirror inside the zone takes the tick on its owner, which shows the text.
+        if (zone.damagePerTick > 0) dealt += combat.damageCreature(creature, sourceId, zone.damagePerTick * growth(zone, creatureKey(creature.id)) * crowdFactor(zone.spell, count, creature === reached[0], false) * (caster ? stateFactor(caster, zone.spell, state) : 1), now, 1, "spell");
+        if (zone.spell && Array.isArray(zone.effects) && zone.effects.length > 0 && (creature.state as AIState) !== AIState.DEAD) {
+          combat.applySpellToCreature(creature, sourceId, fitted({ ...zone.spell, effects: tickEffects(zone, creatureKey(creature.id)) }, state), now);
+          if (caster) tieCreature(caster, creature, zone.spell);
+        }
+      });
     }
     return dealt;
   });
@@ -1547,14 +1619,14 @@ export async function init(): Promise<void> {
   listener.on(Events.SERVER_TICK, () => {
     refreshSpells().catch(() => {});
     sweepUnobservedCorpses(Date.now());
-    refreshNavGrids(spawnCache).catch((error) => log.error(`Creature nav grid refresh failed: ${error}`));
+    refreshNavGrids().catch((error) => log.error(`Creature nav grid refresh failed: ${error}`));
   });
 
   const leaveWorld = (payload: any) => {
     const id = payload?.player?.id;
     if (!id) return;
     closeEditorFor(id);
-    combat.removeUnit(id, Date.now());
+    combat.unitGone(String(id), Date.now());
     letGoAll(id);
     dismissAll(String(id));
     letGoOf(String(id));
@@ -1564,7 +1636,7 @@ export async function init(): Promise<void> {
   listener.on(Events.PLAYER_DISCONNECT, leaveWorld);
   listener.on(Events.PLAYER_DEATH, (payload: any) => {
     const id = payload?.player?.id;
-    if (id) combat.removeUnit(id, Date.now());
+    if (id) combat.unitGone(String(id), Date.now());
   });
   // Party changes can flip who "owns" a tapped creature.
   listener.on(Events.PARTY_CHANGED, () => {
@@ -1595,7 +1667,12 @@ export default {
   reload,
   copyCreatures,
   dungeonBosses,
+  bossDetails,
+  headOf,
+  levelsOn,
   spawnCopyCreatures,
+  spawnOfSide,
+  dismissCreatures,
   despawnCopyCreatures,
   applyDataChange,
   registry,

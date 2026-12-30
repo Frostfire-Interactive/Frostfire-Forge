@@ -420,7 +420,7 @@ test("a fenced node spawns nothing and writes no snapshot, before any beat has r
     await sealed(store).set(deadKey("b"), JSON.stringify({ nodeId: "b", startedAt: clusterStartedAt(), at: Date.now() }));
     expect(await until(() => exits.length === 1)).toBe(true);
     expect(spawnsHere("main.json", IN_FIRST.x, IN_FIRST.y)).toBe(false);
-    playerCache.add("7", ann({ ownerEpoch: 3, stats: { health: 5, max_health: 10, stamina: 1, max_stamina: 2 } }));
+    playerCache.add("7", ann({ ownerEpoch: 3, stats: { health: 5, max_health: 10, mana: 1, max_mana: 2 } }));
     await sleep(80);
     expect(await readSnapshot(store, "ann")).toBeNull();
   } finally {
@@ -486,7 +486,7 @@ test("a login claim runs the engine's claimed hook with the directory entry's ep
 test("a player with an owner epoch gets a snapshot in the store", async () => {
   const store = new MemoryStore();
   await startB(store, false);
-  playerCache.add("7", ann({ ownerEpoch: 3, stats: { health: 5, max_health: 10, stamina: 1, max_stamina: 2 } }));
+  playerCache.add("7", ann({ ownerEpoch: 3, stats: { health: 5, max_health: 10, mana: 1, max_mana: 2 } }));
   expect(await until(async () => (await readSnapshot(store, "ann")) !== null)).toBe(true);
   expect((await readSnapshot(store, "ann"))!.epoch).toBe(3);
 });
@@ -495,7 +495,7 @@ test("a node past its lease writes no snapshot", async () => {
   const store = new MemoryStore();
   await startB(store, false, { beatMs: 60_000 });
   shiftClock(10_000);
-  playerCache.add("7", ann({ ownerEpoch: 3, stats: { health: 5, max_health: 10, stamina: 1, max_stamina: 2 } }));
+  playerCache.add("7", ann({ ownerEpoch: 3, stats: { health: 5, max_health: 10, mana: 1, max_mana: 2 } }));
   await sleep(80);
   expect(await readSnapshot(store, "ann")).toBeNull();
 });

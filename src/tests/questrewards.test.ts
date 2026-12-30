@@ -37,7 +37,7 @@ mock.module("../controllers/sqldatabase", () => databaseModule({
     }
     if (sql.includes("SELECT level FROM stats")) return [{ level: 5 }];
     if (sql.includes("SELECT max_health")) {
-      return [{ max_health: 100, health: 100, max_stamina: 100, stamina: 100, xp: 0, max_xp: 100, level: 1 }];
+      return [{ max_health: 100, health: 100, max_mana: 100, mana: 100, xp: 0, max_xp: 100, level: 1 }];
     }
     if (sql.includes("SELECT copper, silver, gold FROM currency")) {
       return [{ copper: 0, silver: 0, gold: 0 }];

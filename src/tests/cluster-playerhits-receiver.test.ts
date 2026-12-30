@@ -41,9 +41,9 @@ function helperCode(): string {
 const NAMES = [
   "filterPlayersByDistance", "playerCache", "layerManager", "mirrorPlayers", "mirrorsNearPoint", "playerLayer", "parsePos",
   "sendPlayerHit", "setPlayerCombat", "broadcastStatsUpdateToAOI", "findPlayersWithTargetInAOI", "sendPacketBestEffort",
-  "packetManager", "listener", "Events", "player", "PVP_BODY", "areaSpellHarms", "refusalOf", "spellEffects",
+  "packetManager", "listener", "Events", "player", "PVP_BODY", "pvpEnabled", "areaSpellHarms", "refusalOf", "spellEffects",
   "handlePlayerDeath", "recordAttack", "sendStatsToPartyMembers", "cancelEffect", "hasName",
-  "takeHit", "blowFrom", "endPlayerStates", "endedStates", "stateOfPlayer", "duelShields",
+  "takeHit", "restoredOf", "blowFrom", "endPlayerStates", "endedStates", "stateOfPlayer", "duelShields",
   "areDueling", "duelStriker", "noteDuelAttack",
 ];
 const compiled: (given: Row) => any = new Function(`"use strict";\n${transpiler.transformSync(
@@ -114,6 +114,7 @@ const helpers = () => compiled({
   Events,
   player: { isInPvPZone: () => false },
   PVP_BODY: {},
+  pvpEnabled: () => true,
   areaSpellHarms: async () => harmAllowed,
   refusalOf,
   spellEffects: {
@@ -132,6 +133,7 @@ const helpers = () => compiled({
   cancelEffect: () => {},
   hasName,
   blowFrom: (caster: any) => ({ id: String(caster.id), at: null }),
+  restoredOf: (healing: number, missing: number) => Math.max(0, Math.min(healing, missing)),
   takeHit: (_target: any, amount: number) => {
     const absorbed = amount > 0 ? Math.min(barrier, amount) : 0;
     return { damage: amount, absorbed, toHealth: amount - absorbed };
@@ -341,6 +343,18 @@ test("a hit that did not land (refused, missing, no answer) leaves the caster un
   expect(caster.last_attack).toBeUndefined();
   expect(emitted).toEqual([]);
   expect(caster.wt.sent).toEqual([]);
+});
+
+test("two duelists of one party on two nodes are both put in combat by a hit", async () => {
+  const target = localTarget();
+  duelingCaster = true;
+  await helpers().applyRemotePlayerHit("t1", hitOf({ casterParty: ["Target"] }), casterStandIn());
+  expect(target.combat).toBe(true);
+  const { caster, mirror } = casterNode();
+  mirror.username = "Friend";
+  ownerAnswer = { outcome: "applied", stats: { health: 38 } };
+  await helpers().hitRemotePlayer(caster, mirror, hitOf({ casterParty: ["Friend"] }));
+  expect(caster.combat).toBe(true);
 });
 
 test("a hit on a party member does not flag the caster", async () => {

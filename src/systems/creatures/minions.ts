@@ -379,7 +379,7 @@ export function mayHarm(p: any, c: CreatureInstance, now: number = Date.now()): 
   if (!owner || String(p.id) === c.owner) return false;
   if (duelShields(p.id, c.owner)) return false;
   if (areDueling(String(p.id), c.owner!)) return true;
-  return pvpEnabled() && !inParty(p, owner.username) && !!c.minion?.open && standsOpen(p, now);
+  return pvpEnabled(owner.username) && !inParty(p, owner.username) && !!c.minion?.open && standsOpen(p, now);
 }
 
 setGuarded((p) => standing(String(p.id)).some((c) => c.minion!.draws));
@@ -460,7 +460,7 @@ export function tickMinion(c: CreatureInstance, now: number, dtMs: number = TICK
   if ((c.state as AIState) === AIState.DEAD) return;
   if (now - m.openAt > OPEN_CHECK_MS) {
     m.openAt = now;
-    if (pvpEnabled()) player.isInPvPZone(c.map, { x: c.x, y: c.y, direction: c.dir } as any, PVP_BODY).then((ok) => { m.open = ok && standsOpen(owner, Date.now()); }).catch(() => {});
+    if (pvpEnabled(owner.username)) player.isInPvPZone(c.map, { x: c.x, y: c.y, direction: c.dir } as any, PVP_BODY).then((ok) => { m.open = ok && standsOpen(owner, Date.now()); }).catch(() => {});
   }
   if (m.leads && now >= m.leads.until) {
     m.leads = undefined;

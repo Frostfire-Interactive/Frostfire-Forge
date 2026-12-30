@@ -457,9 +457,15 @@ const countdownPacket = (duel: Duel, countdownSeconds: number, resumed = false) 
  * Makes this node's copy of a duel that was made on another node, or that one of its players brought along when they
  * walked onto this node. True when this node holds it afterwards (it may have held it already); false when one of the
  * two is in another duel here. It tells nobody: whoever calls it does (showDuelTo).
+ * `arrived`: who came to this node with it. When they last attacked was counted by the node they left, so on a copy this
+ * node already has they get a full time to attack again, as on a new one.
  */
-export function adoptDuel(record: DuelRecord, now: number = Date.now()): boolean {
-  if (duels.has(record.id)) return true;
+export function adoptDuel(record: DuelRecord, now: number = Date.now(), arrived: string | null = null): boolean {
+  const known = duels.get(record.id);
+  if (known) {
+    if (arrived !== null && arrived in known.lastOffensiveAction) known.lastOffensiveAction[arrived] = now;
+    return true;
+  }
   if (playerToDuel.has(record.challengerId) || playerToDuel.has(record.acceptorId)) return false;
   const begun = now >= record.countdownEndsAt;
   const duel: Duel = {
@@ -539,15 +545,19 @@ function endDuel(duelId: string, winnerId: string | null, reason: DuelEndReason)
   // Its own duelist did not attack in time, and the other is held by another node. This node cannot see whether that
   // one attacked: their node is asked. When neither did, nobody wins, as on one server. Both nodes come here in the
   // same moment then, each for its own duelist, and without the question each would name the other's the winner, with
-  // the first to say it deciding. No answer: the one who did not attack here has lost.
+  // the first to say it deciding. No answer: the one who did not attack here has lost, unless the other is gone.
   if (reason === "no_action" && winnerId !== null && !holds(winnerId)) {
     const awayId = winnerId;
     // (never more than half of a time that is itself very short)
     const enough = duel.forfeitTimeoutMs - Math.min(DUEL_IDLE_SLACK_MS, duel.forfeitTimeoutMs / 2);
     nodes.idleOf(record, nameIn(duel, awayId)).then(
-      (idleMs) => (idleMs !== null && duel.forfeitTimeoutMs > 0 && idleMs > enough ? null : awayId),
-      () => awayId,
-    ).then((winner) => say({ winnerId: winner, reason }));
+      async (idleMs): Promise<DuelVerdict> => {
+        if (idleMs !== null) return { winnerId: duel.forfeitTimeoutMs > 0 && idleMs > enough ? null : awayId, reason };
+        // Their node does not say. When that is because they are gone from the duel, they have not won it.
+        const { gone } = await nodes.look(record, nameIn(duel, awayId));
+        return gone ? { winnerId: otherOf(duel, awayId), reason: "disconnect" } : { winnerId: awayId, reason };
+      },
+    ).catch((): DuelVerdict => ({ winnerId: awayId, reason })).then(say);
     return;
   }
   say({ winnerId, reason });

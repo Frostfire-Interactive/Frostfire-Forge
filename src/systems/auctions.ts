@@ -1,7 +1,9 @@
 import query, { GuardError } from "../controllers/sqldatabase";
 import log from "../modules/logger";
+import { byAnyCase } from "../modules/lookup";
 import assetCache from "../services/assetCache";
 import { atomically } from "../services/batch";
+import { tableCache } from "../services/datacache";
 import { depositFor, payoutOf, readHours, readPrice } from "./auctionrules";
 import { currentNames } from "./characterids";
 import { characterByName, nameKey } from "./characterstore";
@@ -171,11 +173,13 @@ const COLUMNS = "id, seller, item, quantity, price, deposit, cut, listed_at, exp
 /** How many settled listings one statement deletes, and how many statements one sweep sends. */
 const PURGE_MOST = 1000;
 const PURGE_ROUNDS = 10;
-const ORDERS: Record<AuctionSort, string> = {
-  price: "price ASC, id ASC",
-  unit: "price / quantity ASC, id ASC",
-  time: "expires_at ASC, id ASC",
-  name: "item ASC, price ASC, id ASC",
+const cheapest = (a: AuctionRow, b: AuctionRow) => a.price - b.price || a.id - b.id;
+const byItem = (a: AuctionRow, b: AuctionRow) => { const x = lower(a.item), y = lower(b.item); return x < y ? -1 : x > y ? 1 : cheapest(a, b); };
+const ORDERS: Record<AuctionSort, (a: AuctionRow, b: AuctionRow) => number> = {
+  price: cheapest,
+  unit: (a, b) => a.price / a.quantity - b.price / b.quantity || a.id - b.id,
+  time: (a, b) => a.expires_at - b.expires_at || a.id - b.id,
+  name: byItem,
 };
 
 /** A change that is not made, for a reason the player is told. */
@@ -203,8 +207,25 @@ const fromRow = (row: any): AuctionRow => ({
 
 const what = (row: Pick<AuctionRow, "item" | "quantity">) => `${row.item} x${row.quantity}`;
 
+/** Keeps the listings of sellers whose characters are still there: a deleted seller's listings are not shown. */
+const SELLER_THERE = "seller IN (SELECT name_key FROM characters WHERE deleted_at IS NULL)";
+
+/**
+ * The listings on sale, for looking through them. Every change made here is made to them too, and each sweep reads them
+ * again, for what another server sold or a seller deleted at the gateway. A listing shown here may be gone by then: what
+ * is bought or cancelled is settled by the database alone (see settling).
+ */
+const onSale = tableCache<AuctionRow>("auctions_on_sale", async () =>
+  (((await query(`SELECT ${COLUMNS} FROM auctions WHERE state = 'active' AND ${SELLER_THERE}`)) as any[]) || []).map(fromRow));
+/** Them in each order, sorted once until one of them changes. */
+const ordered = Object.fromEntries((Object.keys(ORDERS) as AuctionSort[]).map((sort) => [sort, onSale.view((rows) => [...rows].sort(ORDERS[sort]))])) as Record<AuctionSort, () => Promise<AuctionRow[]>>;
+const offSale = (id: number): Promise<void> => onSale.remove((row) => row.id === id);
+
+/** One listing as the table keeps it, in any state. */
 async function listingOf(id: unknown): Promise<AuctionRow | null> {
   if (!Number.isSafeInteger(Number(id))) return null;
+  const held = await onSale.find((row) => row.id === Number(id));
+  if (held) return held;
   const rows = (await query(`SELECT ${COLUMNS} FROM auctions WHERE id = ?`, [Number(id)])) as any[];
   return Array.isArray(rows) && rows[0] ? fromRow(rows[0]) : null;
 }
@@ -212,13 +233,21 @@ async function listingOf(id: unknown): Promise<AuctionRow | null> {
 /** Whether the listing's guard (the first statement of its batch) is what stopped it: another change settled it first. */
 const raced = (error: unknown) => error instanceof GuardError && error.statement === 0;
 
-/** Runs a change, and answers a refusal or a failure in words: nothing was written when it is not `ok`. `gone` is told when the first statement's guard stopped it. */
-async function settle(doing: string, work: () => Promise<string>, gone = GONE): Promise<AuctionAnswer> {
+/**
+ * Runs a change, and answers a refusal or a failure in words: nothing was written when it is not `ok`. `gone` is told when
+ * the first statement's guard stopped it. `ends` is the listing it takes off sale: it is then no longer shown, whoever ended it.
+ */
+async function settle(doing: string, work: () => Promise<string>, gone = GONE, ends: number | null = null): Promise<AuctionAnswer> {
   try {
-    return { ok: true, message: await work() };
+    const message = await work();
+    if (ends !== null) await offSale(ends);
+    return { ok: true, message };
   } catch (error) {
     if (error instanceof Refused) return { ok: false, message: error.message };
-    if (raced(error)) return { ok: false, message: gone };
+    if (raced(error)) {
+      if (ends !== null) await offSale(ends);
+      return { ok: false, message: gone };
+    }
     log.error(`[Auctions] An auction could not be ${doing}: ${error}`);
     return { ok: false, message: `The auction could not be ${doing}.` };
   }
@@ -248,9 +277,6 @@ const settling = (id: number, state: Exclude<AuctionState, "active">, now: numbe
   values: [now, id],
   mustChange: true,
 });
-
-/** Keeps the listings of sellers whose characters are still there: a deleted seller's listings are not shown. */
-const SELLER_THERE = "seller IN (SELECT name_key FROM characters WHERE deleted_at IS NULL)";
 
 /** The ids of due listings whose failure was logged: each is logged once, not on every sweep. */
 const failedOnce = new Set<number>();
@@ -285,12 +311,12 @@ async function dropDeletedSellers(now: number): Promise<void> {
     for (const seller of part) {
       if (there.has(nameKey(seller))) continue;
       await query("UPDATE auctions SET state = 'cancelled', settled_at = ? WHERE seller = ? AND state = 'active'", [now, seller]);
+      await onSale.remove((row) => row.seller === seller);
     }
   }
 }
 
 const auctions = {
-  /** One listing as the table keeps it, in any state. */
   get: listingOf,
 
   /** Lists part or all of a held stack: the deposit and the items leave the seller in the same transaction as the row is made. */
@@ -334,10 +360,10 @@ const auctions = {
       return `Listed ${listed.quantity} ${listed.name}.`;
     }), "You no longer have that item.");
     if (!answer.ok) return answer;
-    return {
-      ...answer,
-      auction: { id, seller: name, item: listed.name, quantity: listed.quantity, price, deposit, cut, listed_at: now, expires_at: expires, state: "active", buyer: null, settled_at: null },
-    };
+    const auction: AuctionRow = { id, seller: name, item: listed.name, quantity: listed.quantity, price, deposit, cut, listed_at: now, expires_at: expires, state: "active", buyer: null, settled_at: null };
+    if (id > 0) await onSale.put(auction, (row) => row.id === id);
+    else await onSale.drop();
+    return { ...answer, auction };
   },
 
   /** Buys a whole listing. The row is settled, the buyer pays and both are mailed in one transaction, or none of it happens. */
@@ -362,7 +388,7 @@ const auctions = {
       await mail.deliverIn(batch, name, { sender: HOUSE, subject: `Auction won: ${what(row)}`, body: "", items: [{ name: row.item, quantity: row.quantity }] }, now);
       await mail.deliverIn(batch, row.seller, { sender: HOUSE, subject: `Auction sold: ${what(row)}`, body: "", items: [], coins: coinsOf(payoutOf(row.price, row.cut)) }, now);
       return `Bought ${row.quantity} ${row.item}. It is in your mail.`;
-    }));
+    }), GONE, row.id);
   },
 
   /** Ends a listing early and mails the item back. The seller's deposit is kept; staff refund it. */
@@ -382,7 +408,7 @@ const auctions = {
         ...(staff ? { coins: coinsOf(row.deposit) } : {}),
       }, now);
       return row.seller === name ? "Auction cancelled. The item is in your mail." : `Auction cancelled. The item was mailed to ${named(row.seller)}.`;
-    }));
+    }), GONE, row.id);
   },
 
   /** Settles up to SWEEP_MOST listings past their time (the item is mailed back), by id from where the last run stopped, so rows that keep failing do not hold back the rows after them. A deleted seller's listing is cancelled instead, with no mail. How many it settled. */
@@ -407,10 +433,12 @@ const auctions = {
               await mail.deliverIn(batch, row.seller, { sender: HOUSE, subject: `Auction expired: ${what(row)}`, body: "", items: [{ name: row.item, quantity: row.quantity }] }, now);
             }
           });
+          await offSale(row.id);
           failedOnce.delete(row.id);
         } catch (error) {
           // Another sweep or a buyer settled it first.
           if (raced(error)) {
+            await offSale(row.id);
             failedOnce.delete(row.id);
           } else {
             failedThisRound.add(row.id);
@@ -450,6 +478,11 @@ const auctions = {
         log.error(`[Auctions] The listings of deleted sellers could not be ended: ${error}`);
       }
       const settled = await auctions.expireDue(now);
+      try {
+        await onSale.reload();
+      } catch (error) {
+        log.error(`[Auctions] The listings could not be read again: ${error}`);
+      }
       if (now - purgedAt >= HOUR_MS) {
         purgedAt = now;
         try {
@@ -465,33 +498,24 @@ const auctions = {
 
   /** A page of the listings on sale. Listings past their time are settled first. */
   async search(q: { text?: unknown; type?: unknown; quality?: unknown; sort?: unknown; page?: unknown }, now = Date.now()): Promise<AuctionPage> {
-    await auctions.expireDue(now);
-    const conditions = ["state = 'active'", "expires_at > ?", SELLER_THERE];
-    const values: unknown[] = [now];
-    const text = typeof q?.text === "string" ? q.text.trim().slice(0, 64) : "";
-    if (text) {
-      conditions.push("item LIKE ? ESCAPE '!'");
-      values.push(likeText(text));
-    }
+    const sort = typeof q?.sort === "string" && Object.hasOwn(ORDERS, q.sort) ? (q.sort as AuctionSort) : "price";
+    if ((await ordered.time())[0]?.expires_at <= now) await auctions.expireDue(now);
+    const text = typeof q?.text === "string" ? lower(q.text.trim().slice(0, 64)) : "";
     const type = typeof q?.type === "string" && q.type && q.type !== "all" ? lower(q.type) : null;
     const quality = typeof q?.quality === "string" && q.quality && q.quality !== "all" ? lower(q.quality) : null;
-    if (type || quality) {
-      const definitions = ((await assetCache.get("items")) as Item[]) || [];
-      const names = definitions
-        .filter((item) => (!type || lower(item.type) === type) && (!quality || lower(item.quality) === quality))
-        .map((item) => item.name);
-      if (names.length === 0) return { rows: [], page: 1, pages: 1 };
-      conditions.push(`item IN (${names.map(() => "?").join(", ")})`);
-      values.push(...names);
-    }
-    const sort = typeof q?.sort === "string" && Object.hasOwn(ORDERS, q.sort) ? (q.sort as AuctionSort) : "price";
-    return paged(conditions, values, ORDERS[sort], q?.page);
+    const definitions = type || quality ? (await assetCache.get("items")) as Item[] | null : null;
+    const wanted = (name: string): boolean => {
+      const item = byAnyCase(definitions, name) as Item | undefined;
+      return !!item && (!type || lower(item.type) === type) && (!quality || lower(item.quality) === quality);
+    };
+    const found = (await ordered[sort]()).filter((row) => row.expires_at > now && (!text || lower(row.item).includes(text)) && (!(type || quality) || wanted(row.item)));
+    const pages = Math.max(1, Math.ceil(found.length / AUCTION_PAGE_SIZE)), at = Math.min(pages, wholePage(q?.page));
+    return { rows: found.slice((at - 1) * AUCTION_PAGE_SIZE, at * AUCTION_PAGE_SIZE).map((row) => ({ ...row })), page: at, pages };
   },
 
   /** A seller's listings still on sale, those ending soonest first. */
   async mine(seller: string): Promise<AuctionRow[]> {
-    const rows = (await query(`SELECT ${COLUMNS} FROM auctions WHERE seller = ? AND state = 'active' AND ${SELLER_THERE} ORDER BY expires_at ASC, id ASC`, [lower(seller)])) as any[];
-    return (Array.isArray(rows) ? rows : []).map(fromRow);
+    return (await ordered.time()).filter((row) => row.seller === lower(seller)).map((row) => ({ ...row }));
   },
 
   /** For staff: a page of every listing, settled ones too, the newest first. */

@@ -1,4 +1,5 @@
 import assetCache from "../../services/assetCache";
+import { byName } from "../../modules/lookup";
 import log from "../../modules/logger";
 import { atomically, type Batch } from "../../services/batch";
 import inventory from "../inventory";
@@ -79,7 +80,7 @@ async function getMaxSlots(username: string): Promise<number> {
       for (const slot of ["slot_1", "slot_2", "slot_3", "slot_4"]) {
         const itemName = bagRow[slot];
         if (itemName) {
-          const item = Array.isArray(items) ? items.find((i: any) => i.name === itemName) : null;
+          const item = Array.isArray(items) ? byName(items, itemName) : null;
           slots += item?.bag_slots != null ? Number(item.bag_slots) : 10;
         }
       }
@@ -90,7 +91,7 @@ async function getMaxSlots(username: string): Promise<number> {
   return slots;
 }
 
-async function hasBagSpace(username: string, rewards: QuestReward[]): Promise<boolean> {
+export async function hasBagSpace(username: string, rewards: Array<Pick<QuestReward, "item_name" | "quantity">>): Promise<boolean> {
   if (rewards.length === 0) return true;
   try {
     // What the player holds is the inventory's to say, from the rows it holds.

@@ -1,6 +1,7 @@
 // Trainers: NPCs that teach a profession, its ranks and the recipes learned from trainers. Buying takes the coin and
 // teaches in one transaction, or does neither.
 import log from "../modules/logger";
+import { byAnyCase } from "../modules/lookup";
 import { getIconUrl } from "../modules/spriteSheetManager";
 import assetCache from "../services/assetCache";
 import { atomically } from "../services/batch";
@@ -78,7 +79,7 @@ export async function trainerOffers(username: string, level: number, npc: Traine
     const known = await knows(username, recipe);
     const reason = known ? null : await cannotLearn(username, recipe);
     const needs = known ? [] : [{ text: `${profession.name} (${recipe.required_skill})`, met: !!mine && mine.skill >= recipe.required_skill }];
-    const icon = items.find((item) => lower(item.name) === lower(recipe.result_item))?.icon ?? null;
+    const icon = byAnyCase(items, recipe.result_item)?.icon ?? null;
     offers.push({ kind: "recipe", id: recipe.id, name: recipe.name, iconUrl: getIconUrl(icon), cost: recipe.train_cost, state: known ? "known" : reason ? "locked" : "available", reason, needs });
   }
   return offers;

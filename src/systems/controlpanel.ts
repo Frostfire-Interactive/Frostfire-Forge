@@ -2,6 +2,7 @@ import assetCache from "../services/assetCache";
 import playerCache from "../services/playermanager";
 import query from "../controllers/sqldatabase";
 import log from "../modules/logger";
+import { loopLoad, problemsNow, readLoop, watchServer, type LoopLoad, type Problem } from "../modules/serverinsights";
 import player from "./player";
 import permissions from "./permissions";
 import lootTable from "./lootTable";
@@ -197,7 +198,33 @@ export function onlinePlayers(viewer: any): ControlPanelPlayer[] {
 }
 
 /** How a node stands, in its own words. */
-type NodeStatus = Pick<ControlPanelNode, "uptime" | "memoryMb" | "eventLoopLagMs"> & { creatures: Record<string, any> | null };
+type NodeStatus = Pick<ControlPanelNode, "uptime" | "memoryMb" | "eventLoopLagMs"> & { creatures: Record<string, any> | null; insights: Insights };
+type Insights = { loop: LoopLoad; errors: number; warnings: number; problems: Problem[] };
+/** How many errors and warnings the panel lists. */
+const PROBLEMS_SHOWN = 25;
+
+/** The errors first to be sent, then the warnings, each the latest first: a flood of warnings hides no error. */
+function insightsHere(): Insights {
+  const { errors, warnings, problems } = problemsNow();
+  const latest = (level: Problem["level"]) => problems.filter((problem) => problem.level === level).slice(0, PROBLEMS_SHOWN);
+  return { loop: loopLoad(), errors, warnings, problems: [...latest("error"), ...latest("warn")] };
+}
+
+/** One set of insights from several nodes: the event loop furthest behind, and everyone's problems with the node each is of. */
+function allInsights(nodes: Array<{ id: string; insights: Insights | undefined }>): ControlPanelInsights {
+  const present = nodes.filter((node): node is { id: string; insights: Insights } => !!node.insights);
+  const most = (figure: (loop: LoopLoad) => number | null): number | null => {
+    const known = present.map((node) => figure(node.insights.loop)).filter((value): value is number => value !== null);
+    return known.length ? Math.max(...known) : null;
+  };
+  const problems = present.flatMap(({ id, insights }) => insights.problems.map((problem) => (id ? { ...problem, node: id } : problem))).sort((a, b) => b.last - a.last);
+  return {
+    loop: { delayMs: most((loop) => loop.delayMs), stallMs: most((loop) => loop.stallMs) },
+    errors: present.reduce((total, node) => total + node.insights.errors, 0),
+    warnings: present.reduce((total, node) => total + node.insights.warnings, 0),
+    problems: (["error", "warn"] as const).flatMap((level) => problems.filter((problem) => problem.level === level).slice(0, PROBLEMS_SHOWN)),
+  };
+}
 
 const megabytes = (): number => Math.round(process.memoryUsage().rss / 1048576);
 
@@ -207,6 +234,7 @@ function statusHere(extra: ReturnType<ControlPanelBridge["status"]> | undefined)
     memoryMb: megabytes(),
     eventLoopLagMs: extra ? Math.round(extra.eventLoopLagMs) : null,
     creatures: extra?.creatures ?? null,
+    insights: insightsHere(),
   };
 }
 
@@ -235,10 +263,11 @@ function allCreatures(figures: Array<Record<string, any> | null>): Record<string
   return merged;
 }
 
-async function clusterView(viewer: any): Promise<{ players: ControlPanelPlayer[]; online: number; nodes: ControlPanelNode[]; creatures: Record<string, any> | null; worldCounts: Map<string, number> | null }> {
+async function clusterView(viewer: any): Promise<{ players: ControlPanelPlayer[]; online: number; nodes: ControlPanelNode[]; creatures: Record<string, any> | null; worldCounts: Map<string, number> | null; insights: ControlPanelInsights }> {
   const players = onlinePlayers(viewer);
   const self = clusterSelf();
-  const { creatures: own, ...numbers } = statusHere(bridge?.status());
+  const { creatures: own, insights: ownInsights, ...numbers } = statusHere(bridge?.status());
+  const insights: Array<{ id: string; insights: Insights | undefined }> = [{ id: self ?? "", insights: ownInsights }];
   if (self) for (const row of players) row.node = self;
   const nodes: ControlPanelNode[] = [{ ...numbers, id: self ?? "", online: players.length, awake: Number(own?.awake) || 0, answered: true }];
   const figures = [own];
@@ -266,6 +295,7 @@ async function clusterView(viewer: any): Promise<{ players: ControlPanelPlayer[]
       answered: !!answer,
     });
     figures.push(status?.creatures ?? null);
+    insights.push({ id: nodeId, insights: status?.insights });
     for (const row of (answer?.rows ?? []) as ControlPanelPlayer[]) {
       count(row);
       if (seen.has(row.username) || !canSee(viewer, row)) continue;
@@ -276,7 +306,7 @@ async function clusterView(viewer: any): Promise<{ players: ControlPanelPlayer[]
   players.sort((a, b) => a.username.localeCompare(b.username));
   const unanswered = nodes.reduce((total, node) => total + (node.answered ? 0 : node.online), 0);
   const worldCounts = self && nodes.every((node) => node.answered) ? onMap : null;
-  return { players, online: players.length + unanswered, nodes, creatures: allCreatures(figures), worldCounts };
+  return { players, online: players.length + unanswered, nodes, creatures: allCreatures(figures), worldCounts, insights: allInsights(insights) };
 }
 
 /** Everyone the viewer may see online, on every node. */
@@ -304,8 +334,8 @@ export const RECENT_KEEP = 240;
 export const READINGS_PER_MINUTE = 4;
 /** 24 hours of minutes. */
 export const DAY_KEEP = 1440;
-/** Seconds since the epoch, players online, event loop delay in ms, memory in MB, creatures awake. */
-const FIELDS = 5;
+/** Seconds since the epoch, players online, server lag in ms, memory in MB, creatures awake, event loop delay in ms, its longest delay in ms. */
+const FIELDS = 7;
 
 /** The last `keep` rows, the oldest written over: one block of memory that never grows. */
 class Readings {
@@ -369,6 +399,7 @@ export function takeReading(now = Date.now()): void {
   const online = countOnline();
   const awake = Number(extra?.creatures?.awake);
   const peers = peerReports();
+  const loop = readLoop();
   const lag = extra ? Math.round(extra.eventLoopLagMs * 10) / 10 : NaN;
   // The whole cluster's: lag as the worst node has it, the rest added up. The other nodes' are as of their load reports.
   const row = [
@@ -377,6 +408,9 @@ export function takeReading(now = Date.now()): void {
     peers.reduce((worst, report) => higher(worst, report.lagMs ?? NaN), lag),
     peers.reduce((total, report) => total + (report.memoryMb ?? 0), megabytes()),
     Number.isFinite(awake) ? peers.reduce((total, report) => total + report.creatures, awake) : NaN,
+    // This node's own: the load reports do not carry them.
+    loop.delayMs ?? NaN,
+    loop.stallMs ?? NaN,
   ];
   notePeak(online, now);
   recent.add(row);
@@ -388,6 +422,7 @@ export function takeReading(now = Date.now()): void {
 }
 
 function keepReadings(on: boolean): void {
+  if (on) watchServer();
   if (readingTimer) clearInterval(readingTimer);
   readingTimer = on
     ? setInterval(() => {
@@ -486,7 +521,7 @@ export function forgetHistory(): void {
 }
 
 export async function buildData(viewer: any, full: boolean, since: Since | null = null): Promise<ControlPanelData> {
-  const { players, online, nodes, creatures, worldCounts } = await clusterView(viewer);
+  const { players, online, nodes, creatures, worldCounts, insights } = await clusterView(viewer);
   const map = normMap(viewer.location?.map);
   const extra = bridge?.status();
   // The world's own count is shared by the nodes, but a node that dies leaves it too high: it only stands in for a node that did not answer.
@@ -517,6 +552,7 @@ export async function buildData(viewer: any, full: boolean, since: Since | null 
     },
     world: { map, weather: here?.weather || "clear", showing: here?.showing || "clear", conditions: here?.conditions ?? null, worlds },
     subscription: subscriptionState(),
+    insights,
   };
   // How many reports wait, for the count beside the page that lists them.
   if (handlesReports(viewer)) {

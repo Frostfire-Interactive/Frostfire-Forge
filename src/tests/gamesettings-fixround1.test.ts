@@ -13,7 +13,7 @@ const row = (setting_key: string, value: string) => ({ setting_key, value, updat
 const load = (...rows: Array<[string, string]>) => loadGameSettings({ read: async () => rows.map(([k, v]) => row(k, v)) });
 afterAll(() => load());
 
-const statsOf = () => ({ total_max_health: 1000, total_max_stamina: 1000, stat_damage: 100, health: 1000, stamina: 1000 });
+const statsOf = () => ({ total_max_health: 1000, total_max_mana: 1000, stat_damage: 100, health: 1000, mana: 1000 });
 const sickLine = (player: any) => getEffectsPayload({ ...player, barriers: [], visualEffects: [] }).find((e: any) => e.id === "resurrection-sickness");
 
 describe("sickness stays as it was given", () => {
@@ -24,7 +24,7 @@ describe("sickness stays as it was given", () => {
     await load(["resSicknessMinutes", "60"], ["resSicknessHealthMultiplier", "0.5"], ["resSicknessStatMultiplier", "0.7"]);
 
     const stats = resurrection.applySicknessToStats(statsOf(), player);
-    expect([stats.total_max_health, stats.total_max_stamina, stats.stat_damage]).toEqual([800, 900, 90]);
+    expect([stats.total_max_health, stats.total_max_mana, stats.stat_damage]).toEqual([800, 900, 90]);
     const line = sickLine(player);
     expect(line.duration).toBe(900);
     expect(line.description).toBe("-20% max health, -10% all other stats");

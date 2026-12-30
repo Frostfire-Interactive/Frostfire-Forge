@@ -3,6 +3,8 @@ import { anchorOf, walkMaps, walkOnMaps, walkStops } from "./npcwalk";
 import { packetManager } from "../socket/packet_manager";
 import { getNpcSpriteLayers } from "../modules/spriteSheetManager";
 import log from "../modules/logger";
+import { byName } from "../modules/lookup";
+import { templateOf } from "./dungeons/copykey";
 
 /** Chunk size in tiles by tile size, as the client's map loader (client map.ts CHUNK_SIZE_CONFIG). */
 const CHUNK_SIZE_CONFIG: Record<number, number> = { 16: 64, 32: 32, 64: 16 };
@@ -26,6 +28,13 @@ export function forgetNpcStream(id: string): void {
 export function playersHoldingNpc(npcId: number): string[] {
   const out: string[] = [];
   for (const [id, stream] of streams) if (stream.sent.has(npcId)) out.push(id);
+  return out;
+}
+
+/** The ids of every NPC some player here holds. */
+export function npcsHeld(): Set<number> {
+  const out = new Set<number>();
+  for (const stream of streams.values()) for (const id of stream.sent) out.add(Number(id));
   return out;
 }
 
@@ -154,18 +163,10 @@ async function staticList(key: ListKey, mayWait: boolean): Promise<any[] | null 
 }
 
 type ParticleLookup = (name: string) => Particle | undefined;
-const particleNames = new WeakMap<Particle[], Map<string | null, Particle>>();
 /** Finds a particle by name, the first of that name, as going through the list does. */
 function particleLookup(list: Particle[] | null): ParticleLookup {
   if (!list) return () => undefined;
-  if (!streamSource.redis()) return (name) => list.find((p: Particle) => p.name === name);
-  let byName = particleNames.get(list);
-  if (!byName) {
-    byName = new Map();
-    for (const p of list) if (!byName.has(p.name)) byName.set(p.name, p);
-    particleNames.set(list, byName);
-  }
-  return (name) => byName!.get(name);
+  return (name) => byName(list, name);
 }
 const usesParticles = (npc: Npc) => typeof npc.particles === "string";
 
@@ -379,14 +380,15 @@ export async function syncNpcChunks(player: StreamPlayer, reset = false, wait = 
 async function syncNow(player: StreamPlayer, reset: boolean, wait: boolean, run: { gone: boolean }): Promise<any[]> {
   const started = performance.now();
   const mayWait = reset || wait || !streamSource.redis();
-  const map = norm(player.location.map), { x, y } = player.location.position;
-  let g = geometryCache.get(map) ?? null;
+  // An instance's copy of a map (map~id) has what was placed on the map itself.
+  const map = norm(player.location.map), home = templateOf(map), { x, y } = player.location.position;
+  let g = geometryCache.get(home) ?? null;
   if (!g) {
     if (!mayWait) {
-      void geometry(map).catch(() => {});
+      void geometry(home).catch(() => {});
       return [];
     }
-    g = await geometry(map);
+    g = await geometry(home);
   }
   if (!g) return [];
   const chunk = chunkOf(g, x, y);
@@ -395,7 +397,7 @@ async function syncNow(player: StreamPlayer, reset: boolean, wait: boolean, run:
 
   const all = await staticList("npcs", mayWait);
   if (all === DEFER) return [];
-  const inRange = npcsIn((all ?? EMPTY) as Npc[], map, g, windowAround(g, x, y));
+  const inRange = npcsIn((all ?? EMPTY) as Npc[], home, g, windowAround(g, x, y));
   let particles: Particle[] | null = null;
   if (inRange.some(usesParticles)) {
     const list = await staticList("particles", mayWait);
@@ -416,7 +418,7 @@ async function syncNow(player: StreamPlayer, reset: boolean, wait: boolean, run:
   const packets: any[] = [];
   if (add.length) {
     const find = particleLookup(particles);
-    packets.push(...packetManager.loadNpcs(add.map((n) => clientNpc(n, find, map))));
+    packets.push(...packetManager.loadNpcs(add.map((n) => clientNpc(n, find, home))));
   }
   if (drop.length) packets.push(...packetManager.unloadNpcs(drop));
   const elapsed = performance.now() - started;

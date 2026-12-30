@@ -311,8 +311,8 @@ export async function buildSnapshot(username: string): Promise<PlayerEditorSnaps
       max_xp: Number(vitals.max_xp) || 0,
       health: Number(vitals.health) || 0,
       max_health: Number(vitals.max_health) || 0,
-      stamina: Number(vitals.stamina) || 0,
-      max_stamina: Number(vitals.max_stamina) || 0,
+      mana: Number(vitals.mana) || 0,
+      max_mana: Number(vitals.max_mana) || 0,
       stat_damage: Number(stats.stat_damage) || 0,
       stat_healing: Number(stats.stat_healing) || 0,
       stat_armor: Number(stats.stat_armor) || 0,
@@ -323,7 +323,7 @@ export async function buildSnapshot(username: string): Promise<PlayerEditorSnaps
     totals: live?.stats
       ? {
           max_health: Number(live.stats.total_max_health) || 0,
-          max_stamina: Number(live.stats.total_max_stamina) || 0,
+          max_mana: Number(live.stats.total_max_mana) || 0,
           stat_damage: Number(live.stats.stat_damage) || 0,
           stat_healing: Number(live.stats.stat_healing) || 0,
           stat_armor: Number(live.stats.stat_armor) || 0,
@@ -443,8 +443,8 @@ const STAT_FIELDS: Record<string, [string, number, number]> = {
   xp: ["XP", 0, INT_MAX],
   health: ["Health", 1, VALUE_MAX],
   max_health: ["Max health", 1, VALUE_MAX],
-  stamina: ["Mana", 0, VALUE_MAX],
-  max_stamina: ["Max mana", 1, VALUE_MAX],
+  mana: ["Mana", 0, VALUE_MAX],
+  max_mana: ["Max mana", 1, VALUE_MAX],
   stat_damage: ["Damage", 0, VALUE_MAX],
   stat_healing: ["Healing", 0, VALUE_MAX],
   stat_armor: ["Armor", 0, VALUE_MAX],
@@ -452,7 +452,7 @@ const STAT_FIELDS: Record<string, [string, number, number]> = {
   stat_critical_damage: ["Critical damage", 0, VALUE_MAX],
   stat_avoidance: ["Avoidance", 0, VALUE_MAX],
 };
-const VITALS = ["level", "xp", "max_xp", "health", "max_health", "stamina", "max_stamina"] as const;
+const VITALS = ["level", "xp", "max_xp", "health", "max_health", "mana", "max_mana"] as const;
 const BASE_STATS = ["stat_damage", "stat_healing", "stat_armor", "stat_critical_chance", "stat_critical_damage", "stat_avoidance"] as const;
 
 /** Dead players sit at 0 health until revived; their stats and position belong to the death flow. */
@@ -464,15 +464,15 @@ async function isDead(username: string): Promise<boolean> {
 }
 
 /** Health and mana the worn items add on top of the base maximums. */
-async function gearBonus(username: string): Promise<{ health: number; stamina: number }> {
+async function gearBonus(username: string): Promise<{ health: number; mana: number }> {
   const [worn, items] = await Promise.all([equipment.list(username), cached<Item>("items")]);
-  const bonus = { health: 0, stamina: 0 };
+  const bonus = { health: 0, mana: 0 };
   for (const slot of EQUIPMENT_SLOTS) {
     const name = worn?.[slot];
     if (!name) continue;
     const item = items.find((i) => lower(i.name) === lower(name));
     bonus.health += Number(item?.stat_health) || 0;
-    bonus.stamina += Number(item?.stat_stamina) || 0;
+    bonus.mana += Number(item?.stat_mana) || 0;
   }
   return bonus;
 }
@@ -483,7 +483,7 @@ async function pushStats(live: any): Promise<void> {
   if (synced) {
     // A total may have dropped below what the player had: nothing sits above its maximum.
     synced.health = Math.min(synced.health, synced.total_max_health);
-    synced.stamina = Math.min(synced.stamina, synced.total_max_stamina);
+    synced.mana = Math.min(synced.mana, synced.total_max_mana);
     live.stats = synced;
   }
   send(live.wt, packetManager.updateStats({ id: live.id, target: live.id, stats: live.stats }));
@@ -525,19 +525,19 @@ async function setStats({ username, data }: ActionContext): Promise<string[]> {
   if (next.level !== before.level) {
     next.max_xp = player.getNewMaxXp(next.level);
     if (!("max_health" in input)) next.max_health = player.getMaxHealthForLevel(next.level);
-    if (!("max_stamina" in input)) next.max_stamina = player.getMaxStaminaForLevel(next.level);
+    if (!("max_mana" in input)) next.max_mana = player.getMaxManaForLevel(next.level);
   }
   const bonus = await gearBonus(username);
   const maxHealth = next.max_health + bonus.health;
-  const maxStamina = next.max_stamina + bonus.stamina;
+  const maxMana = next.max_mana + bonus.mana;
   if ("xp" in input && next.xp >= next.max_xp) errors.push(`XP must be below ${next.max_xp}, what level ${next.level} needs.`);
   if ("health" in input && next.health > maxHealth) errors.push(`Health cannot be above the maximum of ${maxHealth}.`);
-  if ("stamina" in input && next.stamina > maxStamina) errors.push(`Mana cannot be above the maximum of ${maxStamina}.`);
+  if ("mana" in input && next.mana > maxMana) errors.push(`Mana cannot be above the maximum of ${maxMana}.`);
   if (errors.length) return errors;
   // Values that were not sent still have to fit under what was.
   next.xp = Math.max(0, Math.min(next.xp, next.max_xp - 1));
   next.health = Math.max(1, Math.min(next.health, maxHealth));
-  next.stamina = Math.min(next.stamina, maxStamina);
+  next.mana = Math.min(next.mana, maxMana);
 
   await player.setBaseStats(username, next as unknown as StatsData);
 

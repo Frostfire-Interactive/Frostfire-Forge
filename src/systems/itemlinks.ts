@@ -5,10 +5,10 @@ export const MAX_ITEM_LINKS = 5;
 /** The item fields a link carries: what the client's item tooltip shows, and nothing private. */
 export const LINK_FIELDS = [
   "name", "quality", "type", "equipment_slot", "level_requirement",
-  "stat_damage", "stat_healing", "stat_armor", "stat_health", "stat_stamina",
-  "stat_critical_chance", "stat_critical_damage", "stat_avoidance",
+  "stat_damage", "stat_healing", "stat_armor", "stat_health", "stat_mana",
+  "stat_critical_chance", "stat_critical_damage", "stat_avoidance", "stat_resilience",
   "description", "soulbound", "no_combat", "sell_price", "icon", "binding", "sellable",
-  "restore_health", "restore_stamina", "effect_seconds", "effect_group",
+  "restore_health", "restore_mana", "effect_seconds", "effect_group",
 ] as const;
 
 export interface ItemLink {
@@ -22,10 +22,11 @@ export interface ItemLink {
   stat_healing: number | null;
   stat_armor: number | null;
   stat_health: number | null;
-  stat_stamina: number | null;
+  stat_mana: number | null;
   stat_critical_chance: number | null;
   stat_critical_damage: number | null;
   stat_avoidance: number | null;
+  stat_resilience: number | null;
   description: string;
   soulbound: boolean;
   binding: "none" | "soulbound" | "equip";
@@ -33,7 +34,7 @@ export interface ItemLink {
   no_combat: boolean;
   sell_price: number | null;
   restore_health: number | null;
-  restore_stamina: number | null;
+  restore_mana: number | null;
   effect_seconds: number | null;
   effect_group: string | null;
   icon: string | null;
@@ -90,7 +91,7 @@ function namesOf(items: Array<Record<string, any>>): Map<string, Record<string, 
   return map;
 }
 
-function linkOf(item: any, iconUrl: (icon: string | null) => string | null): ItemLink {
+export function linkOf(item: any, iconUrl: (icon: string | null) => string | null): ItemLink {
   const link: any = { kind: "item" };
   for (const field of LINK_FIELDS) link[field] = item[field] ?? null;
   link.binding = bindingOf(item);
@@ -204,4 +205,12 @@ export function restoreLinks(text: string, held: string[]): string | null {
     return `[${held[index]}]`;
   });
   return found.size === held.length ? restored : null;
+}
+
+/** The items by name, looked up once for each list the asset cache holds. */
+const byName = new WeakMap<object, Map<string, any>>();
+export function itemsByName(items: any[]): Map<string, any> {
+  let known = byName.get(items);
+  if (!known) byName.set(items, (known = new Map(items.map((item) => [String(item.name).toLowerCase(), item]))));
+  return known;
 }

@@ -30,7 +30,7 @@ export async function ensureGearColumn(ask: Parameters<typeof addColumn>[0] = qu
 }
 
 /** Whether an item is a piece of gear: something worn, and not a bag. */
-const isGear = (item: any) => String(item?.type ?? "").toLowerCase() === "equipment" && !!item.equipment_slot && !(Number(item.bag_slots) > 0);
+export const isGear = (item: any) => String(item?.type ?? "").toLowerCase() === "equipment" && !!item.equipment_slot && !(Number(item.bag_slots) > 0);
 
 const rows = tableCache<LootTable>("loot_tables", async () => {
   let tables: any[];
@@ -181,6 +181,22 @@ const lootTable = {
       }
     }
     return results;
+  },
+  /** `count` pieces of gear out of a table, a likelier piece more often. The same piece can come more than once. */
+  async drawGear(lootTableId: number, count: number): Promise<LootRollResult[]> {
+    const table = await this.get(lootTableId);
+    if (!table) return [];
+    const known = ((await assetCache.get("items")) as any[]) || [];
+    const itemOf = (name: string) => known.find((k) => String(k?.name ?? "").toLowerCase() === String(name ?? "").toLowerCase());
+    const gear = table.items.map((row) => ({ row, chance: normalizeDropChance(row.drop_chance), item: itemOf(row.item_name) })).filter((e) => e.chance > 0 && isGear(e.item));
+    if (gear.length === 0) return [];
+    const all = gear.reduce((sum, e) => sum + e.chance, 0);
+    return Array.from({ length: Math.max(0, Math.trunc(count)) }, (_, index) => {
+      let at = Math.random() * all, k = 0;
+      while (k < gear.length - 1 && (at -= gear[k].chance) >= 0) k++;
+      const { row, item } = gear[k];
+      return { index, itemName: row.item_name, quantity: 1, quality: row.quality || "common", iconUrl: getIconUrl(item.icon || row.item_name) || "" };
+    });
   },
 };
 export default lootTable;

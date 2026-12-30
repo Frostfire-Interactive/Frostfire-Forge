@@ -98,7 +98,7 @@ export function portalSave(list: DungeonPortalObject[], data: any, ctx: PortalSa
   const notes: string[] = [];
   if (kind === "teleport" && before?.dungeonId != null) notes.push("This portal no longer leads into its dungeon.");
   if (whenCleared) notes.push("It opens in each copy of the dungeon when the last boss there dies. Copies that are already open keep the portals they were opened with.");
-  else if (kind === "dungeon" && dungeonId === null) notes.push("Link it to a dungeon in the dungeon editor to lead into one.");
+  else if (kind === "dungeon" && dungeonId === null) notes.push("Link it to a dungeon in the instance editor to lead into one.");
   const portal: DungeonPortalObject = {
     name, kind, dungeonId, mirror: data.mirror, target,
     position: { x: position.x, y: position.y }, size: { width: size.width, height: size.height }, layer: before?.layer ?? null,
@@ -137,7 +137,7 @@ export function linkablePortals(all: MapPortals[], dungeonId: number | null): Po
   return out;
 }
 
-/** Every dungeon portal outside copies, with what it is linked to: what the dungeon editor's picker shows. Ways out of a dungeon are left out. */
+/** Every dungeon portal outside copies, with what it is linked to: what the instance editor's picker shows. Ways out of a dungeon are left out. */
 export function dungeonPortalRefs(all: MapPortals[]): PortalRef[] {
   return all.filter(({ map }) => !isCopyKey(map))
     .flatMap(({ map, portals }) => portals.filter((p) => p.kind === "dungeon" && !p.returnOf && !p.whenCleared).map((p) => ({ map, name: p.name, dungeonId: p.dungeonId })));
@@ -238,7 +238,7 @@ export interface PortalEditorResult {
 }
 export type PortalEditorReply = { kind: "data"; data: PortalEditorData } | PortalEditorResult;
 
-/** Changes run one at a time with the dungeon editor's links: each is a read of the lists followed by a write. */
+/** Changes run one at a time with the instance editor's links: each is a read of the lists followed by a write. */
 let changes: Promise<unknown> = Promise.resolve();
 export function portalChange<T>(work: () => Promise<T>): Promise<T> {
   const run = changes.then(work, work);

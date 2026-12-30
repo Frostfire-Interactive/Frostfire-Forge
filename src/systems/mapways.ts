@@ -4,6 +4,12 @@ import type { DungeonPortalObject } from "./dungeons/types";
 /** The way into a map from the world it is in: the world, and where on it (map px). */
 export interface WayIn { map: string; x: number; y: number }
 
+let changes = 0;
+/** The warps or portals of a map changed: the ways in are to be worked out again. */
+export const waysChanged = (): void => { changes++; };
+/** How often they have: what was worked out before the last time is old. */
+export const waysVersion = (): number => changes;
+
 /** What is read of a map to find the ways out of it. */
 export interface MapWays { name: string; warps?: WarpObject[] | Record<string, WarpObject> | null; dungeonPortals?: readonly DungeonPortalObject[] | null }
 

@@ -1,3 +1,5 @@
+import type { DungeonMode, DungeonModes } from "./modes";
+
 export type DungeonType = "dungeon" | "raid";
 export type DungeonSize = 5 | 10 | 20;
 export interface ModeMultiplier { health: number; damage: number }
@@ -6,25 +8,34 @@ export interface DungeonDef {
     multipliers: Record<"5" | "10" | "20", ModeMultiplier>; entranceX: number; entranceY: number; enabled: boolean;
     /** The portal's colour, "#rrggbb" in lower case; null draws it in the type's default colour. */
     portalColor: string | null;
+    /** The harder modes (modes.ts); a dungeon without them has only normal. */
+    modes?: DungeonModes;
 }
 export interface CopyRecord {
     key: string; dungeonId: number; size: DungeonSize; entered: string[]; nodeId: string | null;
     openedAt: number; bossTotal: number; cleared: boolean; emptySince: number | null;
+    /** Normal when absent. */
+    mode?: DungeonMode;
+    /** Where those who die in it come back: where the last boss killed fell. The entrance when absent. */
+    respawn?: { x: number; y: number };
+    /** The battle fought on it (systems/battlegrounds): it is no dungeon, and ends when its battle does. */
+    battle?: string;
 }
-export type RefusalReason = "disabled" | "copy_full" | "party_too_big" | "no_entries" | "leader_must_open";
+export type RefusalReason = "disabled" | "copy_full" | "party_too_big" | "no_entries" | "leader_must_open"
+    | "mode_closed" | "mode_level";
 export type EntryDecision =
     | { kind: "rejoin"; copy: CopyRecord }
     | { kind: "join"; copy: CopyRecord }
-    | { kind: "open"; size: DungeonSize }
-    | { kind: "choose_size"; sizes: DungeonSize[] }
-    | { kind: "refuse"; reason: RefusalReason; limit?: number; waitMs?: number };
+    | { kind: "open"; size: DungeonSize; mode?: DungeonMode }
+    /** `larger`: the raid has a larger size than the one chosen. */
+    | { kind: "refuse"; reason: RefusalReason; limit?: number; larger?: boolean; waitMs?: number; level?: number; };
 export interface PortalSpot { map: string; x: number; y: number }
 /** dungeon: leads into a dungeon copy (or out of one, on a copy's map). teleport: leads one way to a live place. */
 export type PortalKind = "dungeon" | "teleport";
 export const PORTAL_KINDS: readonly PortalKind[] = ["dungeon", "teleport"];
 export interface DungeonPortalObject {
     name: string; kind: PortalKind;
-    /** The dungeon a dungeon portal is linked to (from the dungeon editor); null when it is linked to none. */
+    /** The dungeon a dungeon portal is linked to (from the instance editor); null when it is linked to none. */
     dungeonId: number | null;
     /** Mirror other side: draw the far side in the opening. Off draws the arch and swirl only. */
     mirror: boolean;

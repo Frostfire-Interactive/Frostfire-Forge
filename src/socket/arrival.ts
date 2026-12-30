@@ -1,4 +1,5 @@
 import { poseOf, type Pose } from "../systems/activities/animations";
+import { byMap } from "../modules/lookup";
 import { ARRIVAL_TTL_MS } from "../cluster/handoff";
 import { bareMapName } from "../cluster/handoffwatch";
 import { tableOf } from "../cluster/layerkey";
@@ -461,7 +462,13 @@ export function handoffStateOf(raw: unknown, limits: ArrivalLimits, who = "an ar
     if (!Number.isInteger(d.stacks) || d.stacks < 1 || d.stacks > d.maxStacks) return `${d.stacks} stacks`;
     return ends(d);
   });
-  const dots = checkedDots.map((d) => clampedDot(d, limits.now, who, known));
+  const duel = duelRecordFrom(r.duel);
+  // The two of the duel that comes along are known by it, also where this node does not see the opponent (they stand too
+  // far away to be mirrored). With no caster the duel would not know its opponent's damage over time: it would neither
+  // stop at 1 health nor end with the duel, and could kill.
+  const inDuel = (id: string, name: string): boolean => !!duel && ([[duel.challengerId, duel.challengerUsername], [duel.acceptorId, duel.acceptorUsername]] as const)
+    .some(([duelist, username]) => duelist === id && username.toLowerCase() === name.toLowerCase());
+  const dots = checkedDots.map((d) => clampedDot(d, limits.now, who, { ...known, caster: (id, name) => inDuel(id, name) || known.caster?.(id, name) === true }));
 
   let sickUntil = positive(r.sickUntil);
   // A sickness is as long as it was given: the length it came with (within what the setting allows), else the live one.
@@ -540,7 +547,7 @@ export function handoffStateOf(raw: unknown, limits: ArrivalLimits, who = "an ar
     walkIdleMs: Math.min(MAX_RESUME_CATCH_UP_MS, positive(r.walkIdleMs)),
     cutscene: arrivalScene(r.cutscene, deadState, limits.now, who),
     cutsceneChain: arrivalChain(r.cutsceneChain, deadState, who),
-    duel: duelRecordFrom(r.duel),
+    duel,
   };
 }
 
@@ -625,7 +632,7 @@ export function adminMoveOf(args: any, maps: ReadonlyArray<{ name: string; data?
   if (typeof args.admins !== "boolean") return "no admins flag";
   if (typeof args.map !== "string" || args.map.length === 0) return "no map";
   const map = args.map.replace(/\.json$/, "");
-  const known = maps.find((m) => m?.name === `${map}.json`);
+  const known = byMap(maps, map);
   if (!known) return `an unknown map ${JSON.stringify(map)}`;
   if (typeof args.x !== "number" || typeof args.y !== "number" || !Number.isFinite(args.x) || !Number.isFinite(args.y)) return "no point";
   const data = known.data;

@@ -145,18 +145,20 @@ export function survives(target: any, toHealth: number): number {
 /** The part of a hit others take for the player. */
 function sharedOut(target: any, amount: number, from: HitFrom | null): number {
   let out = 0;
+  // One whom a duel keeps out of this hit takes no part of it: it would be refused there, and be nobody's (duels.ts).
+  const mayTake = (other: any): boolean => !from || !duelShields(from.id, other.id);
   for (const { on, carried } of carriedBy(target, "share_damage")) {
     const part = (amount * Math.min(100, carried.value)) / 100;
     if (carried.more?.with === "linked") {
       // (the links themselves pass it on: aftermath.ts)
-      if (tiesOf(String(target.id), "link").length) out += part;
+      if (tiesOf(String(target.id), "link").some((t) => t.target.startsWith("c:") || !duelShields(target.id, t.target))) out += part;
     } else if (carried.more?.with === "party") {
-      const others = sharingWith(target, on.spell, carried.casterId), each = part / (others.length + 1);
+      const others = sharingWith(target, on.spell, carried.casterId).filter(mayTake), each = part / (others.length + 1);
       for (const other of others) passOn?.(other, each, from, on.spell);
       out += each * others.length;
     } else if (carried.more?.with === "caster") {
       const other = playerCache.get(carried.casterId);
-      if (!other || other.isDead || other.isGhost || String(other.id) === String(target.id) || String(other.location?.map) !== String(target.location?.map)) continue;
+      if (!other || other.isDead || other.isGhost || String(other.id) === String(target.id) || String(other.location?.map) !== String(target.location?.map) || !mayTake(other)) continue;
       passOn?.(other, part, from, on.spell);
       out += part;
       // (its last hit ends it once this one has landed)
@@ -167,6 +169,12 @@ function sharedOut(target: any, amount: number, from: HitFrom | null): number {
     }
   }
   return Math.min(amount, out);
+}
+
+/** The percent a player's Resilience takes off what other players do to them. */
+export function resilienceOf(target: any): number {
+  const has = Number(target.stats?.stat_resilience) || 0;
+  return has > 0 ? Math.min(setting("resilienceMaxPercent"), has / setting("resiliencePerPercent")) : 0;
 }
 
 /** Told what a shield gives back to who struck it; set by aftermath.ts. */
@@ -191,6 +199,7 @@ export function takeHit(target: any, amount: number, from: HitFrom | null = null
   const passed = !!from?.passed;
   if (from && !from.periodic && !passed && from.id !== String(target.id)) rememberAttacker(target, from.id);
   let worth = modifierFlag(target, "no_damage") && !from?.body ? 0 : amount * modifierFactor(target, "damage_taken") * (from?.crit ? modifierFactor(target, "crit_taken") : 1) * Math.max(0, 1 + whenPercent(target, "damage_taken", from) / 100) * (1 - Math.min(100, passed ? 0 : sheltered(target, from)) / 100) * byItself(target) * (1 - Math.min(100, weakened(target, from)) / 100);
+  if (!passed && worth > 0 && fromPlayer(target, from)) worth *= 1 - resilienceOf(target) / 100;
   const whole = worth;
   if (!passed && worth > 0) worth -= sharedOut(target, worth, from);
   let damage = Math.round(worth);
@@ -235,6 +244,9 @@ export function takeHit(target: any, amount: number, from: HitFrom | null = null
   if (whole > 0) onTaken?.(target, whole, from, toHealth);
   return { damage, absorbed, toHealth };
 }
+
+/** How much of a heal a player who missed `missing` health got: what goes past full health is not in it. */
+export const restoredOf = (healing: number, missing: number): number => Math.max(0, Math.min(healing, Math.round(missing)));
 
 /** Heals a player outside a heal spell (a drain, an answer to a hit, a share of damage over time). What it restored. */
 export function healPlayer(target: any, amount: number, caster: any, source: string): number {

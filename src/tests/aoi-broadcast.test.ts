@@ -14,9 +14,8 @@ const {
   broadcastToAOIAtPosition,
   broadcastToAOIBestEffortAtPosition,
   broadcastCastToAOI,
-  broadcastGroundPreviewToAOI,
-  clearGroundPreviewForAOI,
-  cleanupKickedSession,
+  showGroundPreview,
+  clearGroundPreview,
   getPlayersNearPoint,
 } = await import("../socket/aoi");
 
@@ -197,31 +196,17 @@ test("broadcastCastToAOI: the caster gets exactly one reliable copy and a closed
   expect(() => broadcastCastToAOI(null, PACKET)).not.toThrow();
 });
 
-test("ground preview: the despawn reaches the viewers who got the preview, even after they walked out", () => {
+test("ground preview: only the caster is told where their spell will land", () => {
   const caster = addPlayer("1", 1000, 1000);
-  const stayed = addPlayer("2", 1200, 1000);
-  const left = addPlayer("3", 1300, 1000);
-  makeSeen(stayed, caster);
-  makeSeen(left, caster);
+  const viewer = addPlayer("2", 1200, 1000);
+  makeSeen(viewer, caster);
 
-  broadcastGroundPreviewToAOI(caster, PACKET);
-  expect(got(left)).toEqual({ reliable: 0, datagrams: 1 });
+  showGroundPreview(caster, PACKET);
+  clearGroundPreview(caster, PACKET);
 
-  // `left` walks out of the caster's sight during the cast; `late` walks in.
-  aoiReverse.removeViewer(caster.id, left.id);
-  const late = addPlayer("4", 1400, 1000);
-  makeSeen(late, caster);
-
-  clearGroundPreviewForAOI(caster, PACKET);
-
-  expect(got(caster).reliable).toBe(2);   // preview + despawn, both reliable
-  expect(got(stayed)).toEqual({ reliable: 1, datagrams: 1 });
-  expect(got(left)).toEqual({ reliable: 1, datagrams: 1 });
-  expect(got(late)).toEqual({ reliable: 1, datagrams: 0 });
-
-  // The record is spent: a second clear only reaches the current audience.
-  clearGroundPreviewForAOI(caster, PACKET);
-  expect(got(left).reliable).toBe(1);
+  expect(got(caster)).toEqual({ reliable: 2, datagrams: 0 });
+  expect(got(viewer)).toEqual({ reliable: 0, datagrams: 0 });
+  expect(() => showGroundPreview({ id: "9" }, PACKET)).not.toThrow();
 });
 
 test("broadcastEffectsUpdate: the player and whoever sees them, not everyone on the map", async () => {
@@ -258,17 +243,4 @@ test("getPlayersNearPoint: null means players with no layer, undefined means eve
   expect(ids(getPlayersNearPoint(1000, 1000, map, 500, layered.aoi.layerId))).toEqual(["1"]);
   expect(ids(getPlayersNearPoint(1000, 1000, map, 500, undefined))).toEqual(["1", "2"]);
   expect(loose.aoi.layerId).not.toBeNull();
-});
-
-test("ground preview: a disconnecting caster's record is dropped", () => {
-  const caster = addPlayer("1", 1000, 1000);
-  const left = addPlayer("2", 1300, 1000);
-  makeSeen(left, caster);
-  broadcastGroundPreviewToAOI(caster, PACKET);
-  aoiReverse.removeViewer(caster.id, left.id);
-
-  cleanupKickedSession(caster);
-  clearGroundPreviewForAOI(caster, PACKET);
-
-  expect(got(left)).toEqual({ reliable: 0, datagrams: 1 });
 });

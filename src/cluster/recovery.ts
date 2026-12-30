@@ -50,21 +50,21 @@ export async function recoverLogin(playerData: any, deps: RecoveryDeps): Promise
     return null;
   }
   const stats = chosen.stats;
-  if (stats && (!positive(stats.max_health) || !positive(stats.max_stamina))) {
+  if (stats && (!positive(stats.max_health) || !positive(stats.max_mana))) {
     log.warn(`Login of ${username}: the snapshot has a maximum of 0 or less, so it is not used and the saved row is`);
     return null;
   }
   playerData.location = { map: chosen.map, position: { x: chosen.x, y: chosen.y, direction: chosen.direction } };
   const row = playerData.stats;
   const rowMaxHealth = Number(row?.max_health);
-  const rowMaxStamina = Number(row?.max_stamina);
+  const rowMaxMana = Number(row?.max_mana);
   // A row with no stats (or no maximums) has NaN here and keeps what it has.
-  if (stats && stats.health > 0 && positive(rowMaxHealth) && positive(rowMaxStamina)) {
-    // The row's maximums stay: they are never older than the snapshot's. Health and stamina are taken as they were: the
+  if (stats && stats.health > 0 && positive(rowMaxHealth) && positive(rowMaxMana)) {
+    // The row's maximums stay: they are never older than the snapshot's. Health and mana are taken as they were: the
     // maximums here are the level's alone, and gear adds to them, so a geared player at full health is above them. The
     // spawn holds both to the whole maximum, gear and sickness counted (receiver.ts, after synchronizeStats).
     row.health = floorAt0(stats.health);
-    row.stamina = floorAt0(stats.stamina);
+    row.mana = floorAt0(stats.mana);
   }
   log.info(`Login of ${username} plays from the snapshot of epoch ${chosen.epoch} at ${chosen.at}, newer than the last save at ${stamp!.savedAt}`);
   return chosen;

@@ -396,8 +396,8 @@ describe("who may be challenged", () => {
   const receiver = readFileSync(new URL("../socket/receiver.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const start = receiver.indexOf("export function duelRefusal(");
   const code = receiver.slice(start, receiver.indexOf("\n}\n", start) + 2).replace(/^export /, "");
-  const layers = new Map<string, string>();
-  const names = ["shownName", "isHeld", "isInDuel", "isTrading", "duelRadiusPx", "playerLayer"];
+  const layers = new Map<string, string>(), battles = new Map<string, string>();
+  const names = ["shownName", "isHeld", "isInDuel", "isTrading", "duelRadiusPx", "playerLayer", "matchIdOf"];
   const body = new Bun.Transpiler({ loader: "ts" }).transformSync(`export function make({ ${names.join(", ")} }: any) { ${code}\nreturn duelRefusal; }`);
   const duelRefusal: (asker: any, asked: any) => string | null = new Function(`"use strict";\n${body.replace(/^export /gm, "")}\nreturn make;`)()({
     shownName: (name: string) => name,
@@ -406,8 +406,21 @@ describe("who may be challenged", () => {
     isTrading: () => false,
     duelRadiusPx,
     playerLayer: (id: string) => layers.get(String(id)) ?? null,
+    matchIdOf: (name: string) => battles.get(name) ?? null,
   });
-  afterEach(() => layers.clear());
+  afterEach(() => {
+    layers.clear();
+    battles.clear();
+  });
+
+  test("nobody in a battleground, also when only one of the two is in it", () => {
+    const a = stand(100, 100), b = stand(140, 100);
+    battles.set(b.username, "match-1");
+    expect(duelRefusal(a, b)).toBe("Duels are not allowed in battlegrounds.");
+    expect(duelRefusal(b, a)).toBe("Duels are not allowed in battlegrounds.");
+    battles.set(a.username, "match-1");
+    expect(duelRefusal(a, b)).toBe("Duels are not allowed in battlegrounds.");
+  });
 
   test("two who stand together and do nothing else may duel", () => {
     const a = stand(100, 100), b = stand(140, 100);
@@ -492,6 +505,20 @@ describe("the layers of a map", () => {
     } finally {
       layerManager.updatePlayerBlock = realBlock;
       layerManager.movePlayerToLayer = realMove;
+    }
+  });
+
+  test("a duelist who comes to a full layer stays on it, where anyone else is given another", () => {
+    const realRoom = (layerManager as any).hasRoom;
+    const [first, a, other] = [stand(100, 100), stand(100, 100), stand(100, 100)];
+    try {
+      const layer = layerManager.assignPlayerToLayer(first.id, "fullmap", 100, 100);
+      (layerManager as any).hasRoom = () => false;
+      expect(layerManager.assignPlayerToLayer(a.id, "fullmap", 100, 100, layer, true)).toBe(layer);
+      expect(layerManager.assignPlayerToLayer(other.id, "fullmap", 100, 100, layer)).not.toBe(layer);
+    } finally {
+      (layerManager as any).hasRoom = realRoom;
+      for (const p of [first, a, other]) layerManager.removePlayerFromLayer(p.id);
     }
   });
 
@@ -757,6 +784,29 @@ describe("damage a duelist put off", () => {
   });
 });
 
+describe("damage somebody outside would take for a duelist", () => {
+  test("is not taken off the opponent's hit: nobody outside takes any of it", async () => {
+    const [a, b] = [stand(100, 100), stand(140, 100)], friend = stand(120, 100);
+    addCarried(b, "Step In", { type: "share_damage", value: 50, casterId: String(friend.id), harms: false, more: { with: "caster" }, seconds: 60 } as any, { icon: null, particles: null });
+    // Outside a duel the friend takes their half.
+    expect(takeHit(b, 40, { id: "creature:9" }).toHealth).toBe(20);
+    startDuel(a, b);
+    duelTick(afterCountdown());
+    expect(takeHit(b, 40, { id: String(a.id) }).toHealth).toBe(40);
+    // A creature's hit is still shared.
+    expect(takeHit(b, 40, { id: "creature:9" }).toHealth).toBe(20);
+  });
+});
+
+describe("two duelists of one party", () => {
+  test("a direct cast puts them in combat and breaks vanish, as between any two who fight", () => {
+    const combat = readFileSync(new URL("../socket/handlers/combat.ts", import.meta.url), "utf8");
+    expect(combat).toContain("const sideBySide = isInParty && !duelFoe;");
+    expect(combat).toContain("if (!sideBySide && !isSelf) {");
+    expect(combat).toContain("if (currentPlayer.isVanished && !isSelf && !sideBySide) {");
+  });
+});
+
 describe("a duelist who is taken away", () => {
   test("a summon by a player is refused while its target is in a duel", () => {
     const [a, b] = fighting();
@@ -797,6 +847,10 @@ describe("a duelist who is taken away", () => {
     expect(before(commands, 'case "TELEPORT"', "player.setLocation(")).toContain("cancelDuel(currentPlayer.id)");
     expect(before(commands, 'case "WARP"', "player.setLocation(")).toContain("cancelDuel(currentPlayer.id)");
     expect(before(editors, "const made = await requestCreateMap(request)", "player.setLocation(")).toContain("cancelDuel(currentPlayer.id)");
+    // /respawn, here and from another node, and going to a place from the Creature Editor or the Cutscene Editor.
+    expect(before(commands, "async function respawnPlayer(", "player.setLocationByUsername(")).toContain("cancelDuel(targetPlayer.id)");
+    expect(before(editors, 'if (result.kind === "goto" && result.goto) {', "placePlayer(")).toContain("cancelDuel(currentPlayer.id)");
+    expect(before(editors, "const gotoY = Number(goto?.y);", "placePlayer(")).toContain("cancelDuel(currentPlayer.id)");
   });
 
   test("there is nothing to call off for a player who is in no duel", () => {

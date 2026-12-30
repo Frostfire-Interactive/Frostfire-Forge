@@ -4,6 +4,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { calculateFileChecksum } from "../modules/checksums";
+import { byMap } from "../modules/lookup";
 import { receiverSource } from "./receiver-source";
 
 const receiver = receiverSource();
@@ -318,12 +319,13 @@ describe("a map changed under this node's players", () => {
   test("has its caches here forgotten and its players load it again", async () => {
     const done: any[] = [];
     const history = new Map([["m", []], ["x", []]]);
-    const take = withNames(["clearMapCache", "tiles", "forgetMapGeometry", "editorEditHistory", "mapPropertiesCache", "clusterMapAdded", "refreshPlayersOnMap", "log"], `${fnOf(receiver, "export async function takeInMapChange(").replace("export ", "")}\nreturn takeInMapChange;`)({
+    const take = withNames(["clearMapCache", "tiles", "forgetMapGeometry", "editorEditHistory", "mapPropertiesCache", "byMap", "clusterMapAdded", "refreshPlayersOnMap", "log"], `${fnOf(receiver, "export async function takeInMapChange(").replace("export ", "")}\nreturn takeInMapChange;`)({
       clearMapCache: (name: string) => done.push(["clearMapCache", name]),
       tiles: { forgetMap: (name: string) => done.push(["tiles", name]) },
       forgetMapGeometry: (name: string) => done.push(["geometry", name]),
       editorEditHistory: history,
       mapPropertiesCache: [{ name: "n.json", width: 10, height: 20, tileWidth: 32, tileHeight: 16 }],
+      byMap,
       clusterMapAdded: async (...args: any[]) => done.push(["cluster", ...args]),
       refreshPlayersOnMap: async (name: string) => done.push(["refresh", name]),
       log: quiet,

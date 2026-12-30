@@ -9,6 +9,7 @@ import particle from "../systems/particles";
 import worlds from "../systems/worlds";
 import questDefinitions from "../systems/quests/definitions";
 import { loadGameSettings } from "../systems/gamesettings/store";
+import { renameStaminaToMana } from "../systems/manacolumns";
 
 import assetCache from "../services/assetCache";
 import zlib from "zlib";
@@ -28,6 +29,9 @@ import mounts from "../systems/mounts";
 import { readTable as readCutsceneTable, type StoredCutscene } from "../systems/cutscenes";
 
 const assetLoadingStartTime = performance.now();
+
+// (before anything reads the columns)
+await renameStaminaToMana();
 
 const worldNow = performance.now();
 await assetCache.add("worlds", await worlds.list());

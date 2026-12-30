@@ -5,6 +5,14 @@ const MISS_MS = 60_000;
 
 const copy = <T>(value: T): T => (value === null || typeof value !== "object" ? value : structuredClone(value));
 
+/** `value` and all that is in it, no longer to be changed. */
+function frozen<T>(value: T): T {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value) || ArrayBuffer.isView(value)) return value;
+  Object.freeze(value);
+  for (const inner of value instanceof Map ? value.values() : Object.values(value)) frozen(inner);
+  return value;
+}
+
 interface Store {
   getRow(hash: string, key: string): Promise<any>;
   setRow(hash: string, key: string, value: any): Promise<void>;
@@ -94,6 +102,11 @@ export interface TableCache<T> {
   find(match: (row: T) => boolean): Promise<T | null>;
   /** Every row `match` accepts. Copies, of those rows only. */
   filter(match: (row: T) => boolean): Promise<T[]>;
+  /**
+   * What `make` makes of the rows, worked out once and given to everyone who asks until the rows change: no copy, so it
+   * is frozen, with all that is in it.
+   */
+  view<R>(make: (rows: readonly T[]) => R): () => Promise<R>;
   /** After writing the database: add `row`, in place of the row `same` accepts if there is one. */
   put(row: T, same: (row: T) => boolean): Promise<void>;
   /** After writing the database: take out every row `match` accepts. */
@@ -331,6 +344,15 @@ export function tableCache<T>(name: string, load: () => Promise<T[]>): TableCach
     async filter(match) {
       return copy((await rows()).filter(match));
     },
+    view(make) {
+      const made = new WeakMap<T[], { value: any }>();
+      return async () => {
+        const list = await rows();
+        let held = made.get(list);
+        if (!held) made.set(list, (held = { value: frozen(make(list)) }));
+        return held.value;
+      };
+    },
     async put(row, same) {
       if (!caching) return;
       await rows();
@@ -419,21 +441,30 @@ export async function refreshPlayer(username: string): Promise<void> {
       log.error(`The login gate of ${username} failed: ${error}`);
     }
   }
+  for (const forget of forgetting) forget(username);
   const read = await Promise.allSettled(playerCaches.map((cache) => cache.reload(username)));
   for (const result of read) {
     if (result.status === "rejected") log.error(`Rows of ${username} could not be read at login: ${result.reason}`);
   }
 }
 
+const forgetting: Array<(username: string | null) => void> = [];
+/** Calls `forget` before a player's rows are read at login and when they leave, and with null for everyone. */
+export function onForgetPlayer(forget: (username: string | null) => void): void {
+  forgetting.push(forget);
+}
+
 /** Disconnect: stop holding this player's rows. */
 export async function forgetPlayer(username: string): Promise<void> {
   if (!username) return;
+  for (const forget of forgetting) forget(username);
   await Promise.all(playerCaches.map((cache) => cache.drop(username)));
 }
 
 /** Empty every cache, so the next read of anything loads it again. For tests, which change what the database holds behind the caches. */
 export async function clearCaches(): Promise<void> {
   for (const reset of resets) reset();
+  for (const forget of forgetting) forget(null);
   await store.clear(names);
 }
 

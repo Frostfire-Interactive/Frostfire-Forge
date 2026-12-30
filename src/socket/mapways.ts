@@ -2,30 +2,26 @@ import { askPlayer, registerPlayerAction } from "../cluster/deliver";
 import { getWorldMap } from "../modules/worldmaps";
 import { hasName } from "../modules/names";
 import { templateOf } from "../systems/dungeons/copykey";
+import assetCache from "../services/assetCache";
 import { dungeonDefs } from "../systems/dungeons/definitions";
+import type { DungeonDef } from "../systems/dungeons/types";
 import { setting } from "../systems/gamesettings/store";
-import { partySpots, waysIn, type WayIn } from "../systems/mapways";
+import { partySpots, waysChanged, waysIn, waysVersion, type WayIn } from "../systems/mapways";
 import { packetManager } from "./packet_manager";
 import { inParty } from "./partystate";
 import { isInteriorMap, mapPropertiesCache, sendPacket, shownName } from "./receiver";
 
-/** How long the ways in are kept before they are read again (an admin may have moved a portal or a warp). */
-const WAYS_KEPT_MS = 5000;
-let kept: { at: number; ways: Promise<Map<string, WayIn>> } | null = null;
+/** The ways in as last read, of which dungeons. They are read again once a map or a dungeon was changed. */
+let kept: { dungeons: readonly DungeonDef[]; version: number; ways: Map<string, WayIn> } | null = null;
+assetCache.onChange?.("mapProperties", waysChanged);
 
 const outdoors = (map: string) => !!getWorldMap(map);
 
-async function readWays(): Promise<Map<string, WayIn>> {
-  const dungeons = new Map((await dungeonDefs.all()).map((def) => [def.id, def.map]));
-  return waysIn(mapPropertiesCache as any[], outdoors, (id) => dungeons.get(id) ?? null);
-}
-
-function wayList(): Promise<Map<string, WayIn>> {
-  const now = Date.now();
-  if (!kept || now - kept.at >= WAYS_KEPT_MS) {
-    const ways = readWays();
-    const made = (kept = { at: now, ways });
-    ways.catch(() => { if (kept === made) kept = null; });
+async function wayList(): Promise<Map<string, WayIn>> {
+  const dungeons = await dungeonDefs.all();
+  if (!kept || kept.dungeons !== dungeons || kept.version !== waysVersion()) {
+    const maps = new Map(dungeons.map((def) => [def.id, def.map]));
+    kept = { dungeons, version: waysVersion(), ways: waysIn(mapPropertiesCache as any[], outdoors, (id) => maps.get(id) ?? null) };
   }
   return kept.ways;
 }

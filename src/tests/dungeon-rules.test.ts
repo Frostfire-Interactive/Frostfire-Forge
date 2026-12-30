@@ -97,7 +97,7 @@ describe("decideEntry", () => {
     });
     test("a raid leader is the leader whatever the case", () => {
         const d = decideEntry({ username: "Ann", party: ["ann", "bob"], leader: "ann", def: raid, copies: [], lockout: fresh, now });
-        expect(d.kind).toBe("choose_size");
+        expect(d.kind).toBe("open");
     });
     test("newest of two copies with party members is chosen", () => {
         const a = copy({ key: "crypt~a", entered: ["bob"], openedAt: 1 });
@@ -135,14 +135,17 @@ describe("decideEntry", () => {
         expect(decideEntry({ username: "bob", party: ["ann", "bob"], leader: "ann", def: raid, copies: [], lockout: fresh, now }))
             .toEqual({ kind: "refuse", reason: "leader_must_open" });
     });
-    test("raid leader with two sizes gets choose_size; with size 10 and party 11 refuses limit 10", () => {
+    test("a party of 11 is too large for a raid at size 10, and is told there is a larger one; at 20 it goes in", () => {
         const party = Array.from({ length: 11 }, (_, i) => (i === 0 ? "ann" : `p${i}`));
-        expect(decideEntry({ username: "ann", party, leader: "ann", def: raid, copies: [], lockout: fresh, now }))
-            .toEqual({ kind: "choose_size", sizes: [10, 20] });
         expect(decideEntry({ username: "ann", party, leader: "ann", def: raid, copies: [], lockout: fresh, now, size: 10 }))
-            .toEqual({ kind: "refuse", reason: "party_too_big", limit: 10 });
+            .toEqual({ kind: "refuse", reason: "party_too_big", limit: 10, larger: true });
         expect(decideEntry({ username: "ann", party, leader: "ann", def: raid, copies: [], lockout: fresh, now, size: 20 }))
             .toEqual({ kind: "open", size: 20 });
+    });
+    test("a copy of another size or difficulty is not the one chosen", () => {
+        const small = copy({ size: 10, entered: ["ann"] }), solo = { username: "ann", party: [], leader: null, def: raid, copies: [small], lockout: fresh, now };
+        expect(decideEntry({ ...solo, size: 10, mode: "normal" })).toEqual({ kind: "rejoin", copy: small });
+        expect(decideEntry({ ...solo, size: 20, mode: "normal" })).toEqual({ kind: "open", size: 20 });
     });
     test("solo player opens a 5-player dungeon", () => {
         expect(decideEntry({ username: "ann", party: [], leader: null, def, copies: [], lockout: fresh, now }))
@@ -159,6 +162,7 @@ describe("refusalMessage", () => {
         expect(refusalMessage({ kind: "refuse", reason: "disabled" })).toBe("This dungeon is closed.");
         expect(refusalMessage({ kind: "refuse", reason: "copy_full" })).toBe("This dungeon is full.");
         expect(refusalMessage({ kind: "refuse", reason: "party_too_big", limit: 5 })).toBe("Your group is too large for this dungeon (limit 5).");
+        expect(refusalMessage({ kind: "refuse", reason: "party_too_big", limit: 10, larger: true })).toBe("Your group is too large for the raid size of 10. Your party leader can choose a larger one.");
         expect(refusalMessage({ kind: "refuse", reason: "leader_must_open" })).toBe("Your party leader must open this raid.");
     });
 });
@@ -184,6 +188,14 @@ describe("strandedPlayers", () => {
         expect(strandedPlayers([{ username: "ann", partyId: null }])).toEqual([]);
         expect(strandedPlayers([{ username: "ann", partyId: 1 }, { username: "bob", partyId: 2 }])).toEqual(["ann", "bob"]);
         expect(strandedPlayers([])).toEqual([]);
+    });
+
+    test("an admin who visits a copy stays, and does not make a player alone in it stranded", () => {
+        const admin = { username: "gm", partyId: null, admin: true };
+        expect(strandedPlayers([{ username: "ann", partyId: 1 }, { username: "bob", partyId: 1 }, admin])).toEqual([]);
+        expect(strandedPlayers([{ username: "ann", partyId: 1 }, { username: "bob", partyId: 1 }, { ...admin, partyId: 2 }])).toEqual([]);
+        expect(strandedPlayers([{ username: "ann", partyId: null }, admin])).toEqual([]);
+        expect(strandedPlayers([{ username: "ann", partyId: 1 }, { ...admin, partyId: 1 }, { username: "cy", partyId: null }])).toEqual(["cy"]);
     });
 });
 

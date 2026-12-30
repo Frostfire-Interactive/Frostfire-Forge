@@ -74,7 +74,7 @@ test("the copy's collision is read before any fetch of run lengths, which a worl
 
 test("the creatures of a copy of a world find their way on the world's collision", () => {
   const source = fs.readFileSync(path.join(import.meta.dir, "..", "socket", "dungeons.ts"), "utf8");
-  const open = source.slice(source.indexOf("export async function openCopyHere("), source.indexOf("await clusterPinMap(key,"));
+  const open = source.slice(source.indexOf("export async function openMapCopy("), source.indexOf("await clusterPinMap(key,"));
   expect(open).toContain("const world = getWorldMap(key);");
   expect(open).toContain("creatures.navGrids.useBits(key, world.collision, world.width, world.height, world.tileWidth, world.tileHeight)");
 });

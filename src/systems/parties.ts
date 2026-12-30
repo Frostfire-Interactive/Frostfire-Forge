@@ -1,16 +1,16 @@
 import query from "../controllers/sqldatabase";
 import log from "../modules/logger";
-import { tableCache, dropRows } from "../services/datacache";
+import { tableCache, dropRows, turns } from "../services/datacache";
 import { characterIdOf, needCharacterId } from "./characterids";
 import { afterLeaving, joinOutcome } from "./partyrules";
 import { hasName } from "../modules/names";
 
 /** A party as the table has it: `members` is the comma-separated list, the leader first. */
-type PartyRow = { id: number; leader: string; members: string | null; raid: boolean };
+type PartyRow = { id: number; leader: string; members: string | null; raid: boolean; choice?: string | null };
 
 const rows = tableCache<PartyRow>("parties", async () => {
-    const result = await query("SELECT id, leader, members, raid FROM parties", []) as any[];
-    return (result || []).map((row: any) => ({ id: row.id, leader: row.leader, members: row.members, raid: !!Number(row.raid) }));
+    const result = await query("SELECT id, leader, members, raid, dungeon_choice FROM parties", []) as any[];
+    return (result || []).map((row: any) => ({ id: row.id, leader: row.leader, members: row.members, raid: !!Number(row.raid), choice: row.dungeon_choice ?? null }));
 });
 
 const lower = (value: string | null) => String(value ?? "").toLowerCase();
@@ -41,8 +41,10 @@ async function change(partyId: number, changed: Partial<PartyRow>): Promise<void
 /** The rows a write changed: Bun reports `affectedRows` on MySQL and `count` elsewhere. */
 const changedRows = (result: any): number => (typeof result?.affectedRows === "number" ? result.affectedRows : Number(result?.count ?? 0));
 
-/** How often a join is tried again after another join or leave changed the list first. */
-const ADD_ATTEMPTS = 3;
+/** How often a join or leave is tried again after another node changed the list first. */
+const LIST_ATTEMPTS = 5;
+/** Joins and leaves of one party on this node come one after another: a whole raid may leave at the same moment. */
+const inTurn = turns();
 
 async function writing<T>(accounts: Array<string | null | undefined>, write: () => Promise<T>): Promise<T> {
     try {
@@ -54,6 +56,92 @@ async function writing<T>(accounts: Array<string | null | undefined>, write: () 
         for (const username of new Set(accounts)) {
             if (username) await dropRows("accounts", username);
         }
+    }
+}
+
+/** Puts a player on a party's list. The list is written only if it is still the one read: two joining at once, on any node, cannot drop each other or pass the cap together. */
+async function putOn(username: string, partyId: number): Promise<string[]> {
+    try {
+        const existingParty = await parties.exists(username);
+        if (existingParty) return [];
+
+        const joiningId = await needCharacterId(username);
+        for (let attempt = 0; attempt < LIST_ATTEMPTS; attempt++) {
+            const party = await rows.find(byId(partyId));
+            const members = listed(party?.members ?? null);
+            if (!party || members.length === 0) return [];
+
+            if (joinOutcome(members.length, !!party.raid) !== "join") return [];
+
+            if (hasName(members, username)) return [];
+
+            const updatedMembers = [...members, username].join(", ");
+            const written = await writing([], () => query("UPDATE parties SET members = ? WHERE id = ? AND members = ?", [updatedMembers, partyId, party.members]));
+            if (changedRows(written) === 0) {
+                // Changed since it was read: read it again and decide again.
+                await rows.reload();
+                continue;
+            }
+            await change(partyId, { members: updatedMembers });
+            await writing([username], () => query("UPDATE characters SET party_id = ? WHERE id = ?", [partyId, joiningId]));
+            return updatedMembers.split(", ").map((member: string) => member.trim());
+        }
+        return [];
+    } catch (error) {
+        log.error(`Error adding user to party: ${error}`);
+        return [];
+    }
+}
+
+/** Takes a player off their party's list. As a join, it writes only over the list it read: those who leave at the same moment are not put back by one another. */
+async function takeOff(username: string): Promise<string[] | boolean> {
+    try {
+        let party = await partyOf(username);
+        if (!party) return [];
+        const partyId = Number(party.id);
+
+        const leavingId = await needCharacterId(username);
+        await writing([username], () => query("UPDATE characters SET party_id = NULL WHERE id = ?", [leavingId]));
+
+        for (let attempt = 0; attempt < LIST_ATTEMPTS; attempt++) {
+            if (attempt > 0) {
+                // Changed since it was read: read it again and decide again.
+                await rows.reload();
+                party = await rows.find(byId(partyId));
+                if (!party || !hasName(listed(party.members), username)) return listed(party?.members ?? null);
+            }
+            const members = listed(party!.members), leader = party!.leader;
+
+            // In any case, as the account above was matched: the name must leave the list for the player to have left the party.
+            const after = afterLeaving(members, leader ?? "", username);
+            const memberArray = after.kind === "stay" ? after.members : members.filter((member: string) => lower(member) !== lower(username));
+            const updatedMembers = memberArray.join(", ");
+            let written: unknown;
+            let changed: Partial<PartyRow> = { members: updatedMembers };
+            if (after.kind === "stay" && lower(after.leader) !== lower(leader)) {
+                // The leader left: the next member leads, in the same write as the list.
+                const leaderId = await characterIdOf(after.leader);
+                written = await writing([], () => query("UPDATE parties SET leader = ?, leader_id = ?, members = ? WHERE id = ? AND members = ?", [after.leader, leaderId, updatedMembers, partyId, party!.members]));
+                changed = { leader: after.leader, members: updatedMembers };
+            } else {
+                written = await writing([], () => query("UPDATE parties SET members = ? WHERE id = ? AND members = ?", [updatedMembers, partyId, party!.members]));
+            }
+            if (changedRows(written) === 0) continue;
+            await change(partyId, changed);
+
+            // One player alone is no party.
+            if (after.kind === "disband") {
+                await parties.delete(partyId);
+                return true;
+            }
+
+            return memberArray;
+        }
+        log.error(`${username} could not be taken off the list of party ${partyId}: it kept changing`);
+        return [];
+    } catch (error) {
+        log.error(`Error removing user from party: ${error}`);
+        return [];
     }
 }
 
@@ -116,6 +204,14 @@ const parties = {
         await writing([], () => query("UPDATE parties SET raid = 1 WHERE id = ?", [partyId]));
         await change(partyId, { raid: true });
     },
+    /** The difficulty and raid size the party goes in with, as kept (systems/dungeons/choice.ts); null before there is one. */
+    async getDungeonChoice(partyId: number): Promise<string | null> {
+        return (await rows.find(byId(partyId)))?.choice ?? null;
+    },
+    async setDungeonChoice(partyId: number, choice: string): Promise<void> {
+        await writing([], () => query("UPDATE parties SET dungeon_choice = ? WHERE id = ?", [choice, partyId]));
+        await change(partyId, { choice });
+    },
     async getPartyLeader(partyId: number): Promise<string | null> {
         if (!partyId) return null;
         try {
@@ -134,76 +230,12 @@ const parties = {
     },
     async add(username: string, partyId: number): Promise<string[]> {
         if (!username) return [];
-        try {
-
-            const existingParty = await this.exists(username);
-            if (existingParty) return [];
-
-            const joiningId = await needCharacterId(username);
-            // The list is written only if it is still the one read: two joining at once, on any node, cannot drop each other or pass the cap together.
-            for (let attempt = 0; attempt < ADD_ATTEMPTS; attempt++) {
-                const party = await rows.find(byId(partyId));
-                const members = listed(party?.members ?? null);
-                if (!party || members.length === 0) return [];
-
-                if (joinOutcome(members.length, !!party.raid) !== "join") return [];
-
-                if (hasName(members, username)) return [];
-
-                const updatedMembers = [...members, username].join(", ");
-                const written = await writing([], () => query("UPDATE parties SET members = ? WHERE id = ? AND members = ?", [updatedMembers, partyId, party.members]));
-                if (changedRows(written) === 0) {
-                    // Changed since it was read: read it again and decide again.
-                    await rows.reload();
-                    continue;
-                }
-                await change(partyId, { members: updatedMembers });
-                await writing([username], () => query("UPDATE characters SET party_id = ? WHERE id = ?", [partyId, joiningId]));
-                return updatedMembers.split(", ").map((member: string) => member.trim());
-            }
-            return [];
-        } catch (error) {
-            log.error(`Error adding user to party: ${error}`);
-            return [];
-        }
+        return inTurn(partyId, () => putOn(username, partyId));
     },
     async remove(username: string): Promise<string[] | boolean> {
         if (!username) return [];
-        try {
-            const partyId = await this.getPartyId(username);
-            if (!partyId) return [];
-
-            const leader = await this.getPartyLeader(partyId);
-            const leavingId = await needCharacterId(username);
-            await writing([username], () => query("UPDATE characters SET party_id = NULL WHERE id = ?", [leavingId]));
-
-            const members = await this.getPartyMembers(partyId);
-
-            // In any case, as the account above was matched: the name must leave the list for the player to have left the party.
-            const after = afterLeaving(members, leader ?? "", username);
-            const memberArray = after.kind === "stay" ? after.members : members.filter((member: string) => lower(member) !== lower(username));
-            const updatedMembers = memberArray.join(", ");
-            if (after.kind === "stay" && lower(after.leader) !== lower(leader)) {
-                // The leader left: the next member leads, in the same write as the list.
-                const leaderId = await characterIdOf(after.leader);
-                await writing([], () => query("UPDATE parties SET leader = ?, leader_id = ?, members = ? WHERE id = ?", [after.leader, leaderId, updatedMembers, partyId]));
-                await change(partyId, { leader: after.leader, members: updatedMembers });
-            } else {
-                await writing([], () => query("UPDATE parties SET members = ? WHERE id = ?", [updatedMembers, partyId]));
-                await change(partyId, { members: updatedMembers });
-            }
-
-            // One player alone is no party.
-            if (after.kind === "disband") {
-                await this.delete(partyId);
-                return true;
-            }
-
-            return memberArray;
-        } catch (error) {
-            log.error(`Error removing user from party: ${error}`);
-            return [];
-        }
+        const partyId = await this.getPartyId(username);
+        return partyId ? inTurn(partyId, () => takeOff(username)) : [];
     },
     async delete(partyId: number): Promise<boolean> {
         if (!partyId) return false;
@@ -254,11 +286,13 @@ const parties = {
             const partyId = await this.getPartyId(username);
             if (!partyId) return false;
 
-            const isLeader = await this.isPartyLeader(username);
-            // The leader leaving a party of two ends it outright; with more, remove hands the lead on.
-            if (isLeader && afterLeaving(await this.getPartyMembers(partyId), username, username).kind === "disband") return await this.delete(partyId);
+            return await inTurn(partyId, async () => {
+                const isLeader = await this.isPartyLeader(username);
+                // The leader leaving a party of two ends it outright; with more, takeOff hands the lead on.
+                if (isLeader && afterLeaving(await this.getPartyMembers(partyId), username, username).kind === "disband") return await this.delete(partyId);
 
-            return await this.remove(username);
+                return await takeOff(username);
+            });
         } catch (error) {
             log.error(`Error leaving party: ${error}`);
             return false;

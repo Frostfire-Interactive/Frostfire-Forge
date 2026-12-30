@@ -312,7 +312,7 @@ describe("portal colours", () => {
   });
 });
 
-test("the server's answer to a dungeon editor save carries the saved dungeon's id", async () => {
+test("the server's answer to an instance editor save carries the saved dungeon's id", async () => {
   const source = await Bun.file(new URL("../socket/handlers/editors.ts", import.meta.url)).text();
   const start = source.indexOf('case "DUNGEON_EDITOR_SAVE":');
   const body = source.slice(start, source.indexOf("break;\n      }", start));

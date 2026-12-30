@@ -1,5 +1,7 @@
+import type { Side } from "../battlegrounds/types";
 import type { BodyState, BodyUse } from "../activities/bodies";
 import type { AbilityState } from "./abilities";
+import type { DungeonMode, GearReset } from "../dungeons/modes";
 import type { AuraPayload, CreatureAuras } from "./auras";
 import type { ThreatTable } from "./threat";
 
@@ -50,6 +52,9 @@ export interface CreatureTemplate {
   regen_ooc: boolean;
   xp_mult: number;
   loot_table_id: number | null;
+  /** What it drops instead in the harder dungeon modes; null: what the mode below drops. */
+  heroic_loot_table_id: number | null;
+  mythic_loot_table_id: number | null;
   gold_min: number;
   gold_max: number;
   sprite_type: CreatureSpriteType;
@@ -76,6 +81,8 @@ export interface CreatureAbility {
   id: number;
   template_id: number;
   spell_id: number;
+  /** The dungeon mode from which on it is used; "normal" everywhere. */
+  min_mode: DungeonMode;
   trigger: string;
   trigger_value: number;
   initial_cd_min_ms: number;
@@ -108,6 +115,16 @@ export interface CreatureAbility {
   area_tick_pct: number;
   /** Shown to the players near while it is cast. */
   warning: string;
+  /** A phase of the fight, in percent of the creature's health: it is used at or below `health_from` and above `health_to`. 100 and 0 are the whole fight. */
+  health_from: number;
+  health_to: number;
+  /** The creatures it calls into the fight, and how many. They leave with the one who called them, and nobody gets anything for them. */
+  summon_template_id: number | null;
+  summon_count: number;
+  /** The health they come with, in percent of what such a creature has. */
+  summon_health_pct?: number;
+  /** From its use to the end of the fight the creature deals this much of its damage, in percent. 100 changes nothing. */
+  rage_pct: number;
 }
 
 export type AreaShape = "circle" | "ring" | "cone" | "line" | "sight" | "share";
@@ -229,8 +246,24 @@ export interface CreatureInstance {
   mirrorBody?: BodyState | null;
   /** A handoff of this creature to another node is in progress (cluster/creaturehandoff.ts): no second one starts. */
   handoff?: boolean;
-  /** A dungeon copy's scaling of this creature's spell damage; 1 when absent. */
+  /** A dungeon copy's scaling of what this creature's swings deal, and its spells when `spellMult` is absent; 1 when absent. */
   damageMult?: number;
+  /** A harder dungeon mode's own scaling: of spells, of the share of health marked attacks take, and of the waits between abilities. */
+  spellMult?: number;
+  mechanicMult?: number;
+  cooldownMult?: number;
+  /** The same for the money of a boss. */
+  moneyMult?: number;
+  /** The mode of the dungeon copy it is in; normal when absent. */
+  mode?: DungeonMode;
+  /** How often one character gets gear from it. */
+  gearReset?: GearReset;
+  /** From an ability's use to the end of the fight: what all it deals is multiplied by. */
+  rage?: number;
+  /** The creature that called it into its fight. */
+  calledBy?: number;
+  /** The side of a battleground it fights for: that side's players are no foes to it, and nobody gets anything for it. */
+  side?: Side;
   /** The player it fights for (minions.ts): it is no spawned creature, and nobody gets anything for it. */
   owner?: string;
   minion?: MinionState;
@@ -286,6 +319,8 @@ export interface CreatureCast {
   startedAt: number;
   endsAt: number;
   interruptible: boolean;
+  /** Shown to the players near, for an ability without an area. */
+  warning?: string;
   /** The ground it marks, for an ability with an area. */
   area?: { area: AbilityArea; marks: AreaMark[]; warning: string };
 }
@@ -331,6 +366,8 @@ export interface CreatureMoveState {
 
 export interface CreatureSnapshot {
   id: number;
+  /** The side of a battleground it fights for. */
+  side?: Side;
   templateId: number;
   name: string;
   subname: string | null;

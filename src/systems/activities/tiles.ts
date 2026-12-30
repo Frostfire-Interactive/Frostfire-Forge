@@ -1,6 +1,7 @@
 // The tiles activities are done on, as the map editor's Activities tab marks them: which activity a tile is for, the rule
 // set it goes by, and whether a zone around it decides instead. Found here under a point of a map, for whoever clicks it.
 import query, { transaction } from "../../controllers/sqldatabase";
+import { byMap } from "../../modules/lookup";
 import { serverFetch } from "../../modules/https_servers";
 import log from "../../modules/logger";
 import { getWorldMap, type WorldMap } from "../../modules/worldmaps";
@@ -128,7 +129,7 @@ export function forgetMap(mapName: string): void {
 /** The Tiled data of a map that is no world. */
 async function flatMap(name: string): Promise<any | null> {
   const maps = ((await assetCache.get("maps")) || []) as any[];
-  return maps.find((m: any) => m?.name === `${name}.json`)?.data ?? null;
+  return byMap(maps, name)?.data ?? null;
 }
 
 const onMap = (x: number, y: number): boolean => Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0;

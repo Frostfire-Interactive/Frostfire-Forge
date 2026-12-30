@@ -3,21 +3,15 @@ import { bareName as bare, isCopyKey } from "./copykey";
 import type { EntryRequest, EntryResult } from "./entry";
 import { closeDue, dueStranded, loginPlacement, portalEntered, strandedPlayers, strandedSince } from "./rules";
 import type { CopyRecord, DungeonPortalObject, DungeonSize, PortalSpot } from "./types";
+import type { DungeonMode } from "./modes";
 import { warpCooldownNotice } from "../warpcooldown";
 import { teleportDestination } from "./peek";
 import { ARRIVAL_FACING, arrivalSpot } from "../portalpairs";
 import { hasName, sameName } from "../../modules/names";
 
-export const SIZE_CHOICE_MS = 60_000;
-export const SIZE_CHOICE_REACH = 64;
-
-export interface PortalArea { position: { x: number; y: number }; size: { width: number; height: number } }
-
-export interface PendingChoice { dungeonId: number; sizes: DungeonSize[]; authorization: string; portal: PortalSpot; area: PortalArea; until: number }
-
 export interface PortalPlayer {
     username: string; isDead?: boolean; isGhost?: boolean; combat?: boolean;
-    _portalBusy?: boolean; _dungeonChoice?: PendingChoice;
+    _portalBusy?: boolean;
     location?: { map?: string; position?: { x: number; y: number } };
 }
 
@@ -27,15 +21,15 @@ export interface PortalDeps {
     setPortal(username: string, spot: PortalSpot): Promise<void>;
     entrance(copy: CopyRecord): Promise<{ x: number; y: number }>;
     moveInto(player: PortalPlayer, key: string, at: { x: number; y: number }): Promise<boolean>;
+    /** Undefined when the group finder did not make the player's group for this dungeon; the difficulty and size when it made it for those. */
+    madeFor?(player: PortalPlayer, dungeonId: number): Promise<{ mode?: DungeonMode; size?: DungeonSize } | undefined>;
+    /** The difficulty and size that the player, or their party's leader, chose, as this dungeon has them; undefined when it is gone. */
+    chosen(player: PortalPlayer, dungeonId: number): Promise<{ mode: DungeonMode; size: DungeonSize } | undefined>;
     /** Moves a player through a teleport portal, as a warp does (same map, another map, or another node). False when it failed. */
     teleport(player: PortalPlayer, spot: PortalSpot): Promise<boolean>;
     sendOut(player: PortalPlayer): Promise<void>;
     stop(player: PortalPlayer): Promise<void>;
-    offerSizes(player: PortalPlayer, offer: { dungeonId: number; name: string; sizes: DungeonSize[]; authorization: string; expiresInMs: number }): void;
-    dungeonName(id: number): Promise<string>;
     notify(player: PortalPlayer, message: string): void;
-    authorization(): string;
-    now(): number;
     /** The warp cooldown left (ms), and its start and end (systems/warpcooldown.ts). */
     warpCooldownLeft(username: string): number;
     startWarpCooldown(username: string): void;
@@ -111,7 +105,7 @@ export async function portalStep(deps: PortalDeps, p: PortalPlayer, map: string,
                 return true;
             });
         }
-        return await portalEntry(deps, p, portal.dungeonId!, arrivalSpot(map, portal), undefined, portal);
+        return await portalEntry(deps, p, portal.dungeonId!, arrivalSpot(map, portal));
     } catch (error) {
         return portalFailed(deps, p, error);
     } finally {
@@ -119,20 +113,13 @@ export async function portalStep(deps: PortalDeps, p: PortalPlayer, map: string,
     }
 }
 
-export async function portalEntry(deps: PortalDeps, p: PortalPlayer, dungeonId: number, spot: PortalSpot, size?: DungeonSize, area?: PortalArea): Promise<boolean> {
-    const { party, leader } = await deps.partyOf(p);
-    const result = await deps.enter({ username: p.username, party, leader, dungeonId, size });
+export async function portalEntry(deps: PortalDeps, p: PortalPlayer, dungeonId: number, spot: PortalSpot): Promise<boolean> {
+    const { party, leader } = await deps.partyOf(p), made = await deps.madeFor?.(p, dungeonId), { size, mode } = made?.mode ? made : await deps.chosen(p, dungeonId) ?? {};
+    const result = await deps.enter({ username: p.username, party, leader, dungeonId, size, mode, made: !!made });
     switch (result.kind) {
         case "enter": {
             await deps.setPortal(p.username, spot);
             return warpWithCooldown(deps, p, async () => deps.moveInto(p, result.copy.key, await deps.entrance(result.copy)));
-        }
-        case "choose_size": {
-            const authorization = deps.authorization();
-            const at = area ?? { position: { x: spot.x, y: spot.y }, size: { width: 0, height: 0 } };
-            p._dungeonChoice = { dungeonId, sizes: result.sizes, authorization, portal: spot, area: at, until: deps.now() + SIZE_CHOICE_MS };
-            deps.offerSizes(p, { dungeonId, name: await deps.dungeonName(dungeonId), sizes: result.sizes, authorization, expiresInMs: SIZE_CHOICE_MS });
-            return false;
         }
         case "refuse":
             deps.notify(p, result.message);
@@ -140,30 +127,29 @@ export async function portalEntry(deps: PortalDeps, p: PortalPlayer, dungeonId: 
     }
 }
 
-const atPortal = (p: PortalPlayer, choice: PendingChoice): boolean => {
-    const pos = p.location?.position;
-    if (bare(p.location?.map ?? "") !== choice.portal.map || !pos) return false;
-    const { position, size } = choice.area;
-    const dx = Math.max(position.x - pos.x, 0, pos.x - (position.x + size.width));
-    const dy = Math.max(position.y - pos.y, 0, pos.y - (position.y + size.height));
-    return dx <= SIZE_CHOICE_REACH && dy <= SIZE_CHOICE_REACH;
+export const LFG_REFUSALS = {
+    dead: "You cannot enter while dead. Open the Group Finder to enter later.",
+    combat: "You cannot enter while in combat. Open the Group Finder to enter later.",
+    battle: "You cannot enter during a battle. Open the Group Finder to enter later.",
 };
 
-/** A DUNGEON_SIZE_PICK: enters with the size when it answers the pending choice and the player is still at its portal. */
-export async function pickSize(deps: PortalDeps, p: PortalPlayer, data: { authorization?: unknown; size?: unknown } | null | undefined): Promise<boolean> {
-    const choice = p._dungeonChoice;
-    if (!choice || deps.now() >= choice.until) {
-        p._dungeonChoice = undefined;
+/**
+ * Takes a player into their group's instance from wherever they are. The way out leads back there; one who is in another
+ * dungeon comes back to its door. `inside`: they are in an instance of this dungeon already. True when they were moved.
+ */
+export async function enterFrom(deps: PortalDeps & { outside(username: string): Promise<PortalSpot> }, p: PortalPlayer, dungeonId: number, at: { inside: boolean; battle: boolean }): Promise<boolean> {
+    if (at.inside || p._portalBusy) return false;
+    const no = p.isDead || p.isGhost ? LFG_REFUSALS.dead : p.combat ? LFG_REFUSALS.combat : at.battle ? LFG_REFUSALS.battle : null;
+    if (no) {
+        deps.notify(p, no);
         return false;
     }
-    const size = Number(data?.size) as DungeonSize;
-    if (typeof data?.authorization !== "string" || data.authorization !== choice.authorization || !choice.sizes.includes(size)) return false;
-    p._dungeonChoice = undefined;
-    if (!mayUsePortal(p)) return refusePortal(deps, p);
-    if (p._portalBusy || !atPortal(p, choice) || waitingToWarp(deps, p)) return false;
     p._portalBusy = true;
     try {
-        return await portalEntry(deps, p, choice.dungeonId, choice.portal, size);
+        await deps.stop(p);
+        const map = String(p.location?.map ?? ""), pos = p.location?.position;
+        const spot = isCopyKey(map) || !pos ? await deps.outside(p.username) : { map: bare(map), x: Math.round(Number(pos.x)), y: Math.round(Number(pos.y)) };
+        return await portalEntry(deps, p, dungeonId, spot);
     } catch (error) {
         return portalFailed(deps, p, error);
     } finally {
@@ -203,7 +189,7 @@ export async function leaveCopy(deps: LeaveDeps, p: LeavingPlayer): Promise<void
     await deps.place(p, spot.map, spot.x, spot.y);
 }
 
-export interface TickInside { player: unknown; username: string; partyId: number | null; down?: boolean }
+export interface TickInside { player: unknown; username: string; partyId: number | null; down?: boolean; admin?: boolean }
 
 export interface TickDeps {
     book: CopyBook;
@@ -240,6 +226,7 @@ export async function dungeonTick(deps: TickDeps, since: Map<string, number>): P
             await deps.book.remove(copy.key);
             continue;
         }
+        if (copy.battle) continue;
         const inside = deps.inside(copy.key);
         if (inside.length > 0 && copy.emptySince !== null) await patch(deps.book, copy, { emptySince: null });
         if (inside.length === 0 && copy.emptySince === null) await patch(deps.book, copy, { emptySince: now });
@@ -269,15 +256,22 @@ export interface ClearDeps {
     dropChests(key: string): void;
     /** Opens the copy's ways out that wait for it to be cleared. */
     openWaysOut(key: string): Promise<void>;
+    /** Where the dead come back once this boss has fallen; null leaves it where it was. */
+    respawn?(): Promise<{ x: number; y: number } | null>;
 }
 
 /** Copies whose clear check is running on this node, so two boss deaths at once clear it once. */
 const clearing = new Set<string>();
 
-/** A creature died: when it was the last living boss of a copy that has bosses, the copy is cleared. */
+/** A creature died. A boss of a copy moves the place where the dead come back; the last one living clears the copy, when it has bosses. */
 export async function copyKilled(deps: ClearDeps, map: string, rank: string | undefined): Promise<boolean> {
     if (!isCopyKey(map) || rank !== "boss") return false;
     const key = bare(map);
+    const fallen = await deps.respawn?.().catch(() => null);
+    if (fallen) {
+        const open = await deps.book.get(key);
+        if (open) await patch(deps.book, open, { respawn: fallen });
+    }
     if (clearing.has(key)) return false;
     clearing.add(key);
     try {

@@ -303,7 +303,7 @@ export const castSecondsOf = (player: any, seconds: unknown, now: number = Date.
 export function addModifiersTo(stats: any, player: any, now: number = Date.now()): void {
   const by = (stat: string) => modifierFactor(player, stat, now);
   if (by("health") !== 1) stats.total_max_health = Math.max(1, Math.round(stats.total_max_health * by("health")));
-  if (by("stamina") !== 1) stats.total_max_stamina = Math.max(1, Math.round(stats.total_max_stamina * by("stamina")));
+  if (by("mana") !== 1) stats.total_max_mana = Math.max(1, Math.round(stats.total_max_mana * by("mana")));
   for (const stat of ["critical_chance", "critical_damage"]) {
     const points = modifierPercent(player, stat, now);
     if (points !== 0) stats[`stat_${stat}`] = Math.max(0, (stats[`stat_${stat}`] || 0) + points);

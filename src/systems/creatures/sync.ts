@@ -51,6 +51,7 @@ export function toSnapshot(instance: CreatureInstance, template: CreatureTemplat
     sprite: template.sprite,
     spriteLayers: null,
     scale: template.scale,
+    ...(instance.side === undefined ? {} : { side: instance.side }),
   };
 }
 

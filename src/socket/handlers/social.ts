@@ -54,10 +54,28 @@ async function offerRaidConvert(joiner: any, leaderUsername: string, partyId: nu
   }, RAID_CONVERT_MS);
 }
 
+/** Asks a player into the party of another, who leads it or has none yet; tells them what stands in the way. */
+export async function inviteToParty(from: any, username: string): Promise<void> {
+  const tell = (message: string) => sendPacket(from.wt, packetManager.notify({ message }));
+  if (username.toLowerCase() === String(from.username).toLowerCase()) return;
+  const partyId = await parties.getPartyId(from.username);
+  if (partyId) {
+    if (!(await parties.isPartyLeader(from.username))) return tell("You are not the party leader");
+    if (!canInvite((await parties.getPartyMembers(partyId)).length)) return tell("Your party is full.");
+  }
+  if (await parties.getPartyId(username) || await parties.isPartyLeader(username)) return tell(`${capital(username)} is already in a party`);
+  const sent = await offerInvitation(from, username, {
+    action: "INVITE_PARTY", message: `${capital(from.username)} wants to invite you to their party`, originator: from.id.toString(), authorization: randomBytes(16).toString(),
+  });
+  if (!sent) return tell(`${capital(username)} is not online`);
+  tell(`Invitation sent to ${capital(username)}`);
+  listener.emit(Events.PARTY_INVITE, { inviterUsername: from.username, invitedUsername: username });
+}
+
 /** The joiner is in the party (at the leader's word): everyone is shown the new list, and the layers and vanished members are brought in sync. */
-async function announceJoin(joinerName: string, leaderName: string, partyId: number, members: string[], joinerHere?: any): Promise<void> {
+export async function announceJoin(joinerName: string, leaderName: string | null, partyId: number, members: string[], joinerHere?: any): Promise<void> {
   const view = { leader: await parties.getPartyLeader(partyId), raid: await parties.isRaid(partyId) };
-  await deliverToPlayer(leaderName, packetManager.notify({ message: `${capital(joinerName)} has joined your party` }));
+  if (leaderName) await deliverToPlayer(leaderName, packetManager.notify({ message: `${capital(joinerName)} has joined your party` }));
   for (const member of members) {
     await runOnPlayer(member, "party-update", { members, notice: null, ...view });
   }
@@ -647,7 +665,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
         if (subscriptionLocked(wt, currentPlayer, "party")) return;
 
-        if (invitedUser.isGuest) {
+        if (invitedUser?.isGuest) {
           sendPacket(
             wt,
             packetManager.notify({
@@ -659,88 +677,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           return;
         }
 
-        const partyId = await parties.getPartyId(currentPlayer.username);
-        if (partyId) {
-
-          const isLeader = await parties.isPartyLeader(currentPlayer.username);
-          if (!isLeader) {
-            sendPacket(
-              wt,
-              packetManager.notify({ message: "You are not the party leader" })
-            );
-            return;
-          }
-          if (!canInvite((await parties.getPartyMembers(partyId)).length)) {
-            sendPacket(wt, packetManager.notify({ message: "Your party is full." }));
-            return;
-          }
-        }
-
-        const invitedUserPartyId = await parties.getPartyId(
-          invitedUserUsername
-        );
-
-        if (invitedUserPartyId) {
-          sendPacket(
-            wt,
-            packetManager.notify({
-              message: `${invitedUserUsername.charAt(0).toUpperCase() +
-                invitedUserUsername.slice(1)
-                } is already in a party`,
-            })
-          );
-          return;
-        }
-
-        const invitedUserLeader = await parties.isPartyLeader(
-          invitedUserUsername
-        );
-        if (invitedUserLeader) {
-          sendPacket(
-            wt,
-            packetManager.notify({
-              message: `${invitedUserUsername.charAt(0).toUpperCase() +
-                invitedUserUsername.slice(1)
-                } is already in a party`,
-            })
-          );
-          return;
-        }
-
-        const player_username =
-          currentPlayer.username.charAt(0).toUpperCase() +
-          currentPlayer.username.slice(1);
-
-        const invite_data = {
-          action: "INVITE_PARTY",
-          message: `${player_username} wants to invite you to their party`,
-          originator: currentPlayer.id.toString(),
-          authorization: randomBytes(16).toString(),
-        };
-
-        if (!invitedUser) {
-          sendPacket(
-            wt,
-            packetManager.notify({
-              message: `${invitedUserUsername.charAt(0).toUpperCase() +
-                invitedUserUsername.slice(1)
-                } is not online`,
-            })
-          );
-          return;
-        }
-
-        // The one invited is a player in sight on this node.
-        await offerInvitation(currentPlayer, invitedUserUsername, invite_data);
-        sendPacket(
-          wt,
-          packetManager.notify({
-            message: `Invitation sent to ${invitedUserUsername.charAt(0).toUpperCase() +
-              invitedUserUsername.slice(1)
-              }`,
-          })
-        );
-        listener.emit(Events.PARTY_INVITE, { inviterUsername: currentPlayer.username, invitedUsername: invitedUserUsername });
+        await inviteToParty(currentPlayer, invitedUserUsername);
         break;
       }
 

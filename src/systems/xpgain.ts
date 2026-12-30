@@ -48,11 +48,11 @@ export async function showXp(player: any, gain: XpOutcome, from: { creatureId: n
   if (leveled) {
     fresh.stats.level = result.level;
     fresh.stats.max_health = playerSystem.getMaxHealthForLevel(result.level);
-    fresh.stats.max_stamina = playerSystem.getMaxStaminaForLevel(result.level);
+    fresh.stats.max_mana = playerSystem.getMaxManaForLevel(result.level);
     const synced = await playerSystem.synchronizeStats(fresh.username);
     if (synced) fresh.stats = synced;
     fresh.stats.health = fresh.stats.total_max_health ?? fresh.stats.max_health;
-    fresh.stats.stamina = fresh.stats.total_max_stamina ?? fresh.stats.max_stamina;
+    fresh.stats.mana = fresh.stats.total_max_mana ?? fresh.stats.max_mana;
   }
   playerCache.set(fresh.id, fresh);
 

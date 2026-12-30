@@ -49,7 +49,7 @@ describe("marked ground", () => {
   });
 });
 
-function fight(over: any, spellOver: any = {}, grid = new NavGrid(80, 60, T, T, new Uint8Array(80 * 60))) {
+function fight(over: any, spellOver: any = {}, grid = new NavGrid(80, 60, T, T, new Uint8Array(80 * 60)), world: any = {}) {
   const registry = new CreatureRegistry(128), players = new Map<string, any>(), damage: any[] = [], casts: any[] = [], ground: any[] = [], effects: string[] = [];
   const template = normalizeTemplate({ id: 1, name: "Boss", rank: "boss", level_min: 10, level_max: 10, can_move: 0, creature_type: "humanoid", stance: "neutral" });
   const ability = normalizeAbility({ id: 1, template_id: 1, spell_id: 100, target_mode: "self", max_range: 60, cooldown_min_ms: 60000, cooldown_max_ms: 60000, ...over });
@@ -63,6 +63,7 @@ function fight(over: any, spellOver: any = {}, grid = new NavGrid(80, 60, T, T, 
     linkedCreatures: () => [], spell: () => spell, abilities: () => [ability], applySpellEffectsToPlayer: (_c: any, id: string) => effects.push(id),
     onCastStart: (c: any) => casts.push({ phase: "start", ...shownAreas(c.casting) }), onCastEnd: (_c: any, _s: string, result: string) => casts.push({ phase: "end", result }),
     onAurasChanged: () => {}, onBurningGround: (_c: any, g: any, over: boolean) => ground.push({ id: g.id, over }),
+    ...world,
   } as any);
   const c: any = {
     id: 1, templateId: 1, spawnId: 1, poolId: null, map: "main", layerId: null, x: 400, y: 400, dir: "down", homeX: 400, homeY: 400, level: 10, health: 1000, maxHealth: 1000, state: "idle", spawnedAt: 0,
@@ -76,7 +77,7 @@ function fight(over: any, spellOver: any = {}, grid = new NavGrid(80, 60, T, T, 
     return p;
   };
   const run = (from: number, to: number) => { for (let now = from; now <= to; now += 100) system.tick(c, now, 100); };
-  return { system, c, add, run, damage, casts, ground, effects, players };
+  return { system, registry, c, add, run, damage, casts, ground, effects, players };
 }
 
 describe("a creature's marked ground", () => {
@@ -108,6 +109,29 @@ describe("a creature's marked ground", () => {
     f.add("a", 420); f.add("b", 424); f.add("c", 428);
     f.run(100, 2200);
     expect(f.damage.map((d) => d.amount)).toEqual([80, 80, 80]);
+  });
+
+  test("others in the fight keep their marks back while a shared blow counts down, and use them after it", () => {
+    for (const inFight of [true, false]) {
+      const wait = { target_mode: "current", max_range: 60, cooldown_min_ms: 60000, cooldown_max_ms: 60000 };
+      const shared = normalizeAbility({ id: 1, template_id: 1, spell_id: 100, area_shape: "share", area_size: 6, area_health_pct: 120, ...wait }), cone = normalizeAbility({ id: 2, template_id: 2, spell_id: 101, area_shape: "cone", area_size: 20, area_width: 90, area_health_pct: 50, ...wait });
+      const started: { id: number; at: number }[] = []; let clock = 0;
+      const f = fight({}, {}, undefined, {
+        abilities: (id: number) => [id === 1 ? shared : cone], spell: (id: number) => ({ id, name: "blast", damage: 0, cast_time: id === 100 ? 4 : 2, range: 0 }),
+        onCastStart: (c: any) => started.push({ id: c.id, at: clock }),
+      });
+      f.add("a", 420);
+      const helper: any = { ...f.c, id: 2, templateId: 2, spawnId: 2, x: 440, homeX: 440, combat: createCombatState(), auras: createAuras(), casting: null, abilityStates: new Map() };
+      f.registry.add(helper);
+      f.players.set("b", { ...f.players.get("a"), id: "b", username: "b" });
+      const run = (from: number, to: number) => { for (clock = from; clock <= to; clock += 100) { f.system.tick(f.c, clock, 100); f.system.tick(helper, clock, 100); } };
+      run(100, 1000);
+      f.system.damageCreature(helper, inFight ? "a" : "b", 1, 1000);
+      run(1100, 7000);
+      const landed = started.find((s) => s.id === 1)!.at + 4000, second = started.find((s) => s.id === 2)!.at;
+      if (inFight) expect(second).toBeGreaterThanOrEqual(landed); else expect(second).toBeLessThan(landed);
+      expect(second).toBeLessThanOrEqual(landed + 300);
+    }
   });
 
   test("marks every player, and hits one who stands on two marks once", () => {
@@ -168,6 +192,102 @@ describe("an area in the editor and the database", () => {
   test("its columns are added to a table without them", async () => {
     const ask = mock(async (sql: string) => { asked.push(sql); return [{ count: 0 }]; });
     await ensureAreaColumns(ask as any, "mysql");
-    expect(asked.filter((sql) => sql.startsWith("ALTER TABLE creature_abilities ADD COLUMN")).length).toBe(11);
+    expect(asked.filter((sql) => sql.startsWith("ALTER TABLE creature_abilities ADD COLUMN")).length).toBe(17);
+  });
+});
+
+describe("the phases of a fight", () => {
+  const strike = (over: any = {}) => ({ area_shape: "circle", area_size: 20, area_health_pct: 50, cooldown_min_ms: 3000, cooldown_max_ms: 3000, ...over });
+
+  test("an ability of a phase is used only while the health is in it", () => {
+    const f = fight(strike({ health_from: 60, health_to: 30 }));
+    f.add("p", 420);
+    f.run(100, 4000);
+    expect(f.casts).toEqual([]);
+    f.c.health = 500;
+    f.run(4100, 6500);
+    expect(f.damage.length).toBe(1);
+    f.c.health = 300;
+    f.run(6600, 20000);
+    expect(f.damage.length).toBe(1);
+  });
+
+  test("one for a long fight comes once, when its time has come", () => {
+    const f = fight(strike({ trigger: "fight_time", trigger_value: 10 }));
+    f.add("p", 420);
+    f.run(100, 9500);
+    expect(f.casts).toEqual([]);
+    f.run(9600, 40000);
+    expect(f.damage.length).toBe(1);
+  });
+
+  test("a rage makes everything after it hit harder, until the fight ends", () => {
+    const f = fight(strike({ rage_pct: 200 }));
+    const p = f.add("p", 420);
+    f.run(100, 2200);
+    expect(f.c.rage).toBe(2);
+    expect(f.c.auras.modifiers.length).toBe(1);
+    expect(f.damage[0].amount).toBe(200);
+    p.alive = false;
+    f.system.evade(f.c, 3000);
+    expect(f.c.rage).toBeUndefined();
+    expect(f.c.auras.modifiers.length).toBe(0);
+  });
+
+  /** A boss whose ability calls two creatures, which stand up as copies of itself. */
+  const calling = (over: any = {}) => {
+    const gone: number[] = [], spots: any[] = [];
+    let next = 50, registry: any;
+    const f = fight({ target_mode: "self", summon_template_id: 7, summon_count: 2, warning: "Here they come!", ...over }, {}, undefined, {
+      callIn: (by: any, id: number, at: any[]) => {
+        expect(id).toBe(7);
+        spots.push(...at);
+        return at.map((p) => { const c = { ...by, id: next++, x: p.x, y: p.y, health: 50, maxHealth: 50, state: "idle", calledBy: by.id, casting: null, abilityStates: new Map(), combat: createCombatState(), auras: createAuras() }; registry.add(c); return c; });
+      },
+      sendOff: (ids: number[]) => gone.push(...ids),
+    });
+    registry = f.registry;
+    return { ...f, gone, spots };
+  };
+
+  test("the health of called creatures is told to whoever makes them", () => {
+    const told: number[] = [];
+    for (const over of [{}, { summon_health_pct: 25 }]) {
+      const f = fight({ target_mode: "self", summon_template_id: 7, summon_count: 1, ...over }, {}, undefined, { callIn: (_by: any, _id: number, _at: any[], health: number) => { told.push(health); return []; } });
+      f.add("p", 420);
+      f.run(100, 2200);
+    }
+    expect(told).toEqual([1, 0.25]);
+  });
+
+  test("called creatures join the fight, and leave when it ends", () => {
+    for (const end of ["dies", "resets"]) {
+      const f = calling();
+      f.add("p", 420);
+      f.run(100, 2200);
+      expect(f.casts[0]).toMatchObject({ phase: "start" });
+      expect(f.spots.length).toBe(2);
+      expect(f.registry.get(50)!.state as string).toBe("combat");
+      expect(f.registry.get(50)!.combat.threat.has("p")).toBe(true);
+      if (end === "dies") f.system.die(f.c, "p", 3000); else f.system.evade(f.c, 3000);
+      expect(f.gone).toEqual([50, 51]);
+    }
+  });
+
+  test("an interrupted call brings nobody", () => {
+    const f = calling();
+    f.add("p", 420);
+    f.run(100, 1000);
+    expect(f.system.interruptCreature(f.c, 1000, 1100)).toBe(true);
+    f.run(1200, 3000);
+    expect(f.spots).toEqual([]);
+  });
+
+  test("the editor refuses phases and calls that make no sense", () => {
+    const ctx: any = { spellIds: new Set([100]), templateIds: new Set([1, 7]) }, base = { template_id: 1, spell_id: 100, trigger: "combat_timer", target_mode: "self", chance_pct: 100, cooldown_min_ms: 1, cooldown_max_ms: 1, initial_cd_min_ms: 0, initial_cd_max_ms: 0 };
+    expect(validateAbility({ ...base, health_from: 50, health_to: 20, summon_template_id: 7, summon_count: 3, summon_health_pct: 25, rage_pct: 150 }, ctx)).toEqual([]);
+    for (const wrong of [{ health_from: 20, health_to: 50 }, { health_from: 0 }, { summon_template_id: 99, summon_count: 1 }, { summon_template_id: 7, summon_count: 0 }, { summon_count: 500 }, { summon_health_pct: 0 }, { rage_pct: -1 }, { trigger: "fight_time", trigger_value: 0 }]) {
+      expect(validateAbility({ ...base, ...wrong }, ctx).length).toBeGreaterThan(0);
+    }
   });
 });

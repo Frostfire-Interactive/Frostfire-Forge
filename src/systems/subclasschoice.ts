@@ -1,3 +1,4 @@
+import { matchIdOf } from "./battlegrounds/sides";
 import query from "../controllers/sqldatabase";
 import log from "../modules/logger";
 import assetCache from "../services/assetCache";
@@ -15,7 +16,7 @@ import player from "./player";
 import { dropResource, sendResource } from "./resources";
 import { asShown, firstRank } from "./spellranks";
 import spells from "./spells";
-import subclasses, { subclassesReady, type Subclass } from "./subclasses";
+import subclasses, { hotbarLeft, keepHotbarLeft, subclassesReady, type Subclass } from "./subclasses";
 import { sendTalents, settleTalentSpells } from "./talentchoice";
 import { buildOf } from "./talents";
 import { spellsOf } from "./talenttree";
@@ -102,7 +103,7 @@ export function choiceRefusal(who: any, wanted: Subclass | null, now: number = D
   if (levelOf(who) < setting("subclassLevel")) return `You can activate a subclass at level ${setting("subclassLevel")}.`;
   if (who.isDead || who.isGhost) return "You cannot do that while dead.";
   if (who.combat) return "You cannot do that in combat.";
-  if (isCopyKey(String(who.location?.map ?? ""))) return "You cannot do that in a dungeon or raid.";
+  if (isCopyKey(String(who.location?.map ?? ""))) return matchIdOf(who.username) ? "You cannot do that in a battleground." : "You cannot do that in a dungeon or raid.";
   if ((who.stunnedUntil ?? 0) > now) return "You cannot do that while stunned.";
   if (who.casting) return "You are already casting.";
   if (who.moving) return "You must stand still to do that.";
@@ -158,7 +159,7 @@ async function switchTo(who: any, next: Subclass, name: string, characterId: num
   const leftShown = new Set(left.map((spell) => String(firstRank(all, spell)?.name ?? spell).toLowerCase()));
 
   const inUse = (await player.getConfig(name))?.[0]?.hotbar_config ?? null;
-  const stored = ((await query("SELECT hotbar_config FROM subclass_hotbars WHERE character_id = ? AND subclass_id = ?", [characterId, next.id])) as any[])?.[0]?.hotbar_config;
+  const stored = await hotbarLeft(name, next.id);
   const hotbar = stored ? hotbarWithout(stored, new Set()) : hotbarWithout(inUse, leftShown);
 
   let poor = false;
@@ -170,6 +171,7 @@ async function switchTo(who: any, next: Subclass, name: string, characterId: num
     batch.add({ sql: "UPDATE characters SET subclass_id = ?, subclass_given = NULL WHERE id = ?", values: [next.id, characterId] });
     if (before) {
       const text = typeof inUse === "string" || inUse === null ? inUse : JSON.stringify(inUse);
+      batch.kept(() => keepHotbarLeft(name, before.id, text));
       batch.add({
         sql: sqlite()
           ? "INSERT INTO subclass_hotbars (character_id, subclass_id, hotbar_config) VALUES (?, ?, ?) ON CONFLICT(character_id, subclass_id) DO UPDATE SET hotbar_config = excluded.hotbar_config"

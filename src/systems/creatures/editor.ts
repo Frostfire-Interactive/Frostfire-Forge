@@ -6,6 +6,7 @@ import lootTable from "../lootTable";
 import { AREA_SHAPES, isAimed } from "./areas";
 import { MAX_POOL_SPACING_YD, yards } from "./constants";
 import type { NavGridCache } from "./navgrid";
+import { asMode } from "../dungeons/modes";
 import repository, { MAX_WARNING_LENGTH, MIN_AREA_TICK_MS, PATROL_PAUSE_MODES } from "./repository";
 import type { CreatureAbility, CreaturePatrolPath, CreatureSpawn, CreatureSpawnPool, CreatureTemplate } from "./types";
 
@@ -19,7 +20,9 @@ const LAYER_POLICIES = new Set(["per_layer", "shared"]);
 /** The largest area, and the most of them, one ability may mark. */
 const MAX_AREA_YD = 200;
 const MAX_AREA_COUNT = 40;
-export const ABILITY_TRIGGERS = ["combat_timer", "hp_below", "on_aggro", "on_death", "on_evade", "target_casting", "ooc_timer"];
+export const ABILITY_TRIGGERS = ["combat_timer", "hp_below", "on_aggro", "on_death", "on_evade", "target_casting", "ooc_timer", "fight_time"];
+/** The most creatures one use of an ability calls. */
+export const MAX_CALLED = 20;
 export const ABILITY_TARGET_MODES = ["current", "random", "random_not_top", "farthest", "lowest_hp_ally", "self", "all"];
 
 /** Admins and holders of tools.creature_editor / tools.* may use the editor. */
@@ -214,9 +217,9 @@ export function validateTemplate(input: any, ctx: ValidationContext): string[] {
   const spriteType = String(input?.sprite_type ?? "none");
   if (!["animated", "static", "none"].includes(spriteType)) errors.push("Sprite type must be animated, static or none.");
   else if (spriteType !== "none" && !String(input?.sprite ?? "").trim()) errors.push("A sprite name is required unless the sprite type is none.");
-  const lootTableId = input?.loot_table_id;
-  if (lootTableId !== null && lootTableId !== undefined && lootTableId !== "" && !ctx.lootTableIds.has(num(lootTableId))) {
-    errors.push("Loot table does not exist.");
+  for (const [key, label] of [["loot_table_id", "Loot table"], ["heroic_loot_table_id", "Heroic loot table"], ["mythic_loot_table_id", "Mythic loot table"]] as const) {
+    const id = input?.[key];
+    if (id !== null && id !== undefined && id !== "" && !ctx.lootTableIds.has(num(id))) errors.push(`${label} does not exist.`);
   }
   return errors;
 }
@@ -225,6 +228,7 @@ export function validateAbility(input: any, ctx: ValidationContext): string[] {
   const errors: string[] = [];
   if (!ctx.templateIds.has(num(input?.template_id))) errors.push("Creature template does not exist.");
   if (!ctx.spellIds.has(num(input?.spell_id))) errors.push("Spell does not exist.");
+  if (input?.min_mode !== undefined && !asMode(input.min_mode)) errors.push("Dungeon mode must be normal, heroic or mythic.");
   if (!ABILITY_TRIGGERS.includes(String(input?.trigger))) errors.push("Trigger is not valid.");
   if (!ABILITY_TARGET_MODES.includes(String(input?.target_mode))) errors.push("Target mode is not valid.");
   if (num(input?.cooldown_max_ms) < num(input?.cooldown_min_ms)) errors.push("Maximum cooldown cannot be below minimum cooldown.");
@@ -234,6 +238,15 @@ export function validateAbility(input: any, ctx: ValidationContext): string[] {
   if (String(input?.trigger) === "hp_below" && (num(input?.trigger_value) <= 0 || num(input?.trigger_value) > 100)) {
     errors.push("Health threshold must be between 1 and 100.");
   }
+  if (String(input?.trigger) === "fight_time" && !(num(input?.trigger_value) > 0)) errors.push("Fight time must be above 0 seconds.");
+  const from = num(input?.health_from ?? 100), to = num(input?.health_to ?? 0), calls = num(input?.summon_count ?? 0), called = input?.summon_template_id;
+  if (!(from > 0 && from <= 100)) errors.push("Phase start must be between 1 and 100 percent.");
+  if (!(to >= 0 && to < from)) errors.push("Phase end must be below the phase's start.");
+  if (called && !ctx.templateIds.has(num(called))) errors.push("Called creature does not exist.");
+  if (!(calls >= 0 && calls <= MAX_CALLED)) errors.push(`Called creatures must be between 0 and ${MAX_CALLED}.`);
+  if (called && calls === 0) errors.push("Called creatures must be at least 1 when a creature is picked.");
+  if (!(num(input?.summon_health_pct ?? 100) > 0 && num(input?.summon_health_pct ?? 100) <= 10000)) errors.push("Health of called creatures must be between 1 and 10000 percent.");
+  if (!(num(input?.rage_pct ?? 100) >= 0 && num(input?.rage_pct ?? 100) <= 10000)) errors.push("Own damage must be between 0 and 10000 percent.");
   const shape = String(input?.area_shape ?? "");
   if (shape && !AREA_SHAPES.includes(shape as any)) errors.push("Area shape is not valid.");
   if (!shape && String(input?.target_mode) === "all") errors.push("Target mode \"all\" needs an area.");

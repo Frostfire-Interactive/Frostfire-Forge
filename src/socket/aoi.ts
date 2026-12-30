@@ -1,4 +1,5 @@
 import { shownSize } from "../systems/bodysize";
+import { poolsMoved } from "./settledstats";
 import { playerAnimation, poseOf } from "../systems/activities/animations";
 import { layerSeats } from "../cluster/seats";
 import AOI_CONFIG from "../config/aoi.json";
@@ -76,7 +77,8 @@ export async function initializePlayerAOI(player: any): Promise<void> {
   const seat = layerSeats()?.take(String(player.username ?? "")) ?? null;
 
   if (seat) {
-    layerId = layerManager.assignPlayerToLayer(player.id, mapName, pos.x, pos.y, seat);
+    // (a duelist arriving from another node keeps the layer of their duel, also when it filled up meanwhile)
+    layerId = layerManager.assignPlayerToLayer(player.id, mapName, pos.x, pos.y, seat, isInDuel(String(player.id)));
   } else if (player.party_id) {
     const partyId = player.party_id;
     const partyLeader = await parties.getPartyLeader(partyId);
@@ -219,9 +221,12 @@ function isPriorityFor(viewer: any, other: any): boolean {
   return isRecentAttacker(String(viewer.id), String(other.id));
 }
 
+/** Who still sees someone hidden: admins, and of a player who vanished their party (in a battleground, their side). Of a player in
+ *  admin stealth the party is told nothing either. */
+export const seesHidden = (viewer: any, hidden: any): boolean => !!viewer.isAdmin || (!hidden.isStealth && inParty(viewer, hidden.username));
+
 export function canSee(viewer: any, other: any): boolean {
-  return !other.isStealth && !other.isVanished || !!viewer.isAdmin ||
-    !!viewer.forceVisibleTo?.has(other.id) || inParty(viewer, other.username);
+  return !other.isStealth && !other.isVanished || !!viewer.forceVisibleTo?.has(other.id) || seesHidden(viewer, other);
 }
 
 function distSq(a: any, b: any): number {
@@ -735,7 +740,7 @@ export function broadcastToAOI(
 
     if (sourcePlayer.isStealth || sourcePlayer.isVanished) {
 
-      const visibleTo = playersInAOI.filter((p) => p.isAdmin || inParty(p, sourcePlayer.username));
+      const visibleTo = playersInAOI.filter((p) => seesHidden(p, sourcePlayer));
       visibleTo.forEach((player) => {
         sendPacketShared(player.wt, packetData, sharedFor());
       });
@@ -778,7 +783,7 @@ export function broadcastPoseToAOI(sourcePlayer: any, look: PoseBroadcast): void
     const playersInAOI = findPlayersWithTargetInAOI(sourcePlayer.id)
       .filter((p) => p.wt && p.id !== sourcePlayer.id);
     const viewers = sourcePlayer.isStealth || sourcePlayer.isVanished
-      ? playersInAOI.filter((p) => p.isAdmin || inParty(p, sourcePlayer.username))
+      ? playersInAOI.filter((p) => seesHidden(p, sourcePlayer))
       : playersInAOI;
 
     // A mirror is read-only: its poses are the owner's, relayed, and carry no revision of this node.
@@ -864,7 +869,7 @@ export function broadcastToAOIBestEffort(
       .filter((p) => p.wt && p.id !== sourcePlayer.id);
 
     const visibleTo = sourcePlayer.isStealth || sourcePlayer.isVanished
-      ? playersInAOI.filter((p) => p.isAdmin || inParty(p, sourcePlayer.username))
+      ? playersInAOI.filter((p) => seesHidden(p, sourcePlayer))
       : playersInAOI;
 
     for (const player of visibleTo) {
@@ -887,6 +892,7 @@ export function broadcastStatsUpdateToAOI(
   caster: any,
   packetData: any[]
 ): void {
+  poolsMoved(target);
   const receivers = new Map<string, any>();
 
   const collect = (source: any) => {
@@ -1107,41 +1113,14 @@ export function broadcastCastToAOI(caster: any, packetData: any[]): void {
   }
 }
 
-const groundPreviewAudience = new Map<string, Set<string>>();
-
-/** Send a ground-AoE casting preview like a cast bar, remembering who got it. */
-export function broadcastGroundPreviewToAOI(caster: any, packetData: any[]): void {
-  try {
-    const audience = castAudience(caster);
-    const key = String(caster.id);
-    const seen = groundPreviewAudience.get(key) ?? new Set<string>();
-    for (const p of audience) seen.add(String(p.id));
-    groundPreviewAudience.set(key, seen);
-    sendCastSplit(audience, caster.id, packetData);
-    // Cluster mode: observers of the caster's mirrors on neighbouring nodes.
-    if (!caster.remote) ghosts.relay("player", String(caster.id), packetData, true);
-  } catch (error) {
-    // Silently ignore broadcast errors
-  }
+/** Shows a caster where their own ground spell will land. Nobody else is told before it lies there: they could walk out of it. */
+export function showGroundPreview(caster: any, packetData: any[]): void {
+  sendPacket(caster?.wt, packetData);
 }
 
-/** Drop a caster's preview record (they left, so there is nothing to clear it later). */
-export function forgetGroundPreview(casterId: string | number): void {
-  groundPreviewAudience.delete(String(casterId));
-}
-
-export function clearGroundPreviewForAOI(caster: any, despawnPacket: any[]): void {
-  try {
-    const key = String(caster.id);
-    const recipients = groundPreviewAudience.get(key) ?? new Set<string>();
-    groundPreviewAudience.delete(key);
-    for (const p of castAudience(caster)) recipients.add(String(p.id));
-    for (const id of recipients) sendPacket(playerCache.get(id)?.wt, despawnPacket);
-    // Cluster mode: the caster's mirrors' viewers now (reliable: a preview left behind never clears).
-    if (!caster.remote) ghosts.relay("player", String(caster.id), despawnPacket, false);
-  } catch (error) {
-    // Silently ignore broadcast errors
-  }
+/** Takes it away again. */
+export function clearGroundPreview(caster: any, despawnPacket: any[]): void {
+  sendPacket(caster?.wt, despawnPacket);
 }
 
 export function findPlayersWithTargetInAOI(targetId: number | string): any[] {
@@ -1178,7 +1157,6 @@ export function despawnPlayerFromAllAOI(
   despawnBatchQueue?: Map<string, Set<string>>
 ): void {
   // Before the aoi check: a session killed mid-login leaves no preview record either.
-  if (reason === "disconnect" && departingPlayer) forgetGroundPreview(departingPlayer.id);
   if (!departingPlayer || !departingPlayer.aoi) return;
 
   try {
@@ -1229,7 +1207,6 @@ export function despawnPlayerFromAllAOI(
 
 export function releasePlayerAOI(player: any): void {
   if (!player) return;
-  forgetGroundPreview(player.id);
   // As a viewer of others only: who sees the player stays, for the mirror.
   aoiReverse.clearViewer(player.id);
   if (player.aoi) {

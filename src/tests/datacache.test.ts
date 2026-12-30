@@ -613,3 +613,27 @@ describe("a keyed table", () => {
     expect(await byName.get("bob")).toEqual({ id: 2, name: "Bob" });
   });
 });
+
+describe("a view of a whole table", () => {
+  const names = guilds.view((rows) => rows.map((row) => row.name).sort());
+  const sorted = guilds.view((rows) => [...rows].sort((a, b) => a.name.localeCompare(b.name)));
+
+  test("is made once, the same for everyone, until a row changes", async () => {
+    const first = await names();
+    expect(first).toEqual(["Wolves"]);
+    expect(await names()).toBe(first);
+    await guilds.put({ id: 2, name: "Bears" }, (row) => row.id === 2);
+    expect(await names()).toEqual(["Bears", "Wolves"]);
+    await guilds.remove((row) => row.id === 1);
+    expect(await names()).toEqual(["Bears"]);
+    expect(reads).toEqual(["guilds"]);
+  });
+
+  test("cannot be changed by who asks, and leaves the copies others get free to change", async () => {
+    const [wolves] = await sorted();
+    expect(() => { (wolves as any).name = "Mine"; }).toThrow();
+    const copy = await guilds.find((row) => row.id === 1);
+    copy!.name = "Mine";
+    expect((await sorted())[0].name).toBe("Wolves");
+  });
+});

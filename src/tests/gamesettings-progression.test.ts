@@ -33,7 +33,7 @@ const load = async (...rows: ReturnType<typeof row>[]) => {
   current = rows;
   await loadGameSettings({ read: async () => current, write: async () => {}, remove: async () => {} });
 };
-const stats = (over: Record<string, number>) => ({ health: 100, max_health: 100, stamina: 100, max_stamina: 100, xp: 0, max_xp: 100, level: 1, ...over });
+const stats = (over: Record<string, number>) => ({ health: 100, max_health: 100, mana: 100, max_mana: 100, xp: 0, max_xp: 100, level: 1, ...over });
 const held = (over: Record<string, number>) => spyOn(player, "getStats").mockImplementation((async () => stats(over)) as any);
 
 afterAll(async () => { await load(); });
@@ -84,7 +84,7 @@ describe("game settings progression", () => {
     await load();
     expect(player.getNewMaxXp(10)).toBe(Math.floor(100 * 1.1 ** 9));
     expect(player.getMaxHealthForLevel(4)).toBe(Math.floor(100 + 4 ** 1.5 * 5));
-    expect(player.getMaxStaminaForLevel(4)).toBe(Math.floor(100 + 4 ** 1.5 * 3));
+    expect(player.getMaxManaForLevel(4)).toBe(Math.floor(100 + 4 ** 1.5 * 3));
   });
 
   test("edited curve used at next level-up", async () => {
@@ -194,7 +194,7 @@ describe("game settings progression", () => {
     const { packetManager } = await import("../socket/packet_manager");
     const { clientSettings } = await import("../systems/gamesettings/store");
     const decode = (frames: any[]) => JSON.parse(new TextDecoder().decode(frames[0]));
-    const shape = { walkSpeed: 200, mountSpeedMultiplier: 1.35, ghostSpeedMultiplier: 1.35, chatMaxLength: 300, npcHours: { day: 6, night: 20, spread: 60, utcOffset: expect.any(Number) }, looks: expect.any(Object), lootListSeconds: 5, lootListRows: 6, effectParticlesMax: 8, classLooksMax: 20, shadows: { day: 35, night: 12, lights: 85, length: 60, softness: 2.5 }, zoom: { farthest: 2, farthestTouch: 1, closest: 3 }, nameSize: { screen: 21, touch: 12 }, speechSize: { screen: 18, touch: 13 }, npcReach: 60, drag: { lift: 14, wiggle: 9, sway: 1.5 } };
+    const shape = { walkSpeed: 200, mountSpeedMultiplier: 1.35, ghostSpeedMultiplier: 1.35, chatMaxLength: 300, npcHours: { day: 6, night: 20, spread: 60, utcOffset: expect.any(Number) }, looks: expect.any(Object), lootListSeconds: 5, lootListRows: 6, effectParticlesMax: 8, crowdParticlesMax: 1200, shadows: { day: 35, night: 12, lights: 85, length: 60, softness: 2.5 }, zoom: { farthest: 2, farthestTouch: 1, closest: 3 }, speechSize: { screen: 18, touch: 13 }, nameplate: { size: { screen: 17, touch: 12 }, width: { screen: 150, touch: 104 }, others: 20 }, npcReach: 60, drag: { lift: 14, wiggle: 9, sway: 1.5 } };
     const login = decode(packetManager.login({ data: { id: "p1", secret: "s", chatDecryptionKey: "k" } }));
     expect(login.type).toBe("LOGIN_SUCCESS");
     expect(login.settings).toEqual(shape);

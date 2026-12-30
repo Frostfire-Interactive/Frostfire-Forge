@@ -15,7 +15,7 @@ const { CreatureRegistry } = await import("../systems/creatures/registry");
 const { CreatureSpawner, rollRespawnMs } = await import("../systems/creatures/spawner");
 const { normalizeSpawn, normalizeTemplate } = await import("../systems/creatures/repository");
 const { corpseWithLootMs, corpseEmptyMs } = await import("../systems/creatures/constants");
-const { regenAmount, healthRegenAmount, staminaRegenAmount, pvpFlagExpired } = await import("../systems/regen");
+const { regenAmount, healthRegenAmount, manaRegenPercent, pvpFlagExpired } = await import("../systems/regen");
 const resurrection = await import("../systems/resurrection");
 const { castTimeCoefficient, rollHeal, gcdSeconds } = await import("../systems/spellmath");
 const { nextCycleIn, weatherCycleMs } = await import("../systems/weathercycle");
@@ -42,7 +42,7 @@ describe("the remaining constants follow the game settings", () => {
     expect([chatRateMax(), chatRateWindow()]).toEqual([5, 3000]);
     expect([corpseWithLootMs(), corpseEmptyMs()]).toEqual([300_000, 60_000]);
     expect(healthRegenAmount(1000)).toBe(10);
-    expect(staminaRegenAmount(1000)).toBe(50);
+    expect([manaRegenPercent(true), manaRegenPercent(false)]).toEqual([5, 5]);
     expect(pvpFlagExpired(5000)).toBe(false);
     expect(pvpFlagExpired(5001)).toBe(true);
     expect([resurrection.sicknessDurationMs(), resurrection.sicknessDurationSec()]).toEqual([900_000, 900]);
@@ -111,9 +111,9 @@ describe("the remaining constants follow the game settings", () => {
     expect(regenAmount(1000, 10)).toBe(100);
     expect(regenAmount(5, 1)).toBe(1);
     expect(regenAmount(1000, 0)).toBe(0);
-    await load(["healthRegenPercent", "10"], ["staminaRegenPercent", "20"]);
+    await load(["healthRegenPercent", "10"], ["manaRegenPercent", "0.25"], ["manaRegenRestPercent", "20"]);
     expect(healthRegenAmount(1000)).toBe(100);
-    expect(staminaRegenAmount(1000)).toBe(200);
+    expect([manaRegenPercent(true), manaRegenPercent(false)]).toEqual([0.25, 20]);
   });
 
   test("resurrection sickness uses edited minutes", async () => {
@@ -124,9 +124,9 @@ describe("the remaining constants follow the game settings", () => {
     expect(until - before).toBeGreaterThanOrEqual(5 * 60 * 1000);
     expect(until - before).toBeLessThan(5 * 60 * 1000 + 1000);
     expect(resurrection.sicknessDurationSec()).toBe(300);
-    const stats = resurrection.applySicknessToStats({ total_max_health: 1000, total_max_stamina: 1000, stat_damage: 100, health: 1000, stamina: 1000 });
+    const stats = resurrection.applySicknessToStats({ total_max_health: 1000, total_max_mana: 1000, stat_damage: 100, health: 1000, mana: 1000 });
     expect(stats.total_max_health).toBe(500);
-    expect(stats.total_max_stamina).toBe(700);
+    expect(stats.total_max_mana).toBe(700);
     expect(stats.stat_damage).toBe(70);
     resurrection.clearSickness(player);
   });

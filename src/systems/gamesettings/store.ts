@@ -114,7 +114,7 @@ function apply(rows: Row[]): void {
     maxLevel: 0,
     current: (key) => {
       const d = defOf(key);
-      // While the numbers are taken, the level cap is held to the saved XP curve only: a health or stamina row that
+      // While the numbers are taken, the level cap is held to the saved XP curve only: a health or mana row that
       // does not fit the cap is refused on its own below (saves refuse that cap or formula up front).
       if (d?.kind === "formula" && rowOf.has(key) && (numbersTaken || key === "xpToNextLevel")) return String(rowOf.get(key)!.value);
       if (d?.kind === "number" && !numbersTaken && candidates.has(key)) return String(rowOf.get(key)!.value);
@@ -269,11 +269,11 @@ export function textSetting(key: string): string {
 }
 
 /** Formulas whose result goes into an INT column of the stats table, so it is held to that column at run time. */
-const COLUMN_HELD = new Set(["maxHealth", "maxStamina"]);
+const COLUMN_HELD = new Set(["maxHealth", "maxMana"]);
 
 /**
  * The formula as a function of level, floored; a result that is not finite falls back to the default formula's. Max
- * health and stamina never go past the stats column (MAX_XP_VALUE), at whatever level they are asked for.
+ * health and mana never go past the stats column (MAX_XP_VALUE), at whatever level they are asked for.
  */
 export function formula(key: string): (level: number) => number {
   const def = defOf(key);
@@ -343,7 +343,7 @@ export const npcHours = (): RoutineHours => ({
 export interface GameLooks {
   healerName: string;
   /** The color of each kind of icon on the maps. */
-  icons: Record<"dungeon" | "raid" | "house" | "cave" | "inn" | "merchant", string>;
+  icons: Record<"dungeon" | "raid" | "house" | "cave" | "inn" | "merchant" | "group", string>;
   /** The color the world map paints zones of a kind in. */
   zoneKinds: Record<string, string>;
 }
@@ -354,7 +354,7 @@ export const gameLooks = (): GameLooks => {
     healerName: textSetting("spiritHealerName"),
     icons: {
       dungeon: textSetting("mapDungeonColor"), raid: textSetting("mapRaidColor"), house: textSetting("mapHouseColor"),
-      cave: textSetting("mapCaveColor"), inn: textSetting("mapInnColor"), merchant: textSetting("mapMerchantColor"),
+      cave: textSetting("mapCaveColor"), inn: textSetting("mapInnColor"), merchant: textSetting("mapMerchantColor"), group: textSetting("mapGroupColor"),
     },
     zoneKinds: kinds.ok ? kinds.colors : {},
   };
@@ -362,8 +362,8 @@ export const gameLooks = (): GameLooks => {
 
 export const clientSettings = (): {
   walkSpeed: number; mountSpeedMultiplier: number; ghostSpeedMultiplier: number; chatMaxLength: number; npcHours: RoutineHours; looks: GameLooks;
-  lootListSeconds: number; lootListRows: number; effectParticlesMax: number; classLooksMax: number; shadows: { day: number; night: number; lights: number; length: number; softness: number };
-  zoom: { farthest: number; farthestTouch: number; closest: number }; nameSize: { screen: number; touch: number }; speechSize: { screen: number; touch: number }; npcReach: number;
+  lootListSeconds: number; lootListRows: number; effectParticlesMax: number; crowdParticlesMax: number; shadows: { day: number; night: number; lights: number; length: number; softness: number };
+  zoom: { farthest: number; farthestTouch: number; closest: number }; speechSize: { screen: number; touch: number }; nameplate: Record<"size" | "width", { screen: number; touch: number }> & { others: number }; npcReach: number;
   drag: { lift: number; wiggle: number; sway: number };
 } => ({
   walkSpeed: setting("walkSpeed"),
@@ -375,11 +375,11 @@ export const clientSettings = (): {
   lootListSeconds: setting("lootListSeconds"),
   lootListRows: setting("lootListRows"),
   effectParticlesMax: setting("effectParticlesMax"),
-  classLooksMax: setting("classLooksMax"),
+  crowdParticlesMax: setting("crowdParticlesMax"),
   shadows: { day: setting("shadowDay"), night: setting("shadowNight"), lights: setting("shadowLights"), length: setting("shadowLength"), softness: setting("shadowSoftness") },
   zoom: { farthest: setting("zoomFarthest"), farthestTouch: setting("zoomFarthestTouch"), closest: setting("zoomClosest") },
-  nameSize: { screen: setting("nameSize"), touch: setting("nameSizeTouch") },
   speechSize: { screen: setting("speechSize"), touch: setting("speechSizeTouch") },
+  nameplate: { size: { screen: setting("nameplateSize"), touch: setting("nameplateSizeTouch") }, width: { screen: setting("nameplateWidth"), touch: setting("nameplateWidthTouch") }, others: setting("nameplateOthers") },
   npcReach: setting("npcReach"),
   drag: { lift: setting("dragLift"), wiggle: setting("dragWiggle"), sway: setting("dragSway") },
 });

@@ -9,8 +9,8 @@ export function regenAmount(max: number, percent: number): number {
 /** Health restored by one regen tick (out of combat). */
 export const healthRegenAmount = (maxHealth: number): number => regenAmount(maxHealth, setting("healthRegenPercent"));
 
-/** Stamina restored by one regen tick. */
-export const staminaRegenAmount = (maxStamina: number): number => regenAmount(maxStamina, setting("staminaRegenPercent"));
+/** The percent of their max mana a player gets back by one regen tick. */
+export const manaRegenPercent = (inCombat: boolean): number => setting(inCombat ? "manaRegenPercent" : "manaRegenRestPercent");
 
 /** Whether a player whose last attack was `sinceAttackMs` ago is no longer flagged as in combat. */
 export const pvpFlagExpired = (sinceAttackMs: number): boolean => sinceAttackMs > setting("pvpFlagSeconds") * 1000;

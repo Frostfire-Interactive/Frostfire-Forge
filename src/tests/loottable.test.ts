@@ -108,6 +108,28 @@ describe("the gear a table promises", () => {
   });
 });
 
+describe("the gear a boss of a dungeon drops", () => {
+  const item = (item_name: string, drop_chance: number) => ({ ...row(drop_chance), item_name });
+
+  test("exactly as many pieces as asked for, only gear, a likelier piece more often", async () => {
+    gearMin = 1;
+    tableItems = [item("Wolf Pelt", 100), item("Big Bag", 50), item("Iron Helm", 10), item("Iron Boots", 30)];
+    const drawn = await lootTable.drawGear(1, 5);
+    expect(drawn).toHaveLength(5);
+    const many = (await lootTable.drawGear(1, 4000)).map((r) => r.itemName);
+    expect(new Set(many)).toEqual(new Set(["Iron Helm", "Iron Boots"]));
+    expect(many.filter((name) => name === "Iron Boots").length / many.length).toBeCloseTo(0.75, 1);
+  });
+
+  test("none from a table without gear, and none when none is asked for", async () => {
+    tableItems = [item("Wolf Pelt", 100), item("Iron Helm", 0)];
+    expect(await lootTable.drawGear(1, 5)).toEqual([]);
+    tableItems = [item("Iron Helm", 10)];
+    await clearCaches();
+    expect(await lootTable.drawGear(1, 0)).toEqual([]);
+  });
+});
+
 describe("rolled icons", () => {
   test("a rolled item has the item's own icon, as the bags show it", async () => {
     tableItems = [row(null)];

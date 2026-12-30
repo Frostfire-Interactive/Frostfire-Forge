@@ -191,8 +191,8 @@ function account(id: number, username: string, over: Row = {}): Row {
   };
 }
 const stats = (username: string, over: Row = {}): Row => ({
-  id: 1, username, health: 80, max_health: 100, stamina: 60, max_stamina: 100, xp: 40, max_xp: 100, level: 1,
-  stat_critical_damage: 10, stat_critical_chance: 12, stat_armor: 3, stat_damage: 4, stat_healing: 0, stat_health: 0, stat_stamina: 0, stat_avoidance: 5, ...over,
+  id: 1, username, health: 80, max_health: 100, mana: 60, max_mana: 100, xp: 40, max_xp: 100, level: 1,
+  stat_critical_damage: 10, stat_critical_chance: 12, stat_armor: 3, stat_damage: 4, stat_healing: 0, stat_health: 0, stat_mana: 0, stat_avoidance: 5, ...over,
 });
 const config = (username: string, over: Row = {}): Row => ({
   id: 1, username, fps: 60, music_volume: 50, effects_volume: 50, muted: 0, hotbar_config: null, inventory_config: null, ...over,
@@ -604,8 +604,8 @@ describe("a write to an account", () => {
 
 describe("a player's stats", () => {
   const SHAPE = {
-    health: 80, max_health: 100, total_max_health: 100, stamina: 60, max_stamina: 100, total_max_stamina: 100, level: 1, xp: 40, max_xp: 100,
-    stat_critical_chance: 12, stat_critical_damage: 10, stat_armor: 3, stat_damage: 4, stat_healing: 0, stat_health: 0, stat_stamina: 0, stat_avoidance: 5,
+    health: 80, max_health: 100, total_max_health: 100, mana: 60, max_mana: 100, total_max_mana: 100, level: 1, xp: 40, max_xp: 100,
+    stat_critical_chance: 12, stat_critical_damage: 10, stat_armor: 3, stat_damage: 4, stat_healing: 0, stat_health: 0, stat_mana: 0, stat_avoidance: 5,
   };
 
   test("are read once, in the shape they always had", async () => {
@@ -618,28 +618,28 @@ describe("a player's stats", () => {
 
   test("setStats writes the four that change in play, and the next read has them", async () => {
     await player.getStats("pc_hero");
-    await player.setStats("PC_Hero", { health: 55, max_health: 120, stamina: 30, max_stamina: 110 } as any);
-    expect(row("pc_hero", "stats")).toMatchObject({ health: 55, max_health: 120, stamina: 30, max_stamina: 110, xp: 40 });
-    expect(await fromCache(() => player.getStats("pc_hero"))).toEqual({ ...SHAPE, health: 55, max_health: 120, total_max_health: 120, stamina: 30, max_stamina: 110, total_max_stamina: 110 });
+    await player.setStats("PC_Hero", { health: 55, max_health: 120, mana: 30, max_mana: 110 } as any);
+    expect(row("pc_hero", "stats")).toMatchObject({ health: 55, max_health: 120, mana: 30, max_mana: 110, xp: 40 });
+    expect(await fromCache(() => player.getStats("pc_hero"))).toEqual({ ...SHAPE, health: 55, max_health: 120, total_max_health: 120, mana: 30, max_mana: 110, total_max_mana: 110 });
   });
 
   test("setStats with nothing to save writes nothing", async () => {
-    expect(await sentBy(() => player.setStats("pc_hero", { health: 0, max_health: 100, stamina: 0, max_stamina: 100 } as any))).toEqual([]);
+    expect(await sentBy(() => player.setStats("pc_hero", { health: 0, max_health: 100, mana: 0, max_mana: 100 } as any))).toEqual([]);
   });
 
   test("a fraction the database rounds is not guessed at: the row is read again", async () => {
     await player.getStats("pc_hero");
-    await player.setStats("pc_hero", { health: 55.6, max_health: 120, stamina: 30, max_stamina: 110 } as any);
+    await player.setStats("pc_hero", { health: 55.6, max_health: 120, mana: 30, max_mana: 110 } as any);
     expect(await sentBy(async () => { expect((await player.getStats("pc_hero") as any).health).toBe(56); })).toHaveLength(1);
     expect((await fromCache(() => player.getStats("pc_hero")) as any).health).toBe(56);
   });
 
   test("setBaseStats writes every column, and the next read has them", async () => {
     await player.getStats("pc_hero");
-    const next = { health: 90, max_health: 200, stamina: 70, max_stamina: 150, xp: 5, max_xp: 300, level: 7, stat_critical_damage: 20, stat_critical_chance: 21, stat_armor: 22, stat_damage: 23, stat_healing: 25, stat_avoidance: 24 };
+    const next = { health: 90, max_health: 200, mana: 70, max_mana: 150, xp: 5, max_xp: 300, level: 7, stat_critical_damage: 20, stat_critical_chance: 21, stat_armor: 22, stat_damage: 23, stat_healing: 25, stat_avoidance: 24 };
     await player.setBaseStats("PC_Hero", next as any);
     expect(row("pc_hero", "stats")).toMatchObject(next);
-    expect(await fromCache(() => player.getStats("pc_hero"))).toEqual({ ...next, total_max_health: 200, total_max_stamina: 150, stat_health: 0, stat_stamina: 0 });
+    expect(await fromCache(() => player.getStats("pc_hero"))).toEqual({ ...next, total_max_health: 200, total_max_mana: 150, stat_health: 0, stat_mana: 0 });
   });
 
   test("increaseXp adds to what is held, writes it, and holds the result", async () => {
@@ -710,8 +710,8 @@ describe("a player's stats", () => {
   });
 
   const WRITES: Record<string, () => Promise<any>> = {
-    setStats: () => player.setStats("pc_hero", { health: 1, max_health: 2, stamina: 3, max_stamina: 4 } as any),
-    setBaseStats: () => player.setBaseStats("pc_hero", { health: 1, max_health: 2, stamina: 3, max_stamina: 4, xp: 5, max_xp: 6, level: 7, stat_critical_damage: 8, stat_critical_chance: 9, stat_armor: 10, stat_damage: 11, stat_avoidance: 12 } as any),
+    setStats: () => player.setStats("pc_hero", { health: 1, max_health: 2, mana: 3, max_mana: 4 } as any),
+    setBaseStats: () => player.setBaseStats("pc_hero", { health: 1, max_health: 2, mana: 3, max_mana: 4, xp: 5, max_xp: 6, level: 7, stat_critical_damage: 8, stat_critical_chance: 9, stat_armor: 10, stat_damage: 11, stat_avoidance: 12 } as any),
     increaseXp: () => player.increaseXp("pc_hero", 500),
     increaseLevel: () => player.increaseLevel("pc_hero"),
   };

@@ -168,6 +168,22 @@ describe("NPC streaming with the lists in Redis", () => {
     expect(sentNpcIds()).toEqual(viaSnapshot);
   });
 
+  test("a player in an instance's copy of a map gets what was placed on the map", async () => {
+    const ember = { name: "ember", size: 2 };
+    const r = redisLike({ maps: MAPS, npcs: [npc(1, 100, 100, { particles: "ember" }), npc(3, 100, 100, { map: "other" })], particles: [ember] });
+    useStreamSource(r.cache, () => false);
+    const inside = (copy: string, x = 100) => ({ id: "a", location: { map: `town~${copy}`, position: { x, y: 100 } } });
+    await syncNpcChunks(inside("a1"), true);
+    expect(sentNpcIds()).toEqual([1]);
+    expect((loaded.mock.calls[0]![0] as any[])[0]).toMatchObject({ map: "town", particles: [ember] });
+    // (they are kept while walking on, and sent anew in another copy)
+    loaded.mockClear();
+    await syncNpcChunks(inside("a1", 1100));
+    expect(sentNpcIds()).toEqual([]);
+    await syncNpcChunks(inside("b2"));
+    expect(sentNpcIds()).toEqual([1]);
+  });
+
   test("a warp preload and npcForClient use the held particle list", async () => {
     const ember = { name: "ember", size: 2 };
     const r = redisLike({ maps: MAPS, npcs: [npc(1, 100, 100, { particles: "ember" })], particles: [ember] });

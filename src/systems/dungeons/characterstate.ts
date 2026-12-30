@@ -10,16 +10,17 @@ interface Row {
     portal_map: string | null;
     portal_x: number | null;
     portal_y: number | null;
+    dungeon_choice: string | null;
 }
 
-const NONE: Row = { window_start: 0, used: 0, portal_map: null, portal_x: null, portal_y: null };
+const NONE: Row = { window_start: 0, used: 0, portal_map: null, portal_x: null, portal_y: null, dungeon_choice: null };
 
 const whole = (value: unknown) => (Number.isFinite(Number(value)) ? Math.trunc(Number(value)) : 0);
 
 const rows = rowCache<Row>("dungeon_characters", async (username) => {
     const characterId = await characterIdOf(String(username));
     if (characterId === null) return { ...NONE };
-    const [row] = (await query("SELECT window_start, used, portal_map, portal_x, portal_y FROM dungeon_characters WHERE character_id = ?", [characterId])) as any[];
+    const [row] = (await query("SELECT window_start, used, portal_map, portal_x, portal_y, dungeon_choice FROM dungeon_characters WHERE character_id = ?", [characterId])) as any[];
     if (!row) return { ...NONE };
     const has = row.portal_map !== null && row.portal_map !== undefined && row.portal_x !== null && row.portal_y !== null;
     return {
@@ -28,6 +29,7 @@ const rows = rowCache<Row>("dungeon_characters", async (username) => {
         portal_map: has ? String(row.portal_map) : null,
         portal_x: has ? whole(row.portal_x) : null,
         portal_y: has ? whole(row.portal_y) : null,
+        dungeon_choice: row.dungeon_choice ?? null,
     };
 }, { perPlayer: true });
 
@@ -90,6 +92,18 @@ export const dungeonCharacters = {
                 { window_start: 0, used: 0 },
             );
         });
+    },
+    /** The difficulty and raid size the character goes in with, as kept (choice.ts). */
+    async choice(username: string): Promise<string | null> {
+        return (await rows.get(username))?.dungeon_choice ?? null;
+    },
+    setChoice(username: string, choice: string): Promise<void> {
+        return oneAtATime(username, () => write(
+            username,
+            "INSERT INTO dungeon_characters (character_id, dungeon_choice) VALUES (?, ?) ON DUPLICATE KEY UPDATE dungeon_choice = ?",
+            (id) => [id, choice, choice],
+            { dungeon_choice: choice },
+        ));
     },
     async portal(username: string): Promise<PortalSpot | null> {
         const row = (await rows.get(username)) ?? NONE;

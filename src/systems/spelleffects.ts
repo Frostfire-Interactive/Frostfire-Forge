@@ -1,4 +1,5 @@
 import playerCache from "../services/playermanager";
+import { byAnyCase } from "../modules/lookup";
 import * as aoiReverse from "../services/aoiReverseIndex";
 import { packetManager } from "../socket/packet_manager";
 import assetCache from "../services/assetCache";
@@ -120,7 +121,7 @@ async function resolveParticleNames(targetParticles: string | undefined): Promis
   const names = targetParticles.split(",").map((n) => n.trim()).filter(Boolean);
   if (names.length === 0) return null;
   const resolved = names
-    .map((name) => particleCache.find((p) => p.name && p.name.toLowerCase() === name.toLowerCase()))
+    .map((name) => byAnyCase(particleCache, name))
     .filter((p): p is Particle => p != null);
   return resolved.length > 0 ? resolved : null;
 }
@@ -758,6 +759,8 @@ registerEffectsPayloadProvider((player: any) => {
       particles: v.particles || null,
       ...(v.body ? { body: v.body } : {}),
       isVisual: true,
+      // (another one each time the spell lands, so that each hit is seen)
+      hit: v.expiresAt,
     }));
 });
 

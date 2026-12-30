@@ -1,4 +1,5 @@
 import assetCache from "../services/assetCache";
+import { byAnyCase } from "../modules/lookup";
 import { atomically } from "../services/batch";
 import log from "../modules/logger";
 import bags from "./bags";
@@ -138,7 +139,7 @@ export async function hasRoomForAll(username: string, wanted: ReadonlyArray<{ it
   const held = new Set(rows.map((row) => lower(row.item ?? row.name)));
   let slots = 0;
   for (const { item, quantity } of wanted) {
-    if (wearable(known.find((one) => lower(one.name) === lower(item)))) slots += quantity;
+    if (wearable(byAnyCase(known, item))) slots += quantity;
     else if (!held.has(lower(item))) slots += 1;
   }
   return slots === 0 || rows.length + slots <= (await bags.capacity(username));
@@ -190,14 +191,14 @@ const vendors = {
   async buy(username: string, npc: Pick<Npc, "vendor_items">, itemName: string, quantity: unknown = 1): Promise<VendorAnswer> {
     if (!wholeFromOne(quantity, BUY_AMOUNT_MAX)) return refuse(AMOUNT);
     const entry = stockOf(npc).find((stocked) => lower(stocked.item) === lower(itemName));
-    const definition = entry && (await definitions()).find((item) => lower(item.name) === lower(entry.item));
+    const definition = entry && (byAnyCase(await definitions(), entry.item) as Item | undefined);
     if (!entry || !definition) return refuse("They do not sell that.");
     return purchase(lower(username), definition.name, quantity as number, priceAt(entry, definition) * (quantity as number));
   },
   async sell(username: string, itemName: string, quantity?: unknown): Promise<VendorAnswer> {
     const name = lower(username);
     if (quantity !== undefined && !wholeFromOne(quantity, 2147483647)) return refuse(AMOUNT);
-    const definition = (await definitions()).find((item) => lower(item.name) === lower(itemName));
+    const definition = byAnyCase(await definitions(), itemName) as Item | undefined;
     if (!definition) return refuse("You do not have that.");
     const item = definition.name;
     if (definition.type === "quest") return refuse(`${item} is a quest item and cannot be sold.`);

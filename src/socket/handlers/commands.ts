@@ -48,13 +48,13 @@ import { onPeerNews, tellPeers } from "../../cluster/peernews";
 import { settledPick } from "../../systems/weathercycle";
 import { MAX_SPEED_OVERRIDE, MIN_SPEED_OVERRIDE } from "../../systems/speedoverride";
 import { bodySizeOf, MAX_BODY_SIZE, MIN_BODY_SIZE, shownSize } from "../../systems/bodysize";
-import { greetContacts, tellContactsOffline } from "../contacts";
-import { copyEntrance } from "../dungeons";
+import { copyRespawn } from "../dungeons";
+import { battleGraveyard, watchesInside } from "../battlefield";
+import { showStealth } from "../stealthshown";
 import { registerWhisperReach, whisperReach } from "../stealthoffline";
 import { decryptPrivateKey, decryptRsa, _privateKey } from "../../modules/cipher";
 import { drainQueries } from "../../controllers/sqldatabase";
 import { getPlayerSpriteSheetData, getIconUrl, getMountSpriteUrl } from "../../modules/spriteSheetManager";
-import { ghosts } from "../../cluster/ghosts";
 import { gracefulShutdown } from "../server.ts";
 import { followWhitelist, isWhitelistEnabled, setWhitelistEnabled, shareWhitelistChanges } from "../../services/whitelist";
 import { listener } from "../../modules/event_bus";
@@ -67,7 +67,7 @@ import { setLock as setSubscriptionLock, isLockId as isSubscriptionLock, subscri
 import { forgetLook } from "../looks";
 import { summonMove } from "../summonmove";
 import gameLoop from "../../services/gameloop";
-import { maxCommandLength, TORNADO, bumpStateRevision, busyNote, channelLineOk, chatHearing, chatLinksOf, chatRateOk, defaultMap, despawnBatchQueue, destinationLayerFor, draggedPlayersMap, filterPlayersByMap, forceStopPlayerMovement, getAnimationNameForDirection, guardedAction, guildDone, guildEditOk, handlePlayerDeath, isCiphertext, kickedFromGuild, mapPropertiesCache, maps, noticeRegion, offerInvitation, officerChat, panelCommands, panelHears, placePlayer, pushGuild, queueSpawnForReceivers, resolvedWeatherCache, showClockHere, reviveDeps, resyncNpcChunks, rowOf, sendAnimationTo, sendIgnoreAnswer, sendPacket, sendReport, sendToWholeMap, spawnBatchQueue, stateRevision, subscriptionLocked, takeInMapChange, transitionPlayerToMap, weatherShown, withSender, worldsCache } from "../receiver";
+import { maxCommandLength, TORNADO, bumpStateRevision, busyNote, channelLineOk, chatHearing, chatLinksOf, chatRateOk, defaultMap, despawnBatchQueue, destinationLayerFor, draggedPlayersMap, filterPlayersByMap, forceStopPlayerMovement, getAnimationNameForDirection, guardedAction, guildDone, guildEditOk, handlePlayerDeath, isCiphertext, kickedFromGuild, mapPropertiesCache, maps, noticeRegion, offerInvitation, officerChat, panelCommands, panelHears, placePlayer, pushGuild, resolvedWeatherCache, showClockHere, reviveDeps, resyncNpcChunks, rowOf, sendAnimationTo, sendIgnoreAnswer, sendPacket, sendReport, sendToWholeMap, spawnBatchQueue, stateRevision, subscriptionLocked, takeInMapChange, transitionPlayerToMap, weatherShown, withSender, worldsCache } from "../receiver";
 import { remoteAdminOf } from "../arrival";
 import { revivePlayer } from "../revive";
 import { trackPacket } from "../../cluster/inflight";
@@ -224,7 +224,7 @@ export async function catchUpServerOrders(): Promise<void> {
   if (kept.restartEndsAt !== null) followServerOrder({ what: "restart", endsAt: kept.restartEndsAt }, serverOrderDeps());
 }
 
-/** The RESPAWN command's body: alive, at the entrance of the dungeon they are in, or at the default map's spawn. An offline target is a row: where they will log in changes. */
+/** The RESPAWN command's body: alive, where the dead come back in the dungeon they are in, or at the default map's spawn. An offline target is a row: where they will log in changes. */
 async function respawnPlayer(targetPlayer: any, tell: (message: string) => void): Promise<void> {
   const defaultMapProps = mapPropertiesCache.find(
     (m: any) => m.name === `${defaultMap}.json`
@@ -237,11 +237,13 @@ async function respawnPlayer(targetPlayer: any, tell: (message: string) => void)
     : 0;
 
   const online = !!playerCache.get(targetPlayer.id);
+  // Staff takes a duelist away: the duel is called off first, and nobody loses it (duels.ts cancelDuel).
+  if (online) cancelDuel(targetPlayer.id);
   const here = online ? String(targetPlayer.location.map).replace(".json", "") : "";
-  const entrance = isCopyKey(here) ? await copyEntrance(here).catch((e: any) => {
+  const entrance = (online ? battleGraveyard(targetPlayer) : null) ?? (isCopyKey(here) ? await copyRespawn(here).catch((e: any) => {
     log.error(`Copy entrance for ${targetPlayer.username} could not be read: ${e?.message || e}`);
     return null;
-  }) : null;
+  }) : null);
   const spot = { map: entrance ? here : String(defaultMap).replace(".json", ""), x: Math.round(entrance?.x ?? centerX), y: Math.round(entrance?.y ?? centerY) };
 
   if (!entrance) {
@@ -269,7 +271,7 @@ async function respawnPlayer(targetPlayer: any, tell: (message: string) => void)
     }
     if (targetPlayer.stats) {
       targetPlayer.stats.health = targetPlayer.stats.total_max_health;
-      targetPlayer.stats.stamina = targetPlayer.stats.total_max_stamina;
+      targetPlayer.stats.mana = targetPlayer.stats.total_max_mana;
     }
     playerCache.set(targetPlayer.id, targetPlayer);
     if (onThisMap) await resyncNpcChunks(targetPlayer, targetPlayer.wt); // the NPCs round the spot
@@ -370,13 +372,14 @@ async function giveItem(targetName: string, id: string, itemDef: Item, quantity:
         equipment_slot: itemDef?.equipment_slot || null,
         bag_slots: itemDef?.bag_slots ?? null,
         stat_health: itemDef?.stat_health ?? null,
-        stat_stamina: itemDef?.stat_stamina ?? null,
+        stat_mana: itemDef?.stat_mana ?? null,
         stat_armor: itemDef?.stat_armor ?? null,
         stat_damage: itemDef?.stat_damage ?? null,
         stat_healing: itemDef?.stat_healing ?? null,
         stat_critical_chance: itemDef?.stat_critical_chance ?? null,
         stat_critical_damage: itemDef?.stat_critical_damage ?? null,
         stat_avoidance: itemDef?.stat_avoidance ?? null,
+        stat_resilience: itemDef?.stat_resilience ?? null,
         level_requirement: itemDef?.level_requirement ?? null,
         description: itemDef?.description || '',
       };
@@ -515,88 +518,14 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
 
       case "STEALTH": {
         if (!currentPlayer?.isAdmin) return;
+        // Whoever stands in a battle to watch it stays unseen there (socket/battlewatch.ts).
+        if (watchesInside(currentPlayer)) {
+          sendPacket(wt, packetManager.notify({ message: "You stay hidden while you spectate a battle." }));
+          break;
+        }
         const isStealth = await player.toggleStealth(currentPlayer.username);
         currentPlayer.isStealth = isStealth;
-        ghosts.touch("player", currentPlayer.id);
-        const playersInMap = filterPlayersByMap(currentPlayer.location.map);
-        const stealthData = {
-          id: wt.data.id,
-          isStealth: currentPlayer.isStealth,
-        };
-        sendPacket(wt, packetManager.stealth(stealthData));
-        playersInMap.forEach((player) => {
-          const stealthData = {
-            id: wt.data.id,
-            isStealth: currentPlayer.isStealth,
-          };
-          sendPacket(player.wt, packetManager.stealth(stealthData));
-        });
-        ghosts.relay("player", String(currentPlayer.id), packetManager.stealth(stealthData), false);
-        if (isStealth) {
-          // When stealthing, despawn from other players (admins can still see stealthed players)
-          playersInMap.forEach((player) => {
-            if (player.id === currentPlayer.id) return;
-            if (player.isAdmin) return;
-            forgetLook(player.wt, String(currentPlayer.id));
-            sendPacket(player.wt, packetManager.despawnPlayer(currentPlayer.id as string));
-          });
-        } else if (!isStealth) {
-          bumpStateRevision();
-          const animationName = getAnimationNameForDirection(
-            currentPlayer.location.position?.direction || "down",
-            !!currentPlayer.moving,
-            !!currentPlayer.mounted,
-            currentPlayer.mount_type,
-            poseOf(currentPlayer)
-          );
-          const playerSpriteData = await getPlayerSpriteSheetData(animationName, currentPlayer.equipment || null);
-          const mountSpriteForBatch = currentPlayer.mount_type ? getMountSpriteUrl(currentPlayer.mount_type) : null;
-
-          let spriteData = null;
-          if (playerSpriteData?.bodySprite || playerSpriteData?.headSprite || mountSpriteForBatch) {
-            spriteData = {
-              mountSprite: mountSpriteForBatch,
-              bodySprite: playerSpriteData.bodySprite || null,
-              headSprite: playerSpriteData.headSprite || null,
-              armorHelmetSprite: playerSpriteData.armorHelmetSprite || null,
-              armorShoulderguardsSprite: playerSpriteData.armorShoulderguardsSprite || null,
-              armorNeckSprite: playerSpriteData.armorNeckSprite || null,
-              armorHandsSprite: playerSpriteData.armorHandsSprite || null,
-              armorChestSprite: playerSpriteData.armorChestSprite || null,
-              armorFeetSprite: playerSpriteData.armorFeetSprite || null,
-              armorLegsSprite: playerSpriteData.armorLegsSprite || null,
-              armorWeaponSprite: playerSpriteData.armorWeaponSprite || null, armorOffHandWeaponSprite: playerSpriteData.armorOffHandWeaponSprite || null, armorBeltSprite: playerSpriteData.armorBeltSprite || null, armorCapeSprite: playerSpriteData.armorCapeSprite || null, armorWristguardsSprite: playerSpriteData.armorWristguardsSprite || null,
-              animationState: playerSpriteData.animationState,
-            };
-          }
-
-          const nonAdminPlayers = playersInMap.filter((player) => {
-            if (player.id === currentPlayer.id) return false;
-            if (player.isAdmin) return false;
-            return true;
-          });
-
-          queueSpawnForReceivers(currentPlayer, nonAdminPlayers, spriteData);
-
-          for (const player of nonAdminPlayers) {
-            const moveXYData = {
-              i: wt.data.id,
-              d: {
-                x: Number(currentPlayer.location.position.x),
-                y: Number(currentPlayer.location.position.y),
-                dr: currentPlayer.location.position.direction
-              },
-              r: stateRevision(),
-              s: currentPlayer.isStealth ? 1 : 0
-            };
-
-            if (currentPlayer.location.position?.direction) {
-              sendPacket(player.wt, packetManager.moveXY(moveXYData));
-            }
-          }
-        }
-        await (currentPlayer.isStealth ? tellContactsOffline(currentPlayer) : greetContacts(currentPlayer));
-        listener.emit(Events.PLAYER_STEALTH_CHANGE, { player: currentPlayer, isStealth: currentPlayer.isStealth });
+        await showStealth(currentPlayer);
         break;
       }
 
@@ -2246,7 +2175,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           }
 
           case "DE":
-          case "DUNGEONEDITOR": {
+          case "DUNGEONEDITOR":
+          case "INSTANCEEDITOR": {
             if (!(await dungeonEditor.canUseEditor(currentPlayer))) {
               sendPacket(wt, packetManager.notify({ message: "You don't have permission to use this command" }));
               break;

@@ -15,7 +15,7 @@ let reportsInsertId = true;
 
 const NUMBERED = ["npcs", "mounts", "items"];
 const WHOLE = ["size", "lifetime", "visible", "amount", "interval", "affected_by_weather", "zIndex", "static_light", "affected_by_time", "hidden", "quest_giver", "ring"];
-const FRACTION = ["opacity", "staggertime", "glow_intensity", "glow_radius", "brightness", "flicker", "ground_light", "fade_in", "hover", "hover_time"];
+const FRACTION = ["opacity", "staggertime", "glow_intensity", "glow_radius", "brightness", "flicker", "ground_light", "fade_in", "hover", "hover_time", "burst", "drag", "spin", "vary", "core", "aim", "orbit", "weave", "delay"];
 
 /** A value as a column keeps it. */
 function kept(column: string, value: any): any {
@@ -164,6 +164,7 @@ const SMOKE = {
   velocity: { x: 0, y: -0.5 }, interval: 300, amount: 2, staggertime: 0.5, spread: { x: 6, y: 1 }, currentLife: null, initialVelocity: null,
   weather: "none", affected_by_weather: false, zIndex: 0, glow_intensity: 0, glow_radius: 0, static_light: false, brightness: 1,
   affected_by_time: true, time_on: "18:00", time_off: "06:00", image: "puff.png", blend: "normal", color_end: null, size_end: 0, flicker: 0, ground_light: 0, fade_in: 0.4, directions: null, ring: false, shape: "round", hover: 0, hover_time: 4,
+  burst: 0, drag: 0, spin: 0, vary: 0, core: 0.5, aim: 0, orbit: 0, weave: 0, delay: 0,
 };
 /** A particle as the particle editor sends it: pairs as "x,y" text. */
 const sent = (over: Row = {}) => ({
@@ -764,12 +765,33 @@ describe("particles", () => {
     expect(["floats", "floats2"].map((name) => now.find((p) => p.name === name)).map((p) => [p?.hover, p?.hover_time])).toEqual([[1.5, 5], [0, 4]]);
   });
 
+  test("how a particle bursts, slows, tumbles, varies and glows is kept, within what each can be", async () => {
+    await particles.add(sent({ name: "shard", shape: "shard", burst: 120, drag: 3.5, spin: 90, vary: 0.4, core: 0.8 }));
+    await particles.add(sent({ name: "shard2", shape: "nova", burst: -5, drag: -1, spin: -90, vary: 3, core: 7 }));
+    const now = await particles.list();
+    const of = (name: string) => { const p = now.find((q) => q.name === name)!; return [p.shape, p.burst, p.drag, p.spin, p.vary, p.core]; };
+    expect([of("shard"), of("shard2"), of("ember")]).toEqual([["shard", 120, 3.5, 90, 0.4, 0.8], ["nova", -5, 0, 0, 1, 1], ["round", 0, 0, 0, 0, 0.5]]);
+    await reread("particles");
+    expect(copyOf(await particles.list())).toEqual(copyOf(now));
+  });
+
+  test("how a particle aims, circles, winds and waits is kept, within what each can be", async () => {
+    await particles.add(sent({ name: "arc", shape: "rune", aim: 0.6, orbit: -90, weave: 6, delay: 120 }));
+    await particles.add(sent({ name: "arc2", shape: "toll", aim: 7, orbit: "x", weave: -4, delay: -1 }));
+    const now = await particles.list();
+    const of = (name: string) => { const p = now.find((q) => q.name === name)!; return [p.shape, p.aim, p.orbit, p.weave, p.delay]; };
+    expect([of("arc"), of("arc2"), of("ember")]).toEqual([["rune", 0.6, -90, 6, 120], ["toll", 1, 0, 0, 0], ["round", 0, 0, 0, 0]]);
+    await reread("particles");
+    expect(copyOf(await particles.list())).toEqual(copyOf(now));
+  });
+
   test("a particle's shape is kept: a star or a ring as sent, anything else (or none) as round", async () => {
     await particles.add(sent({ name: "glint", shape: "star" }));
     await particles.add(sent({ name: "halo", shape: "ring" }));
+    await particles.add(sent({ name: "pyre", shape: "smolder" }));
     await particles.add(sent({ name: "glint2", shape: "bogus" } as any));
     const now = await particles.list();
-    expect(["glint", "halo", "glint2", "ember"].map((name) => now.find((p) => p.name === name)?.shape)).toEqual(["star", "ring", "round", "round"]);
+    expect(["glint", "halo", "pyre", "glint2", "ember"].map((name) => now.find((p) => p.name === name)?.shape)).toEqual(["star", "ring", "smolder", "round", "round"]);
   });
 
   test("a particle's blend is kept: normal as sent, anything else (or none, a row saved before it) as light", async () => {

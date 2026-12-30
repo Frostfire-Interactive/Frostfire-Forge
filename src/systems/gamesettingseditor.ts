@@ -92,7 +92,7 @@ const contextNow = (): SettingContext => {
 };
 
 /** The formulas the game floors when it uses them (store.ts formula()); a preview of any other shows the real value. */
-const FLOORED_FORMULAS = new Set(["xpToNextLevel", "maxHealth", "maxStamina"]);
+const FLOORED_FORMULAS = new Set(["xpToNextLevel", "maxHealth", "maxMana"]);
 
 /** Rows of a formula at every level up to the cap (or PREVIEW_LEVELS without one), floored as the game floors that formula. */
 export function previewRows(def: SettingDef, text: string, cap: number): Array<[number, number]> {
@@ -108,7 +108,7 @@ const xpText = (): string => String(currentValues().xpToNextLevel ?? defOf("xpTo
 
 /**
  * What a save would hold, checked by the registry under the current values (a level cap there is also held to the XP
- * curve, and to the health and stamina formulas). Nothing is written.
+ * curve, and to the health and mana formulas). Nothing is written.
  */
 function check(def: SettingDef, raw: unknown): { ok: true; value: number | string } | { ok: false; error: string } {
   return validateValue(def, raw, contextNow());

@@ -2,6 +2,7 @@
 // one group replace each other; those of different groups add up. They are kept in the database with the item that gave
 // them, in the same transaction that takes the item, so a logout, a node swap or a restart loses none.
 import assetCache from "../services/assetCache";
+import { byAnyCase } from "../modules/lookup";
 import type { Batch } from "../services/batch";
 import query from "../controllers/sqldatabase";
 import log from "../modules/logger";
@@ -21,10 +22,11 @@ export const EFFECT_STATS = [
   ["stat_healing", "Healing", ""],
   ["stat_armor", "Armor", "%"],
   ["stat_health", "Health", ""],
-  ["stat_stamina", "Stamina", ""],
+  ["stat_mana", "Mana", ""],
   ["stat_critical_chance", "Critical Chance", "%"],
   ["stat_critical_damage", "Critical Damage", "%"],
   ["stat_avoidance", "Avoidance", "%"],
+  ["stat_resilience", "Resilience", ""],
 ] as const;
 type EffectStat = (typeof EFFECT_STATS)[number][0];
 
@@ -126,7 +128,7 @@ const itemEffects = {
       if (found.some((row) => Number(row.expires_at) <= now)) await query("DELETE FROM item_effects WHERE character_id = ? AND expires_at <= ?", [characterId, now]);
       const items = found.length > 0 ? ((await assetCache.get("items")) as Item[]) || [] : [];
       hold(player, found.flatMap((row): ActiveEffect[] => {
-        const item = items.find((one) => lower(one.name) === lower(row.item)), effect = effectOf(item), expiresAt = Number(row.expires_at);
+        const item = byAnyCase(items, row.item) as Item | undefined, effect = effectOf(item), expiresAt = Number(row.expires_at);
         return item && effect && expiresAt > now ? [{ ...effect, group: String(row.effect_group), item: item.name, icon: item.icon ?? null, expiresAt }] : [];
       }));
     } catch (error) {
@@ -155,7 +157,7 @@ const itemEffects = {
         const value = given[key];
         if (!value) continue;
         if (key === "stat_health") stats.total_max_health = Math.max(1, (stats.total_max_health || 0) + value);
-        else if (key === "stat_stamina") stats.total_max_stamina = Math.max(1, (stats.total_max_stamina || 0) + value);
+        else if (key === "stat_mana") stats.total_max_mana = Math.max(1, (stats.total_max_mana || 0) + value);
         else stats[key] = Math.max(0, (stats[key] || 0) + value);
       }
     }

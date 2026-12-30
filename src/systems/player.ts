@@ -1,4 +1,5 @@
 import query, { GuardError, transaction } from "../controllers/sqldatabase";
+import { byMap } from "../modules/lookup";
 import { verify, randomBytes } from "../modules/hash";
 import log from "../modules/logger";
 import { clusterEnabled, regionId } from "../cluster/config";
@@ -367,7 +368,7 @@ async function wroteLayout(username: string, column: "hotbar_config" | "inventor
 }
 
 // The caches of the per-player tables the guest clean-up deletes from.
-const CLEANED = ["accounts", "account_ids", "inventory", "stats", "clientconfig", "quest_log", "currency", "collectables", "equipment", "learned_spells", "spell_usage", "permissions", "friends", "bags", "ignores", "character_professions", "crafting_known", "character_class"];
+const CLEANED = ["accounts", "account_ids", "inventory", "stats", "clientconfig", "quest_log", "currency", "collectables", "equipment", "learned_spells", "spell_usage", "permissions", "friends", "bags", "ignores", "character_professions", "crafting_known", "character_class", "subclass_hotbars"];
 const GUEST_NAMED: readonly [string, string][] = [
   ...["inventory", "stats", "clientconfig", "quest_log", "quest_objective_progress", "friendslist", "ignores", "player_home", "currency", "guild_members", "cutscene_views", "collectables", "learned_spells", "equipment", "bags", "player_achievements"].map((table) => [table, "username"] as [string, string]),
   ["permissions", "username"],
@@ -533,7 +534,7 @@ export async function hasLineOfSight(
   let mapDataCached = mapCache.get(mapKey) ?? cacheWorldMap(mapKey);
   if (!mapDataCached) {
     const mapProperties = (await assetCache.get("mapProperties")) as MapProperties[];
-    const mapData = mapProperties?.find((m: any) => m.name.replace(".json", "") === mapKey);
+    const mapData = byMap(mapProperties, mapKey);
     if (!mapData) return false;
 
     const collisionData = await assetCache.getNested(mapKey, "collision");
@@ -718,7 +719,7 @@ const player = {
       await query("UPDATE accounts SET active_character_id = ? WHERE id = ?", [characterId, accountId]);
 
       await query(
-        "INSERT INTO stats (character_id, health, max_health, stamina, max_stamina, xp, max_xp, level, stat_critical_damage, stat_critical_chance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO stats (character_id, health, max_health, mana, max_mana, xp, max_xp, level, stat_critical_damage, stat_critical_chance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [characterId, 100, 100, 100, 100, 0, 100, 1, 10, 10]
       );
 
@@ -909,13 +910,13 @@ const player = {
       values: [location.map, at, direction, characterId],
       mustChange: false,
     }];
-    const savedStats = stats && stats.health && stats.max_health && stats.stamina && stats.max_stamina
-      ? { health: stats.health, max_health: stats.max_health, stamina: stats.stamina, max_stamina: stats.max_stamina }
+    const savedStats = stats && stats.health && stats.max_health && stats.mana && stats.max_mana
+      ? { health: stats.health, max_health: stats.max_health, mana: stats.mana, max_mana: stats.max_mana }
       : null;
     if (savedStats) {
       statements.push({
-        sql: "UPDATE stats SET health = ?, max_health = ?, stamina = ?, max_stamina = ? WHERE character_id = ?",
-        values: [savedStats.health, savedStats.max_health, savedStats.stamina, savedStats.max_stamina, characterId],
+        sql: "UPDATE stats SET health = ?, max_health = ?, mana = ?, max_mana = ? WHERE character_id = ?",
+        values: [savedStats.health, savedStats.max_health, savedStats.mana, savedStats.max_mana, characterId],
         mustChange: false,
       });
     }
@@ -1291,9 +1292,9 @@ const player = {
       health: stats.health,
       max_health: stats.max_health,
       total_max_health: stats.max_health,
-      stamina: stats.stamina,
-      max_stamina: stats.max_stamina,
-      total_max_stamina: stats.max_stamina,
+      mana: stats.mana,
+      max_mana: stats.max_mana,
+      total_max_mana: stats.max_mana,
       level: stats.level,
       xp: stats.xp,
       max_xp: stats.max_xp,
@@ -1303,7 +1304,7 @@ const player = {
       stat_damage: stats.stat_damage,
       stat_healing: stats.stat_healing,
       stat_health: stats.stat_health,
-      stat_stamina: stats.stat_stamina,
+      stat_mana: stats.stat_mana,
       stat_avoidance: stats.stat_avoidance,
     };
   },
@@ -1315,24 +1316,24 @@ const player = {
     if (
       !stats.health ||
       !stats.max_health ||
-      !stats.stamina ||
-      !stats.max_stamina
+      !stats.mana ||
+      !stats.max_mana
     )
       return;
     const saved = {
       health: stats.health,
       max_health: stats.max_health,
-      stamina: stats.stamina,
-      max_stamina: stats.max_stamina,
+      mana: stats.mana,
+      max_mana: stats.max_mana,
     };
     const characterId = isId(ref.characterId) ? Number(ref.characterId) : await needCharacterId(username);
     const response = await writing(statRows, username, () => query(
-      "UPDATE stats SET health = ?, max_health = ?, stamina = ?, max_stamina = ? WHERE character_id = ?",
+      "UPDATE stats SET health = ?, max_health = ?, mana = ?, max_mana = ? WHERE character_id = ?",
       [
         saved.health,
         saved.max_health,
-        saved.stamina,
-        saved.max_stamina,
+        saved.mana,
+        saved.max_mana,
         characterId,
       ]
     ));
@@ -1347,8 +1348,8 @@ const player = {
     const saved = {
       health: stats.health,
       max_health: stats.max_health,
-      stamina: stats.stamina,
-      max_stamina: stats.max_stamina,
+      mana: stats.mana,
+      max_mana: stats.max_mana,
       xp: stats.xp,
       max_xp: stats.max_xp,
       level: stats.level,
@@ -1360,7 +1361,7 @@ const player = {
       stat_avoidance: stats.stat_avoidance,
     };
     const response = await writing(statRows, username, async () => query(
-      "UPDATE stats SET health = ?, max_health = ?, stamina = ?, max_stamina = ?, xp = ?, max_xp = ?, level = ?, stat_critical_damage = ?, stat_critical_chance = ?, stat_armor = ?, stat_damage = ?, stat_healing = ?, stat_avoidance = ? WHERE character_id = ?",
+      "UPDATE stats SET health = ?, max_health = ?, mana = ?, max_mana = ?, xp = ?, max_xp = ?, level = ?, stat_critical_damage = ?, stat_critical_chance = ?, stat_armor = ?, stat_damage = ?, stat_healing = ?, stat_avoidance = ? WHERE character_id = ?",
       [...Object.values(saved), await needCharacterId(username)]
     ));
     await wrote(statRows, username, saved, whole(...Object.values(saved)));
@@ -1405,10 +1406,10 @@ const player = {
         stats.max_xp = player.getNewMaxXp(stats.level);
 
         stats.max_health = player.getMaxHealthForLevel(stats.level);
-        stats.max_stamina = player.getMaxStaminaForLevel(stats.level);
+        stats.max_mana = player.getMaxManaForLevel(stats.level);
 
         stats.health = stats.max_health;
-        stats.stamina = stats.max_stamina;
+        stats.mana = stats.max_mana;
         // At the limit the XP left over is dropped and the stored XP stays below max_xp (0); the bar shows full only
         // in what is sent (xpshown.ts), so a raised cap asks for this level's target.
         if (levelLimit > 0 && stats.level >= levelLimit) break;
@@ -1419,10 +1420,10 @@ const player = {
     }
 
     const saved: Partial<StatsData> = leveledUp
-      ? { xp: stats.xp, max_xp: stats.max_xp, level: stats.level, max_health: stats.max_health, health: stats.health, max_stamina: stats.max_stamina, stamina: stats.stamina }
+      ? { xp: stats.xp, max_xp: stats.max_xp, level: stats.level, max_health: stats.max_health, health: stats.health, max_mana: stats.max_mana, mana: stats.mana }
       : { xp: stats.xp, max_xp: stats.max_xp, level: stats.level };
     const sql = leveledUp
-      ? "UPDATE stats SET xp = ?, max_xp = ?, level = ?, max_health = ?, health = ?, max_stamina = ?, stamina = ? WHERE character_id = ?"
+      ? "UPDATE stats SET xp = ?, max_xp = ?, level = ?, max_health = ?, health = ?, max_mana = ?, mana = ? WHERE character_id = ?"
       : "UPDATE stats SET xp = ?, max_xp = ?, level = ? WHERE character_id = ?";
     if (batch && pending) {
       Object.assign(pending.saved, saved);
@@ -1449,8 +1450,8 @@ const player = {
   getMaxHealthForLevel: (level: number) => {
     return formula("maxHealth")(level);
   },
-  getMaxStaminaForLevel: (level: number) => {
-    return formula("maxStamina")(level);
+  getMaxManaForLevel: (level: number) => {
+    return formula("maxMana")(level);
   },
   increaseLevel: async (username: string) => {
     if (!username) return;
@@ -1621,7 +1622,7 @@ const player = {
     if (mapCache.has(mapKey) || cacheWorldMap(mapKey)) return;
 
     const mapProperties = await assetCache.get("mapProperties") as MapProperties[];
-    const mapData = mapProperties.find((m: any) => m.name.replace(".json", "") === mapKey);
+    const mapData = byMap(mapProperties, mapKey);
     if (!mapData) {
       log.warn(`[preloadMapCollision] no mapProperties entry for "${mapKey}" - movement will be blocked (no_map_data)`);
       return;
@@ -1664,7 +1665,7 @@ const player = {
     if (!mapDataCached) {
 
       const mapProperties = mapPropertiesCache || (await assetCache.get("mapProperties")) as MapProperties[];
-      const mapData = mapProperties.find((m: any) => m.name.replace(".json", "") === mapKey);
+      const mapData = byMap(mapProperties, mapKey);
       if (!mapData) return { value: true, reason: "no_map_data" };
 
       let collisionData: any;
@@ -1838,7 +1839,8 @@ const player = {
       upright: -45,
     };
 
-    if (!isSelf) {
+    // (whoever stands on the very same spot, as a group does on arrival, is in no direction)
+    if (!isSelf && (dx !== 0 || dy !== 0)) {
       const targetAngle = directionAngles[direction];
       if (targetAngle === undefined || !isFacingTarget(targetAngle)) {
         return { value: false, reason: "direction" };
@@ -1851,7 +1853,7 @@ const player = {
     const inDuel = harmful && !isSelf && areDueling(String(self.id), String(target.id));
     if (!inDuel) {
       // Only a harmful spell answers to PVP=false and the no-PvP zones: a heal or a buff is cast anywhere.
-      if (harmful && !isSelf && !pvpEnabled()) return { value: false, reason: "nopvp" };
+      if (harmful && !isSelf && !pvpEnabled(self.username)) return { value: false, reason: "nopvp" };
       const map = self.location.map;
       const pvpAllowed = (position: { x: number; y: number }) => player.isInPvPZone(map, position as PositionData, playerProperties);
       if (await targetedCastRefused(harmful, selfPosition, targetPosition, pvpAllowed)) return { value: false, reason: "nopvp" };
@@ -1943,12 +1945,13 @@ const player = {
     const id = await player.getSessionIdByUsername(username);
     const pcache = playerCache.get(id);
     if (!pcache) return;
+    const baseStats = await player.getStats(username) as StatsData;
+    // Copied only now: a hit or a heal may have landed while the row was read.
     const currentStats = { ...pcache.stats };
 
     currentStats.total_max_health = currentStats.max_health;
-    currentStats.total_max_stamina = currentStats.max_stamina;
+    currentStats.total_max_mana = currentStats.max_mana;
 
-    const baseStats = await player.getStats(username) as StatsData;
     if (baseStats) {
       currentStats.stat_critical_chance = baseStats.stat_critical_chance || 0;
       currentStats.stat_critical_damage = baseStats.stat_critical_damage || 0;
@@ -1957,6 +1960,7 @@ const player = {
       currentStats.stat_healing = baseStats.stat_healing || 0;
       currentStats.stat_avoidance = baseStats.stat_avoidance || 0;
     }
+    currentStats.stat_resilience = 0;
 
     const equippedItems = Object.values(pcache.equipment).filter((eqItem: any) => eqItem !== null);
     const items = [];
@@ -1975,13 +1979,14 @@ const player = {
         if (!item) continue;
         const itemData = items.find((it: any) => it.name.toLowerCase() === item.toLowerCase()) as StatsData;
         currentStats.total_max_health += itemData?.stat_health || 0;
-        currentStats.total_max_stamina += itemData?.stat_stamina || 0;
+        currentStats.total_max_mana += itemData?.stat_mana || 0;
         currentStats.stat_critical_chance += itemData?.stat_critical_chance || 0;
         currentStats.stat_critical_damage += itemData?.stat_critical_damage || 0;
         currentStats.stat_armor += itemData?.stat_armor || 0;
         currentStats.stat_damage += itemData?.stat_damage || 0;
         currentStats.stat_healing += itemData?.stat_healing || 0;
         currentStats.stat_avoidance += itemData?.stat_avoidance || 0;
+        currentStats.stat_resilience += itemData?.stat_resilience || 0;
       }
     }
 
@@ -2076,7 +2081,7 @@ const player = {
       isSubscribed,
       settings,
     ] = await Promise.all([
-      query("SELECT max_health, health, max_stamina, stamina, xp, max_xp, level, stat_critical_damage, stat_critical_chance, stat_armor, stat_damage, stat_healing, stat_health, stat_stamina, stat_avoidance FROM stats WHERE character_id = ?", [characterId]) as Promise<any[]>,
+      query("SELECT max_health, health, max_mana, mana, xp, max_xp, level, stat_critical_damage, stat_critical_chance, stat_armor, stat_damage, stat_healing, stat_health, stat_mana, stat_avoidance FROM stats WHERE character_id = ?", [characterId]) as Promise<any[]>,
       // Permissions are the account's.
       query("SELECT permissions FROM permissions WHERE username = ?", [accountUsername]) as Promise<any[]>,
       query("SELECT copper, silver, gold FROM currency WHERE character_id = ?", [characterId]) as Promise<any[]>,
@@ -2146,9 +2151,9 @@ const player = {
         max_health: stats.max_health,
         total_max_health: stats.max_health,
         health: stats.health,
-        max_stamina: stats.max_stamina,
-        total_max_stamina: stats.max_stamina,
-        stamina: stats.stamina,
+        max_mana: stats.max_mana,
+        total_max_mana: stats.max_mana,
+        mana: stats.mana,
         xp: stats.xp,
         // the curve's target for this level, not the one stored when it began (the curve may have changed since)
         max_xp: levelTarget(stats.level, stats.max_xp),
@@ -2159,7 +2164,7 @@ const player = {
         stat_damage: stats.stat_damage || 0,
         stat_healing: stats.stat_healing || 0,
         stat_health: stats.stat_health || 0,
-        stat_stamina: stats.stat_stamina || 0,
+        stat_mana: stats.stat_mana || 0,
         stat_avoidance: stats.stat_avoidance || 0,
         absorbtion: 0
       },

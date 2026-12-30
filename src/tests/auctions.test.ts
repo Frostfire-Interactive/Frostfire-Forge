@@ -535,6 +535,35 @@ describe("the sweep", () => {
 // ----------------------------------------------------------------- searching
 
 describe("searching", () => {
+  test("looking through the listings asks the database once; what is listed, bought or cancelled here shows at once", async () => {
+    const one = stored({ price: 1000 }), two = stored({ price: 2000 });
+    const ids = async (sort: any = "price") => (await auctions.search({ sort, page: 1 }, NOW)).rows.map((row) => row.id);
+    expect(await ids()).toEqual([one.id, two.id]);
+    db.sent.length = 0;
+    for (const sort of ["price", "unit", "time", "name"]) expect(await ids(sort)).toHaveLength(2);
+    expect(await auctions.mine("hero")).toHaveLength(2);
+    expect(db.sent).toEqual([]);
+
+    const posted = await auctions.post("hero", listing({ quantity: 1, price: coins(0, 0, 90) }), NOW);
+    if (!posted.ok) throw new Error(posted.message);
+    expect(await ids()).toEqual([posted.auction!.id, one.id, two.id]);
+    expect((await auctions.buy("ally", one.id, NOW)).ok).toBe(true);
+    expect((await auctions.cancel("hero", two.id, {}, NOW)).ok).toBe(true);
+    expect(await ids()).toEqual([posted.auction!.id]);
+  });
+
+  test("what another server changed: a listing sold there cannot be bought and is no longer shown; its new ones show after the sweep", async () => {
+    const row = stored();
+    expect((await auctions.search({ page: 1 }, NOW)).rows).toHaveLength(1);
+    Object.assign(row, { state: "sold", buyer: "someone", settled_at: NOW });
+    const other = stored({ price: 700 });
+    expect(await auctions.buy("ally", row.id, NOW)).toMatchObject({ ok: false });
+    expect(subjects("ally")).toEqual([]);
+    expect((await auctions.search({ page: 1 }, NOW)).rows).toEqual([]);
+    await auctions.sweep(NOW);
+    expect((await auctions.search({ page: 1 }, NOW)).rows.map((found) => found.id)).toEqual([other.id]);
+  });
+
   test("only active listings in time are found, and the lazy sweep runs first", async () => {
     const live = stored();
     stored({ state: "sold" });

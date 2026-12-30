@@ -13,14 +13,14 @@ afterEach(() => {
 const owned = (name: string, epoch = 4, over: any = {}) => ({
   username: name, ownerEpoch: epoch,
   location: { map: "main.json", position: { x: 101.6, y: 50.2, direction: "left" } },
-  stats: { health: 40, max_health: 100, stamina: 20, max_stamina: 50, level: 3 },
+  stats: { health: 40, max_health: 100, mana: 20, max_mana: 50, level: 3 },
   ...over,
 });
 
 test("a snapshot carries the epoch, the bare map, the rounded point and the four stats", () => {
   expect(snapshotOf(owned("Hero"), 1000)).toEqual({
     epoch: 4, at: 1000, username: "hero", map: "main", x: 102, y: 50, direction: "left",
-    stats: { health: 40, max_health: 100, stamina: 20, max_stamina: 50 },
+    stats: { health: 40, max_health: 100, mana: 20, max_mana: 50 },
   });
 });
 

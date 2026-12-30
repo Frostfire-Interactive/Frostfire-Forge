@@ -1,18 +1,39 @@
 import query from "../controllers/sqldatabase";
+import { onForgetPlayer } from "../services/datacache";
 import playerCache from "../services/playermanager";
 import { nameKey } from "./characterstore";
 
 /** Whether `id` is a characters.id as given (a whole number above 0). */
 const isId = (id: unknown): id is number => Number.isInteger(Number(id)) && Number(id) > 0;
 
-export async function characterIdOf(name: string | null | undefined): Promise<number | null> {
+/**
+ * How long the id of a character who is not online is kept. Characters are made and deleted by the gateway, which does
+ * not say so here, but the name of a deleted one is kept from others for days (CHARACTER_DELETE_GRACE_DAYS): a name
+ * cannot be another character's within this time.
+ */
+const ID_KEPT_MS = 60_000;
+const IDS_MOST = 10_000;
+const ids = new Map<string, { id: number; until: number }>();
+onForgetPlayer((username) => { if (username === null) ids.clear(); else ids.delete(nameKey(username)); });
+
+/** `fresh`: asks the database whether the character is still there, for what cannot be taken back (an item sent to them). */
+export async function characterIdOf(name: string | null | undefined, fresh = false): Promise<number | null> {
   if (!name) return null;
   const key = nameKey(name);
   const online = (playerCache as any)?.getByUsername?.(key);
   if (online && isId(online.characterId)) return Number(online.characterId);
+  const kept = ids.get(key);
+  if (kept && !fresh && kept.until > Date.now()) return kept.id;
   const rows = (await query("SELECT id FROM characters WHERE name_key = ? AND deleted_at IS NULL LIMIT 1", [key])) as any[];
   const id = Array.isArray(rows) ? rows[0]?.id : undefined;
-  return isId(id) ? Number(id) : null;
+  ids.delete(key);
+  if (!isId(id)) return null;
+  // (a login's worker holds nothing: see datacache.ts)
+  if (Bun.isMainThread) {
+    if (ids.size >= IDS_MOST) ids.clear();
+    ids.set(key, { id: Number(id), until: Date.now() + ID_KEPT_MS });
+  }
+  return Number(id);
 }
 
 export async function accountNameOf(name: string | null | undefined): Promise<string | null> {

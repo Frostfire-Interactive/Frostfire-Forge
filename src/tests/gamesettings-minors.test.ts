@@ -216,12 +216,12 @@ describe("E10, E11, E12: the editor's level cap, reset and store errors", () => 
 });
 
 describe("E13: the preview floors only the formulas the game floors", () => {
-  test("XP, health and stamina are floored; another formula shows its real value", () => {
+  test("XP, health and mana are floored; another formula shows its real value", () => {
     const ratio = { key: "someRatio", section: "Test", label: "Ratio", help: "", kind: "formula" as const, default: "level / 2" };
     expect(editor.previewRows(ratio, "level / 2", 0)[0]).toEqual([1, 0.5]);
     expect(editor.previewRows(def("xpToNextLevel"), "level / 2", 0)[0]).toEqual([1, 0]);
     expect(editor.previewRows(def("maxHealth"), "level * 1.5", 0)[0]).toEqual([1, 1]);
-    expect(editor.previewRows(def("maxStamina"), "level * 1.5", 0)[0]).toEqual([1, 1]);
+    expect(editor.previewRows(def("maxMana"), "level * 1.5", 0)[0]).toEqual([1, 1]);
   });
 });
 
@@ -248,7 +248,7 @@ describe("M2: a weather cycle change applies from the next weather change", () =
   });
 });
 
-describe("M3: health and stamina are checked to the level a character can reach", () => {
+describe("M3: health and mana are checked to the level a character can reach", () => {
   test("with no cap and a flat XP curve, a health formula that outgrows the column past level 1000 is refused", async () => {
     await store.saveSetting("xpToNextLevel", "100", "t");
     await expect(store.saveSetting("maxHealth", "100 + level * 30000", "t")).rejects.toThrow(/level/);
@@ -260,9 +260,9 @@ describe("M3: health and stamina are checked to the level a character can reach"
     await expect(store.saveSetting("xpToNextLevel", "100", "t")).rejects.toThrow(/Max health/);
   });
 
-  test("health and stamina never go past the stats column at run time", () => {
+  test("health and mana never go past the stats column at run time", () => {
     expect(store.formula("maxHealth")(10_000_000)).toBe(MAX_XP_VALUE);
-    expect(store.formula("maxStamina")(10_000_000)).toBe(MAX_XP_VALUE);
+    expect(store.formula("maxMana")(10_000_000)).toBe(MAX_XP_VALUE);
   });
 });
 

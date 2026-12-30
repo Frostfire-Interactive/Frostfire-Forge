@@ -1,4 +1,5 @@
 import query, { transaction, type TransactionStatement } from "../controllers/sqldatabase";
+import { byId, byName } from "../modules/lookup";
 import assetCache from "../services/assetCache";
 import { rowCache, dropRows, turns } from "../services/datacache";
 import log from "../modules/logger";
@@ -70,9 +71,9 @@ const spells = {
   async find(identifier: number | string) {
     const spells = await assetCache.get("spells") as SpellData[];
     if (typeof identifier === "number") {
-      return spells.find((spell) => spell.id === identifier);
+      return byId(spells, identifier);
     } else {
-      return spells.find((spell) => spell.name === identifier);
+      return byName(spells, identifier);
     }
   },
   /** What a player casts when they ask for `asked`, with the id its cooldown is kept under. Null when they do not know it. */

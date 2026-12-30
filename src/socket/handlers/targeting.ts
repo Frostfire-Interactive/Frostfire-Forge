@@ -6,7 +6,8 @@ import playerCache from "../../services/playermanager.ts";
 import { bareMap, mirrorPlayers } from "../../cluster/mirrors";
 import { packetManager } from "../packet_manager";
 import { pickFromPartyFrame, pickPlayerAt } from "../../systems/playerpick";
-import { fightablePlayers, PVP_BODY } from "../../systems/pvpzone";
+import { inParty as inPartyList } from "../partystate";
+import { fightablePlayers, PVP_BODY, pvpEnabled } from "../../systems/pvpzone";
 import { attackedBy } from "../../systems/selfstate";
 import { roleOfCharacter } from "../../systems/subclasschoice";
 import { nextTabTarget, readTabView, type TabCandidate } from "../../systems/tabtargets";
@@ -83,7 +84,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           wt,
           TARGETING_RANGE,
           currentPlayer.location.map
-        ).filter((p) => !p.isStealth && !p.isDead && !(p.isGhost && p.ghostTeleportPending) && p.id !== currentPlayer.id);
+        ).filter((p) => !p.isStealth && !p.isDead && !(p.isGhost && p.ghostTeleportPending) && p.id !== currentPlayer.id && !inPartyList(currentPlayer, p.username));
 
         const _tcT1 = PROFILE ? performance.now() : 0;
 
@@ -94,9 +95,9 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const currentTargetId = clientSaid ? told || null : currentTargetMap.get(currentPlayer.id) || null;
 
         // Players are a tab target only where they could be attacked: never with PvP off on this realm (PVP=false),
-        // nor when either side stands in a no-PvP zone. Tab then cycles creatures only.
+        // nor when either side stands in a no-PvP zone. Never those of one's own party or side of a battle (above). Tab then cycles creatures only.
         const map = currentPlayer.location.map;
-        const fightable = await fightablePlayers(currentPlayer.location.position, playersInRange, (position) => player.isInPvPZone(map, position as any, PVP_BODY));
+        const fightable = await fightablePlayers(currentPlayer.location.position, playersInRange, (position) => player.isInPvPZone(map, position as any, PVP_BODY), pvpEnabled(currentPlayer.username));
         // The opponent of a running duel is a tab target wherever the two stand (duels.ts).
         const duelFoe = (playersInRange as any[]).find((p) => areDueling(String(currentPlayer.id), String(p.id)));
         if (duelFoe && !(fightable as any[]).includes(duelFoe)) (fightable as any[]).push(duelFoe);

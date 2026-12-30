@@ -5,9 +5,11 @@ import { buildOf, talentRules } from "../../systems/talents";
 import subclasses from "../../systems/subclasses";
 import { sendSubclass, subclassFor } from "../../systems/subclasschoice";
 import * as dungeonEditor from "../../systems/dungeoneditor";
+import { handleBattlegroundEditorPacket } from "../../systems/battlegroundeditor";
 import * as portalEditor from "../../systems/portaleditor";
 import * as stoneEditor from "../../systems/stoneeditor";
 import { forgetPortalsOn, forgetStonesOn } from "../dungeons";
+import { waysChanged } from "../../systems/mapways";
 import { cleanChests, cleanPortals, mapObjectOptionsFor, type SummoningStoneObject } from "../../systems/mapobjects";
 import type { DungeonPortalObject, MapChestObject } from "../../systems/dungeons/types";
 import { dungeonDefs } from "../../systems/dungeons/definitions";
@@ -379,8 +381,9 @@ async function worldSavedHere(save: WorldSave, exceptId?: unknown): Promise<void
       if (dungeonPortals) world.properties.dungeonPortals = dungeonPortals;
       if (summoningStones) world.properties.summoningStones = summoningStones;
     }
-    // movement reads the warps from its own cache
+    // movement reads the warps from its own cache, and the ways into dungeons and buildings are worked out from them
     clearMapCache(save.world);
+    waysChanged();
   }
   if (changed.length > 0) tiles.forgetMap(save.world);
   if (changed.length > 0 || graveyards || warps || zones || chests || dungeonPortals || summoningStones) await refreshWorldMap(save.world);
@@ -514,7 +517,7 @@ function stonesChangedHere(map: string, stones: unknown[]): void {
 }
 
 /**
- * One map's portals saved from the portal editor or a dungeon editor link: written as SAVE_MAP writes them (the asset
+ * One map's portals saved from the portal editor or an instance editor link: written as SAVE_MAP writes them (the asset
  * server, the shared map properties, and the world or the map file here), then taken in by every node of the region.
  */
 async function writeMapPortals(map: string, portals: DungeonPortalObject[], by: string): Promise<void> {
@@ -704,7 +707,7 @@ onPeerNews("editor-layer-lock", (news) => {
   layerLockHere(map, { mapName: news.mapName ?? map, layerName: news.layerName, locked: news.locked });
 });
 
-export const handles: ReadonlySet<string> = new Set(["EDITOR_TILE_EDIT", "EDITOR_LAYER_LOCK", "EDITOR_OPEN", "EDITOR_CLOSE", "CREATURE_EDITOR_LIST", "CREATURE_EDITOR_CLOSE", "CREATURE_EDITOR_SAVE_TEMPLATE", "CREATURE_EDITOR_DELETE_TEMPLATE", "CREATURE_EDITOR_SAVE_ABILITY", "CREATURE_EDITOR_DELETE_ABILITY", "CREATURE_EDITOR_SAVE_ABILITIES", "CREATURE_EDITOR_SAVE_SPAWN", "CREATURE_EDITOR_DELETE_SPAWN", "CREATURE_EDITOR_SAVE_PATH", "CREATURE_EDITOR_DELETE_PATH", "CREATURE_EDITOR_SAVE_LINKGROUP", "CREATURE_EDITOR_DELETE_LINKGROUP", "CREATURE_EDITOR_SAVE_POOL", "CREATURE_EDITOR_DELETE_POOL", "CREATURE_EDITOR_ACTION", "ITEM_EDITOR_LIST", "ITEM_EDITOR_SEARCH", "ITEM_EDITOR_SAVE", "ITEM_EDITOR_DELETE", "MOUNT_EDITOR_LIST", "MOUNT_EDITOR_SAVE", "MOUNT_EDITOR_DELETE", "GAME_SETTINGS_EDITOR_LIST", "GAME_SETTINGS_EDITOR_SAVE", "GAME_SETTINGS_EDITOR_RESET", "GAME_SETTINGS_EDITOR_PREVIEW", "CUTSCENE_EDITOR_LIST", "CUTSCENE_EDITOR_SAVE", "CUTSCENE_EDITOR_DELETE", "CUTSCENE_EDITOR_RESOLVE", "CUTSCENE_EDITOR_PLAY", "CUTSCENE_EDITOR_GOTO", "SPELL_EDITOR_LIST", "SPELL_EDITOR_SEARCH", "SPELL_EDITOR_SAVE", "SPELL_EDITOR_DELETE", "SPELL_EDITOR_LEARN", "WEATHER_EDITOR_LIST", "WEATHER_EDITOR_SAVE", "WEATHER_EDITOR_DELETE", "CLASS_EDITOR_LIST", "CLASS_EDITOR_SAVE", "CLASS_EDITOR_DELETE", "CLASS_EDITOR_SAVE_SUBCLASS", "CLASS_EDITOR_DELETE_SUBCLASS", "DUNGEON_EDITOR_LIST", "DUNGEON_EDITOR_SAVE", "DUNGEON_EDITOR_DELETE", "PORTAL_EDITOR_LIST", "PORTAL_EDITOR_SAVE", "PORTAL_EDITOR_DELETE", "SUMMON_STONE_EDITOR_LIST", "SUMMON_STONE_EDITOR_SAVE", "SUMMON_STONE_EDITOR_DELETE", "LOOT_EDITOR_CREATE_TABLE", "LOOT_EDITOR_DELETE_TABLE", "LOOT_EDITOR_ADD_ITEM", "LOOT_EDITOR_REMOVE_ITEM", "LOOT_EDITOR_UPDATE_ITEM", "LOOT_EDITOR_SET_GEAR", "PLAYER_EDITOR_LOAD", "PLAYER_EDITOR_SEARCH", "PLAYER_EDITOR_ACTION", "CONTROL_PANEL_LOAD", "CONTROL_PANEL_QUERY", "CONTROL_PANEL_ACTION", "CREATURE_DEBUG_SUBSCRIBE", "TOGGLE_QUEST_EDITOR", "QUEST_EDITOR_DATA", "QUEST_EDITOR_SEARCH", "QUEST_EDITOR_SAVE", "QUEST_EDITOR_DELETE", "QUEST_EDITOR_CLOSE", "CREATE_MAP", "SAVE_TILE_SOUNDS", "SAVE_TILE_FOOTPRINTS", "SAVE_TILE_WAVES", "SAVE_TILE_SNOW", "SAVE_TILE_REFLECT", "SAVE_MAP", "SAVE_PARTICLE", "DELETE_PARTICLE", "RENAME_PARTICLE", "LIST_PARTICLES", "TEST_PARTICLE", "TILE_ACTIVITY_LIST", "TILE_ACTIVITY_SAVE", "MAILBOX_EDITOR_LIST", "MAILBOX_EDITOR_SAVE", "MAILBOX_EDITOR_DELETE", "WORLD_MAP_EDITOR_LIST", "WORLD_MAP_EDITOR_SAVE", "PROFESSION_EDITOR_LIST", "PROFESSION_EDITOR_SAVE_RECIPE", "PROFESSION_EDITOR_DELETE_RECIPE", "PROFESSION_EDITOR_SAVE_STATIONS", "PROFESSION_EDITOR_SAVE_PROFESSION", "PROFESSION_EDITOR_DELETE_PROFESSION", "PROFESSION_EDITOR_SAVE_STATION_KIND", "PROFESSION_EDITOR_DELETE_STATION_KIND", "PROFESSION_EDITOR_SAVE_ACTIVITY", "PROFESSION_EDITOR_RESET_ACTIVITY", "PROFESSION_EDITOR_DELETE_ACTIVITY", "PROFESSION_EDITOR_ADD_ACTIVITY", "PROFESSION_EDITOR_REMOVE_ACTIVITY", "PROFESSION_EDITOR_SPLIT_ACTIVITY", "PROFESSION_EDITOR_SAVE_RULE", "PROFESSION_EDITOR_DELETE_RULE", "PROFESSION_EDITOR_SAVE_AREA", "PROFESSION_EDITOR_DELETE_AREA", "PROFESSION_EDITOR_PREVIEW_AREA", "ACHIEVEMENT_EDITOR_LIST", "ACHIEVEMENT_EDITOR_SAVE", "ACHIEVEMENT_EDITOR_DELETE", "LIST_LOOT_TABLES", "MAP_OBJECT_OPTIONS"]);
+export const handles: ReadonlySet<string> = new Set(["EDITOR_TILE_EDIT", "EDITOR_LAYER_LOCK", "EDITOR_OPEN", "EDITOR_CLOSE", "BATTLEGROUND_EDITOR_LIST", "BATTLEGROUND_EDITOR_SAVE", "BATTLEGROUND_EDITOR_DELETE", "CREATURE_EDITOR_LIST", "CREATURE_EDITOR_CLOSE", "CREATURE_EDITOR_SAVE_TEMPLATE", "CREATURE_EDITOR_DELETE_TEMPLATE", "CREATURE_EDITOR_SAVE_ABILITY", "CREATURE_EDITOR_DELETE_ABILITY", "CREATURE_EDITOR_SAVE_ABILITIES", "CREATURE_EDITOR_SAVE_SPAWN", "CREATURE_EDITOR_DELETE_SPAWN", "CREATURE_EDITOR_SAVE_PATH", "CREATURE_EDITOR_DELETE_PATH", "CREATURE_EDITOR_SAVE_LINKGROUP", "CREATURE_EDITOR_DELETE_LINKGROUP", "CREATURE_EDITOR_SAVE_POOL", "CREATURE_EDITOR_DELETE_POOL", "CREATURE_EDITOR_ACTION", "ITEM_EDITOR_LIST", "ITEM_EDITOR_SEARCH", "ITEM_EDITOR_SAVE", "ITEM_EDITOR_DELETE", "MOUNT_EDITOR_LIST", "MOUNT_EDITOR_SAVE", "MOUNT_EDITOR_DELETE", "GAME_SETTINGS_EDITOR_LIST", "GAME_SETTINGS_EDITOR_SAVE", "GAME_SETTINGS_EDITOR_RESET", "GAME_SETTINGS_EDITOR_PREVIEW", "CUTSCENE_EDITOR_LIST", "CUTSCENE_EDITOR_SAVE", "CUTSCENE_EDITOR_DELETE", "CUTSCENE_EDITOR_RESOLVE", "CUTSCENE_EDITOR_PLAY", "CUTSCENE_EDITOR_GOTO", "SPELL_EDITOR_LIST", "SPELL_EDITOR_SEARCH", "SPELL_EDITOR_SAVE", "SPELL_EDITOR_DELETE", "SPELL_EDITOR_LEARN", "WEATHER_EDITOR_LIST", "WEATHER_EDITOR_SAVE", "WEATHER_EDITOR_DELETE", "CLASS_EDITOR_LIST", "CLASS_EDITOR_SAVE", "CLASS_EDITOR_DELETE", "CLASS_EDITOR_SAVE_SUBCLASS", "CLASS_EDITOR_DELETE_SUBCLASS", "DUNGEON_EDITOR_LIST", "DUNGEON_EDITOR_SAVE", "DUNGEON_EDITOR_DELETE", "PORTAL_EDITOR_LIST", "PORTAL_EDITOR_SAVE", "PORTAL_EDITOR_DELETE", "SUMMON_STONE_EDITOR_LIST", "SUMMON_STONE_EDITOR_SAVE", "SUMMON_STONE_EDITOR_DELETE", "LOOT_EDITOR_CREATE_TABLE", "LOOT_EDITOR_DELETE_TABLE", "LOOT_EDITOR_ADD_ITEM", "LOOT_EDITOR_REMOVE_ITEM", "LOOT_EDITOR_UPDATE_ITEM", "LOOT_EDITOR_SET_GEAR", "PLAYER_EDITOR_LOAD", "PLAYER_EDITOR_SEARCH", "PLAYER_EDITOR_ACTION", "CONTROL_PANEL_LOAD", "CONTROL_PANEL_QUERY", "CONTROL_PANEL_ACTION", "CREATURE_DEBUG_SUBSCRIBE", "TOGGLE_QUEST_EDITOR", "QUEST_EDITOR_DATA", "QUEST_EDITOR_SEARCH", "QUEST_EDITOR_SAVE", "QUEST_EDITOR_DELETE", "QUEST_EDITOR_CLOSE", "CREATE_MAP", "SAVE_TILE_SOUNDS", "SAVE_TILE_FOOTPRINTS", "SAVE_TILE_WAVES", "SAVE_TILE_SNOW", "SAVE_TILE_REFLECT", "SAVE_MAP", "SAVE_PARTICLE", "DELETE_PARTICLE", "RENAME_PARTICLE", "LIST_PARTICLES", "TEST_PARTICLE", "TILE_ACTIVITY_LIST", "TILE_ACTIVITY_SAVE", "MAILBOX_EDITOR_LIST", "MAILBOX_EDITOR_SAVE", "MAILBOX_EDITOR_DELETE", "WORLD_MAP_EDITOR_LIST", "WORLD_MAP_EDITOR_SAVE", "PROFESSION_EDITOR_LIST", "PROFESSION_EDITOR_SAVE_RECIPE", "PROFESSION_EDITOR_DELETE_RECIPE", "PROFESSION_EDITOR_SAVE_STATIONS", "PROFESSION_EDITOR_SAVE_PROFESSION", "PROFESSION_EDITOR_DELETE_PROFESSION", "PROFESSION_EDITOR_SAVE_STATION_KIND", "PROFESSION_EDITOR_DELETE_STATION_KIND", "PROFESSION_EDITOR_SAVE_ACTIVITY", "PROFESSION_EDITOR_RESET_ACTIVITY", "PROFESSION_EDITOR_DELETE_ACTIVITY", "PROFESSION_EDITOR_ADD_ACTIVITY", "PROFESSION_EDITOR_REMOVE_ACTIVITY", "PROFESSION_EDITOR_SPLIT_ACTIVITY", "PROFESSION_EDITOR_SAVE_RULE", "PROFESSION_EDITOR_DELETE_RULE", "PROFESSION_EDITOR_SAVE_AREA", "PROFESSION_EDITOR_DELETE_AREA", "PROFESSION_EDITOR_PREVIEW_AREA", "ACHIEVEMENT_EDITOR_LIST", "ACHIEVEMENT_EDITOR_SAVE", "ACHIEVEMENT_EDITOR_DELETE", "LIST_LOOT_TABLES", "MAP_OBJECT_OPTIONS"]);
 
 export async function handle(ctx: PacketContext): Promise<unknown> {
   const { currentPlayer, data, type, wt } = ctx;
@@ -821,6 +824,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         }
         if (result.kind === "goto" && result.goto) {
           // Another map is a teleport; the map they are on is a jump like an admin teleport, without reloading it (placePlayer).
+          // An admin in a duel who goes there calls it off: the opponent is not handed a win (duels.ts cancelDuel).
+          cancelDuel(currentPlayer.id);
           await placePlayer(currentPlayer, result.goto.map, result.goto.x, result.goto.y);
           sendPacket(wt, packetManager.creatureEditorResult({ ok: true, errors: [], action: type }));
           break;
@@ -950,6 +955,8 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           sendPacket(wt, packetManager.notify({ message: "There is no such place to go to" }));
           break;
         }
+        // An admin in a duel who goes there calls it off: the opponent is not handed a win (duels.ts cancelDuel).
+        cancelDuel(currentPlayer.id);
         await placePlayer(currentPlayer, gotoMap, gotoX, gotoY);
         break;
       }
@@ -1050,6 +1057,17 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           dungeonPortalsChangedHere();
           void tellPeers("dungeon-portals", {});
         }
+        break;
+      }
+
+      case "BATTLEGROUND_EDITOR_LIST":
+      case "BATTLEGROUND_EDITOR_SAVE":
+      case "BATTLEGROUND_EDITOR_DELETE": {
+        if (!currentPlayer) return;
+        // Permission is checked first, on every one of these; the answer carries the battlegrounds as they stand.
+        const { kind, denied, data: shown, ...result } = await handleBattlegroundEditorPacket(currentPlayer, type, data);
+        if (denied) sendPacket(wt, packetManager.notify({ message: dungeonEditor.DENIED }));
+        sendPacket(wt, kind === "data" ? packetManager.battlegroundEditorData(shown) : packetManager.battlegroundEditorResult({ ...result, action: type, data: shown }));
         break;
       }
 

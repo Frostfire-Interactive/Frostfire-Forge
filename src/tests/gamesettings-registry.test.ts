@@ -47,7 +47,7 @@ describe("game settings registry", () => {
     const xp = compiled("xpToNextLevel");
     for (const l of [1, 2, 50]) expect(Math.floor(xp(l))).toBe(Math.floor(100 * Math.pow(1.1, l - 1)));
     expect(Math.floor(compiled("maxHealth")(7))).toBe(Math.floor(100 + 7 ** 1.5 * 5));
-    expect(Math.floor(compiled("maxStamina")(7))).toBe(Math.floor(100 + 7 ** 1.5 * 3));
+    expect(Math.floor(compiled("maxMana")(7))).toBe(Math.floor(100 + 7 ** 1.5 * 3));
     expect((def("walkSpeed").default as number) / 30).toBe(6);
     expect(def("maxLevel").default).toBe(0);
   });
@@ -92,8 +92,8 @@ describe("game settings registry", () => {
   });
 
   test("refuses a formula that does not compile", () => {
-    expect(validateValue(def("maxStamina"), "level +", { maxLevel: 0 }).ok).toBe(false);
-    expect(validateValue(def("maxStamina"), 5, { maxLevel: 0 }).ok).toBe(false);
+    expect(validateValue(def("maxMana"), "level +", { maxLevel: 0 }).ok).toBe(false);
+    expect(validateValue(def("maxMana"), 5, { maxLevel: 0 }).ok).toBe(false);
   });
 
   test("with no cap the curve must reach as far as today's (level 178)", () => {

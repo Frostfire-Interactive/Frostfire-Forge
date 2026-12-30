@@ -83,7 +83,7 @@ const madeRider = await player.register("rider", "hash", "rider@example.com", { 
 const [riderAccount] = (await query("SELECT id, active_character_id FROM accounts WHERE username = 'rider'")) as any[];
 await query("INSERT INTO characters (account_id, name, name_key, created_at) VALUES (?, 'rider_alt', 'rider_alt', 1)", [riderAccount.id]);
 const [alt] = (await query("SELECT id FROM characters WHERE name_key = 'rider_alt'")) as any[];
-await query("INSERT INTO stats (character_id, health, max_health, stamina, max_stamina, xp, max_xp, level, stat_critical_damage, stat_critical_chance) VALUES (?, 100, 100, 100, 100, 0, 100, 1, 10, 10)", [alt.id]);
+await query("INSERT INTO stats (character_id, health, max_health, mana, max_mana, xp, max_xp, level, stat_critical_damage, stat_critical_chance) VALUES (?, 100, 100, 100, 100, 0, 100, 1, 10, 10)", [alt.id]);
 await query("INSERT INTO equipment (character_id) VALUES (?)", [alt.id]);
 const [rider] = (await query("SELECT id FROM characters WHERE name_key = 'rider'")) as any[];
 out.register = { made: madeRider, active: Number(riderAccount.active_character_id) === Number(rider.id), twoCharacters: rider.id !== alt.id };
@@ -131,7 +131,7 @@ const accepted = (result: any) => { if (!result?.ok) throw new Error(result?.err
 
 out.perCharacterSteps = {
   stats: [
-    await tried(player.setStats("rider", { health: 50, max_health: 100, stamina: 90, max_stamina: 100, xp: 10, max_xp: 100, level: 2, stat_critical_damage: 10, stat_critical_chance: 10, stat_armor: 0, stat_damage: 0, stat_avoidance: 0 } as any)),
+    await tried(player.setStats("rider", { health: 50, max_health: 100, mana: 90, max_mana: 100, xp: 10, max_xp: 100, level: 2, stat_critical_damage: 10, stat_critical_chance: 10, stat_armor: 0, stat_damage: 0, stat_avoidance: 0 } as any)),
     await tried(player.increaseLevel("rider_alt")),
   ],
   collectables: [

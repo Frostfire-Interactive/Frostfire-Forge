@@ -1,4 +1,5 @@
 import query from "../controllers/sqldatabase";
+import { byName } from "../modules/lookup";
 import assetCache from "../services/assetCache";
 import { rowCache, turns } from "../services/datacache";
 import { characterIdOf, needCharacterId } from "./characterids";
@@ -83,7 +84,7 @@ const bags = {
     for (const slot of BAG_SLOTS) {
       const itemName = row[slot];
       if (!itemName) continue;
-      const item = Array.isArray(items) ? items.find((i) => i.name === itemName) : null;
+      const item = Array.isArray(items) ? byName(items, itemName) : null;
       slots += item?.bag_slots != null ? Number(item.bag_slots) : 10;
     }
     return slots;

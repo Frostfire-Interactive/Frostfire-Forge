@@ -10,6 +10,8 @@ import * as death from "./death";
 import * as duels from "./duels";
 import * as dungeons from "./dungeons";
 import * as editors from "./editors";
+import * as battlegrounds from "./battlegrounds";
+import * as finder from "./finder";
 import * as gathering from "./gathering";
 import * as items from "./items";
 import * as mail from "./mail";
@@ -30,7 +32,7 @@ export interface PacketModule {
   handle(ctx: PacketContext): Promise<unknown>;
 }
 
-const modules: PacketModule[] = [session, movement, chat, targeting, combat, editors, npcs, commands, social, trade, death, items, gathering, mail, cutscenes, dungeons, auctions, crafting, professions, maps, subclasses, duels];
+const modules: PacketModule[] = [battlegrounds, session, movement, chat, targeting, combat, editors, npcs, commands, social, trade, death, items, gathering, finder, mail, cutscenes, dungeons, auctions, crafting, professions, maps, subclasses, duels];
 const byType = new Map<string, PacketModule>();
 for (const module of modules) {
   for (const type of module.handles) {

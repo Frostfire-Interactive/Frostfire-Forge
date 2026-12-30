@@ -272,7 +272,7 @@ describe("cluster handoff by character id", () => {
 
 describe("the account's owner epoch fences its other character", () => {
   const here = { map: "overworld", position: { x: 1, y: 2, direction: "down" } } as any;
-  const stats = { health: 9, max_health: 100, stamina: 5, max_stamina: 10 } as any;
+  const stats = { health: 9, max_health: 100, mana: 5, max_mana: 10 } as any;
   const noKick = () => { throw new Error("no kick"); };
 
   /** Character Older plays on node a under directory epoch 5, which the account's owner epoch holds. */

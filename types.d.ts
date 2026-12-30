@@ -194,6 +194,8 @@ type QuestEligibility =
   | "unknown_quest";
 
 declare type ParticleDirections = Partial<Record<"up" | "down" | "left" | "right", { x: number; y: number } | null>>;
+type ParticleShape = "round" | "star" | "ring" | "spark" | "flame" | "drop" | "bolt" | "shard" | "slash" | "orb" | "nova" | "wisp" | "leaf" | "chip" | "smolder" | "ray" | "rune" | "toll";
+
 declare interface Particle {
   name: string | null;
   size: number;
@@ -258,8 +260,26 @@ declare interface Particle {
   fade_in?: number;
   /** Each starts on the edge of the oval its spread makes, not anywhere within it. */
   ring?: boolean;
-  /** What it is drawn as without an image: a soft round dot, a glint with four points, or a whole ring. */
-  shape?: "round" | "star" | "ring";
+  /** What it is drawn as without an image: a soft round dot, a glint with four points, a whole ring, or a shape with a hard edge. */
+  shape?: ParticleShape;
+  /** px a second it sets off with away from the middle, on top of its velocity; less than 0 = toward it, 0 = none. */
+  burst?: number;
+  /** How quickly the air slows it: each second its speed falls to 1 / e^drag. */
+  drag?: number;
+  /** Degrees a second a shape that does not point its way tumbles. */
+  spin?: number;
+  /** How much smaller some are than others, 0 to 1. */
+  vary?: number;
+  /** How much of a shape with a hard edge is white hot, 0 to 1. */
+  core?: number;
+  /** How much what bursts out of a hit flies on the way the spell came, 0 to 1; 0 = all round. */
+  aim?: number;
+  /** Degrees a second one that starts on a ring goes around it; less than 0 = the other way. */
+  orbit?: number;
+  /** px to each side that the trail of a spell in flight winds, as two strands that cross. */
+  weave?: number;
+  /** ms after an effect begins that it is first given off. */
+  delay?: number;
   /** How far it floats up and down from its place (px), and the seconds one float up and down takes. */
   hover?: number;
   hover_time?: number;
@@ -289,8 +309,10 @@ declare interface Item {
   stat_critical_chance: Nullable<number>;
   stat_critical_damage: Nullable<number>;
   stat_health: Nullable<number>;
-  stat_stamina: Nullable<number>;
+  stat_mana: Nullable<number>;
   stat_avoidance: Nullable<number>;
+  /** Takes damage off what other players do to the wearer. */
+  stat_resilience?: Nullable<number>;
   level_requirement: Nullable<number>;
   equipable: boolean;
   equipment_slot: Nullable<ItemSlot>;
@@ -299,9 +321,9 @@ declare interface Item {
   sell_price?: Nullable<number>;
   /** What a vendor charges for one, in copper, where the NPC sets no price of its own. */
   buy_price?: Nullable<number>;
-  /** Consumables: the health and stamina using one gives back, at once. */
+  /** Consumables: the health and mana using one gives back, at once. */
   restore_health?: Nullable<number>;
-  restore_stamina?: Nullable<number>;
+  restore_mana?: Nullable<number>;
   /** Consumables: one that cannot be used in combat. */
   no_combat?: boolean;
   /** The home item: a consumable that is never used up and takes its player to their home inn. One item is it. */
@@ -437,9 +459,9 @@ declare interface StatsData {
   health: number;
   max_health: number;
   total_max_health: number;
-  stamina: number;
-  max_stamina: number;
-  total_max_stamina: number;
+  mana: number;
+  max_mana: number;
+  total_max_mana: number;
   level: number;
   xp: number;
   max_xp: number;
@@ -449,8 +471,10 @@ declare interface StatsData {
   stat_damage: number;
   stat_healing: number;
   stat_health: number;
-  stat_stamina: number;
+  stat_mana: number;
   stat_avoidance: number;
+  /** From worn items alone. */
+  stat_resilience?: number;
   absorbtion: number;
 }
 
@@ -910,8 +934,8 @@ declare interface PlayerEditorStats {
   max_xp: number;
   health: number;
   max_health: number;
-  stamina: number;
-  max_stamina: number;
+  mana: number;
+  max_mana: number;
   stat_damage: number;
   stat_healing: number;
   stat_armor: number;
@@ -1041,7 +1065,8 @@ declare interface ControlPanelNode {
 
 /**
  * One reading of the control panel's history: seconds since the epoch, players
- * online, event loop delay in ms, memory in MB, creatures awake. A figure that
+ * online, server lag in ms, memory in MB, creatures awake, event loop
+ * delay in ms, its longest delay in ms. A figure that
  * was not known is null.
  */
 declare type ControlPanelReading = Array<Nullable<number>>;
@@ -1061,6 +1086,17 @@ declare interface ControlPanelActivity {
   details: Record<string, string | number | boolean>;
   /** What the command answered. */
   said: string;
+}
+
+/** What the control panel's Server insights card shows. In a cluster: the event loop furthest behind, and every node's problems. */
+declare interface ControlPanelInsights {
+  /** How late the event loop ran on average, and the longest it was held up at once, both in ms, since the last reading. */
+  loop: { delayMs: Nullable<number>; stallMs: Nullable<number> };
+  /** How many the server logged since it started. */
+  errors: number;
+  warnings: number;
+  /** The latest of each kind, repeats counted together. Times are in milliseconds since the epoch. */
+  problems: Array<{ level: "error" | "warn"; message: string; count: number; first: number; last: number; node?: string }>;
 }
 
 /** What the control panel shows. It is rebuilt from memory every time the panel asks. */
@@ -1112,6 +1148,8 @@ declare interface ControlPanelData {
    * its Stripe settings); `locks`: the ids ticked, in `options` order; `options`: every id with its label.
    */
   subscription: { enabled: boolean; locks: string[]; options: Array<{ id: string; label: string }> };
+  /** The server's errors and how busy it is, on every load and refresh. */
+  insights: ControlPanelInsights;
 }
 
 /** A list the control panel asked for. */

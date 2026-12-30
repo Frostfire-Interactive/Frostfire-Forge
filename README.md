@@ -797,7 +797,7 @@ Spells are stored in the `spells` database table. Each row defines a spell with 
 |-------|------|-------------|
 | `name` | string | Unique spell identifier, used to reference the spell everywhere |
 | `damage` | number | Base damage dealt on hit, rolled with the caster's level (+2 to +5 per level past 1) plus their damage stat. Use negative numbers for healing spells: a heal restores the same level roll plus (cast time / 3.5s) of the caster's damage stat (instant casts count as 1.5s), crits for 150%, and ignores armor and avoidance, as in classic WoW |
-| `mana` | number | Mana cost as a percentage of the caster's base stamina (from level alone, not gear), as in WoW |
+| `mana` | number | Mana cost as a percentage of the caster's base mana (from level alone, not gear), as in WoW |
 | `range` | number | Maximum cast distance in pixels |
 | `type` | string | Spell category label. Currently only `"spell"` is supported. |
 | `cast_time` | number | How long the cast bar takes in seconds (0 = instant) |
@@ -1231,7 +1231,7 @@ import { listener } from "@engine/systems/events";
 | Event | Payload | When |
 |-------|---------|------|
 | `onPlayerDamaged` | `{ attacker, target, damage, isCrit }` | After damage applied to player target health |
-| `onPlayerHealed` | `{ caster, target, amount, source? }` | After healing is applied (direct spell, HoT tick, or ground AoE). `source` is the spell name. |
+| `onPlayerHealed` | `{ caster, target, amount, restored?, source? }` | After healing is applied (direct spell, HoT tick, or ground AoE). `restored` is the part of it that did not go past full health. `source` is the spell name. |
 | `onPlayerDeath` | `{ player, killer? }` | After a player dies (health <= 0) and death packets are sent |
 | `onPlayerRespawn` | `{ player, mapName, x, y }` | After a player is respawned via admin command |
 | `onPlayerLevelUp` | `{ player, oldLevel, newLevel }` | After XP reward causes level increase |
@@ -1268,7 +1268,7 @@ import { listener } from "@engine/systems/events";
 | `onPartyInvite` | `{ inviterUsername, invitedUsername }` | After party invitation sent |
 | `onVendorBuy` | `{ player, npcId, item, quantity, coins }` | After a player buys from a vendor, or buys back something they sold. `coins` = copper paid |
 | `onVendorSell` | `{ player, npcId, item, quantity, coins }` | After a player sells an item to a vendor. `coins` = copper received |
-| `onItemUsed` | `{ player, item, health, stamina, home }` | After a player uses a consumable. `health` / `stamina` = what it restored. For the home item both are 0 and `home` = `{ map, x, y }` where they arrived (fired once the cast has finished); otherwise `home` = `null` |
+| `onItemUsed` | `{ player, item, health, mana, home }` | After a player uses a consumable. `health` / `mana` = what it restored. For the home item both are 0 and `home` = `{ map, x, y }` where they arrived (fired once the cast has finished); otherwise `home` = `null` |
 | `onHomeSet` | `{ player, npcId, inn }` | After a player makes an innkeeper's inn their home. `inn` = the NPC's name |
 | `onTradeCompleted` | `{ trade }` | After two players complete a trade. `trade` = `{ id, player_a, player_b, a_gave, b_gave, created_at }`; each `gave` is `{ items: [{ name, quantity }], coins }` |
 | `onGuildChanged` | `{ type, guildId, guildName, playerUsername, kickedUsername?, targetUsername? }` | After a guild change. `type` = `"create"` \| `"join"` \| `"leave"` \| `"kick"` \| `"disband"` \| `"promote"` \| `"demote"` \| `"motd"` \| `"note"` \| `"rank"` \| `"transfer"` |

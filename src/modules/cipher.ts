@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { promisify } from "node:util";
 import log from "../modules/logger";
 
 export let _privateKey: string | null = null;
@@ -49,12 +50,15 @@ export function decryptRsa(
 let failedDecryptions = 0;
 let lastFailureLog = -Infinity;
 
-export function generateKeyPair(passphrase: string | undefined): any {
+const makeKeyPair = promisify(crypto.generateKeyPair);
+
+/** Makes the key pair chat is encrypted with, off the main thread: finding a pair of this size takes up to a second or more. */
+export async function generateKeyPair(passphrase: string | undefined): Promise<any> {
   if (!passphrase) {
     log.error("No passphrase provided");
     return;
   }
-  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", {
+  const { publicKey, privateKey } = await makeKeyPair("rsa", {
     modulusLength: 4096,
     publicKeyEncoding: {
       type: "spki",

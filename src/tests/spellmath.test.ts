@@ -92,13 +92,13 @@ describe("damage and heal over time (classic WoW)", () => {
 });
 
 describe("mana cost", () => {
-  test("percentage of base stamina, not the gear-boosted total", () => {
-    expect(spellManaCost(10, { max_stamina: 200, total_max_stamina: 500 })).toBe(20);
+  test("percentage of base mana, not the gear-boosted total", () => {
+    expect(spellManaCost(10, { max_mana: 200, total_max_mana: 500 })).toBe(20);
   });
 
   test("falls back to the total when no base is known, and ignores bad input", () => {
-    expect(spellManaCost(10, { total_max_stamina: 300 })).toBe(30);
-    expect(spellManaCost(-5, { max_stamina: 200 })).toBe(0);
+    expect(spellManaCost(10, { total_max_mana: 300 })).toBe(30);
+    expect(spellManaCost(-5, { max_mana: 200 })).toBe(0);
     expect(spellManaCost(10, undefined)).toBe(0);
   });
 });

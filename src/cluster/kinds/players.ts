@@ -74,26 +74,30 @@ export function playerGhostKind(deps: PlayerGhostDeps): GhostKind {
     queued.set(mirror.id, spawnData);
   };
 
-  const hiddenChanged = (mirror: any, hidden: boolean) => {
-    const spawnData = hidden ? null : queueSpawnPlayerPacket(mirror);
-    if (!hidden && !spawnData) return;
-    // The viewers who are shown it while hidden: they see no change.
-    const asHidden = { id: mirror.id, username: mirror.username, isStealth: true };
+  type Hiding = { isStealth: boolean; isVanished: boolean };
+  /** How a player is hidden: who still sees them is not the same in stealth and when vanished. */
+  const hiding = (player: any): Hiding => ({ isStealth: !!player?.isStealth, isVanished: !!player?.isVanished });
+  const hidingChanged = (was: Hiding, player: any) => was.isStealth !== !!player.isStealth || was.isVanished !== !!player.isVanished;
+
+  /** Takes it from the viewers who no longer see it, and shows it to those who do now. */
+  const hiddenChanged = (mirror: any, was: Hiding) => {
+    const before = { id: mirror.id, username: mirror.username, ...was };
+    let spawnData: any;
     for (const viewerId of aoiReverse.getViewers(mirror.id)) {
       const viewer = playerCache.get(viewerId);
-      if (!viewer?.wt || canSee(viewer, asHidden)) continue;
-      if (hidden) {
+      if (!viewer?.wt) continue;
+      const sees = canSee(viewer, mirror);
+      if (sees === canSee(viewer, before)) continue;
+      if (!sees) {
         deps.spawnQueue.get(viewerId)?.delete(mirror.id);
         let queued = deps.despawnQueue.get(viewerId);
         if (!queued) deps.despawnQueue.set(viewerId, (queued = new Set()));
         queued.add(mirror.id);
-      } else {
+      } else if ((spawnData ??= queueSpawnPlayerPacket(mirror))) {
         queueSpawn(viewerId, mirror, spawnData);
       }
     }
   };
-
-  const isHidden = (player: any) => !!(player?.isStealth || player?.isVanished);
 
   return {
     name: "player",
@@ -159,7 +163,7 @@ export function playerGhostKind(deps: PlayerGhostDeps): GhostKind {
       mirrorPlayers.set(id, mirror);
       spatialGrid.addPlayer(id, mirror.location.position.x, mirror.location.position.y, map, true);
       if (old) {
-        if (isHidden(old) !== isHidden(mirror)) hiddenChanged(mirror, isHidden(mirror));
+        if (hidingChanged(hiding(old), mirror)) hiddenChanged(mirror, hiding(old));
         const spawnData = queueSpawnPlayerPacket(mirror);
         for (const viewerId of spawnData ? aoiReverse.getViewers(id) : []) {
           const viewer = playerCache.get(viewerId);
@@ -185,11 +189,11 @@ export function playerGhostKind(deps: PlayerGhostDeps): GhostKind {
       const moving = (flags & FLAG_MOVING) !== 0;
       const moveStealth = (flags & FLAG_STEALTH) !== 0;
       if (moveStealth !== !!mirror._moveStealth) {
-        const wasHidden = isHidden(mirror);
+        const was = hiding(mirror);
         mirror._moveStealth = moveStealth;
         mirror.isStealth = stealthOf(mirror);
-        if (isHidden(mirror) !== wasHidden) {
-          hiddenChanged(mirror, isHidden(mirror));
+        if (hidingChanged(was, mirror)) {
+          hiddenChanged(mirror, was);
           mirror._viewersAt = Date.now();
           updateMirrorViewers(mirror, deps.spawnQueue, deps.despawnQueue);
         }
@@ -214,7 +218,7 @@ export function playerGhostKind(deps: PlayerGhostDeps): GhostKind {
       if (local(key)) return dropShadowed(key);
       const mirror = mirrorPlayers.get(key);
       if (!mirror) return;
-      const hidden = isHidden(mirror);
+      const was = hiding(mirror);
       let visibility = false;
       for (const [field, value] of Object.entries(changes)) {
         if (KEPT.has(field)) continue;
@@ -229,10 +233,11 @@ export function playerGhostKind(deps: PlayerGhostDeps): GhostKind {
       }
       mirror.isStealth = stealthOf(mirror);
       if ("layerId" in changes) mirror.aoi.layerId = mirror.layerId ?? null;
-      if (isHidden(mirror) !== hidden) visibility = true;
+      const rehidden = hidingChanged(was, mirror);
+      if (rehidden) visibility = true;
       if (!visibility) return;
       // Before the viewer update: a viewer it adds below is sent the right thing by it already.
-      if (isHidden(mirror) !== hidden) hiddenChanged(mirror, isHidden(mirror));
+      if (rehidden) hiddenChanged(mirror, was);
       updateMirrorViewers(mirror, deps.spawnQueue, deps.despawnQueue);
     },
 

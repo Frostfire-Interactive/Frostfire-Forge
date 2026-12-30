@@ -87,6 +87,24 @@ const skeletons = {
     return skeleton;
   },
 
+  /** Takes away a player's markers on a map, after `ms` where one stays longer than that. */
+  clear(map: string, username: string, ms = 0): void {
+    for (const skeleton of [...skeletonList.values()]) {
+      if (skeleton.map !== map || skeleton.username.toLowerCase() !== username.toLowerCase()) continue;
+      if (ms <= 0) { skeletons.despawn(skeleton.id); continue; }
+      const until = Date.now() + ms;
+      if (until >= skeleton.expiresAt) continue;
+      skeleton.expiresAt = until;
+      clearTimeout(despawnTimers.get(skeleton.id));
+      despawnTimers.set(skeleton.id, setTimeout(() => { skeletons.despawn(skeleton.id); }, ms));
+    }
+  },
+
+  /** Takes away all of a map that is no more. */
+  clearMap(map: string): void {
+    for (const skeleton of [...skeletonList.values()]) if (skeleton.map === map) skeletons.despawn(skeleton.id);
+  },
+
   get(id: string): DeathSkeleton | undefined {
     return skeletonList.get(id);
   },

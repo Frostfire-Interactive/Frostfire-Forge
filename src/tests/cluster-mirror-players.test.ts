@@ -31,8 +31,6 @@ const {
   broadcastToAOIBestEffort,
   broadcastStatsUpdateToAOI,
   broadcastCastToAOI,
-  broadcastGroundPreviewToAOI,
-  clearGroundPreviewForAOI,
   broadcastPlayerUpdate,
   relayToMirrorViewers,
 } = await import("../socket/aoi");
@@ -522,8 +520,6 @@ describe("relays to the neighbours", () => {
     ["broadcastToAOI", (p: any) => broadcastToAOI(p, frames, false), false],
     ["broadcastToAOIBestEffort", (p: any) => broadcastToAOIBestEffort(p, frames, false), true],
     ["broadcastCastToAOI", (p: any) => broadcastCastToAOI(p, frames), true],
-    ["broadcastGroundPreviewToAOI", (p: any) => broadcastGroundPreviewToAOI(p, frames), true],
-    ["clearGroundPreviewForAOI", (p: any) => clearGroundPreviewForAOI(p, frames), false],
   ] as Array<[string, (p: any) => void, boolean]>) {
     test(`${name} relays once, with the string id`, () => {
       send(owner());
@@ -673,8 +669,9 @@ describe("the receiver's cluster wiring (read from its source: receiver.ts canno
     expect(empty - at).toBeLessThan(2000);
   });
 
-  test("a stealth toggle is relayed to the mirrors' viewers, reliably", () => {
-    const handler = cut('case "STEALTH": {', /\r?\n {6}case "/);
+  test("a stealth toggle is relayed to the mirrors' viewers, reliably", async () => {
+    expect(cut('case "STEALTH": {', /\r?\n {6}case "/)).toContain("await showStealth(currentPlayer);");
+    const handler = await Bun.file(`${import.meta.dir}/../socket/stealthshown.ts`).text();
     expect(handler).toContain('ghosts.relay("player", String(currentPlayer.id), packetManager.stealth(stealthData), false);');
   });
 
@@ -753,4 +750,19 @@ describe("the effects in a mirror's state", () => {
       Date.now = realNow;
     }
   });
+});
+
+test("a mirror's party still sees it when it vanishes, and no longer in admin stealth", async () => {
+  const map = `m${++mapSeq}`;
+  const mate = await viewerAt("1", map, 1000, 1000), stranger = await viewerAt("2", map, 1050, 1000);
+  mate.party = ["ghost930"];
+  const { deps: d } = deps(), kind = playerGhostKind(d);
+  kind.spawn(record("930", map, 1100, 1000, { layerId: mate.aoi.layerId }), "a");
+  const gone = (viewer: any) => d.despawnQueue.get(viewer.id)?.has("930") ?? false;
+  kind.update!("930", { isVanished: true });
+  expect([gone(mate), gone(stranger)]).toEqual([false, true]);
+  d.despawnQueue.clear();
+  // Hidden both ways: only the party has something to lose.
+  kind.update!("930", { isStealth: true });
+  expect([gone(mate), gone(stranger)]).toEqual([true, false]);
 });

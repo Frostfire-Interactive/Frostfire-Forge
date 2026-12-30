@@ -67,7 +67,7 @@ const holds = (username: string) => {
   return counted;
 };
 const give = (item: string, quantity: number) => db.run("INSERT INTO inventory (username, item, quantity) VALUES ('hero', ?, ?)", [item, quantity]);
-const hero = (over: Record<string, any> = {}) => ({ username: "hero", stats: { health: 50, max_health: 100, stamina: 50, max_stamina: 100, level: 1 }, ...over }) as any;
+const hero = (over: Record<string, any> = {}) => ({ username: "hero", stats: { health: 50, max_health: 100, mana: 50, max_mana: 100, level: 1 }, ...over }) as any;
 
 
 const SMITHING = 1;
@@ -172,8 +172,8 @@ describe("crafting with skill", () => {
   });
 
   test("a craft gives its experience for each of the count, and none once it is gray to the player", async () => {
-    db.run("CREATE TABLE stats (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, health INTEGER, max_health INTEGER, stamina INTEGER, max_stamina INTEGER, xp INTEGER, max_xp INTEGER, level INTEGER)");
-    db.run("INSERT INTO stats (username, health, max_health, stamina, max_stamina, xp, max_xp, level) VALUES ('hero', 50, 100, 50, 100, 0, 100, 1)");
+    db.run("CREATE TABLE stats (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, health INTEGER, max_health INTEGER, mana INTEGER, max_mana INTEGER, xp INTEGER, max_xp INTEGER, level INTEGER)");
+    db.run("INSERT INTO stats (username, health, max_health, mana, max_mana, xp, max_xp, level) VALUES ('hero', 50, 100, 50, 100, 0, 100, 1)");
     const id = await saved({ xp: 5 });
     give("Iron Ore", 5);
     await smith(50);

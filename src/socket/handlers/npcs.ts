@@ -1,7 +1,9 @@
 import { itemsReceived } from "../../systems/lootview";
+import { byId } from "../../modules/lookup";
 import assetCache from "../../services/assetCache";
 import { giveWay, npcSpot, pauseForTalk } from "../../systems/npcwalk";
 import { forwardAoiEvent } from "../../cluster/aoievent";
+import { clusterEnabled } from "../../cluster/config";
 
 import currencySystem from "../../systems/currency";
 import * as cutscenePlayer from "../../systems/cutsceneplayer";
@@ -15,7 +17,7 @@ import query from "../../controllers/sqldatabase";
 import questDefinitions from "../../systems/quests/definitions";
 import questLogApi from "../../systems/quests/log";
 import vendors from "../../systems/vendors";
-import { playersHoldingNpc, readNpcList } from "../../systems/npcStreaming";
+import { npcsHeld, playersHoldingNpc, readNpcList } from "../../systems/npcStreaming";
 import { Events } from "../../systems/events";
 import { broadcastToAOI } from "../aoi";
 import { credit as creditObjective } from "../../systems/quests/objectives";
@@ -46,14 +48,16 @@ function tellWalk(npcId: number, packets: any[]): void {
   }
 }
 
-// Walking NPCs give way to each other (npcwalk.ts giveWay). Every node works the stops out alike from the clock, so
-// each tells only its own players.
+// Walking NPCs give way to each other (npcwalk.ts giveWay): those some player holds. In a cluster every node works the
+// stops of all of them out alike from the clock, so each tells only its own players.
 let givingWay = false;
 listener.on(Events.FIXED_UPDATE, async () => {
   if (givingWay) return;
   givingWay = true;
   try {
-    for (const stop of giveWay(await readNpcList())) {
+    const seen = clusterEnabled() ? null : npcsHeld();
+    if (seen?.size === 0) return;
+    for (const stop of giveWay(await readNpcList(), undefined, undefined, seen)) {
       tellWalk(stop.id, packetManager.npcWalk({ id: stop.id, ...stop.anchor }));
     }
   } catch (error) {
@@ -76,7 +80,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const npcId = Number((data as any)?.npcId ?? (data as any)?.id);
         if (!Number.isFinite(npcId)) return;
         const npcsData = await readNpcList();
-        const npc = npcsData.find((n) => Number(n.id) === npcId);
+        const npc = byId(npcsData, npcId);
         if (!npc || npc.hidden) return;
         const playerMap = String(currentPlayer.location.map ?? "").replaceAll(".json", "");
         // A walking NPC is where its path has it now, which may be on another map.
@@ -224,7 +228,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         const questId = Number((data as any)?.questId);
         if (!Number.isFinite(npcId) || !Number.isFinite(questId)) return;
         const npcsData = await readNpcList();
-        const npc = npcsData.find((n) => Number(n.id) === npcId);
+        const npc = byId(npcsData, npcId);
         if (!npc || npc.hidden) return;
         const playerMap = String(currentPlayer.location.map ?? "").replaceAll(".json", "");
         const here = npcSpot(npc);
@@ -274,7 +278,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (!Number.isFinite(npcId) || !Number.isFinite(questId)) return;
         // Never trust a client-supplied quest id without checking range.
         const npcsData = await readNpcList();
-        const npc = npcsData.find((n) => Number(n.id) === npcId);
+        const npc = byId(npcsData, npcId);
         if (!npc) return;
         const playerMap = String(currentPlayer.location.map ?? "").replaceAll(".json", "");
         const here = npcSpot(npc);
@@ -358,7 +362,7 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
         if (!Number.isFinite(npcId) || !Number.isFinite(questId)) return;
         // Range check before anything else; never trust client-supplied ids.
         const npcsData = await readNpcList();
-        const npc = npcsData.find((n) => Number(n.id) === npcId);
+        const npc = byId(npcsData, npcId);
         if (!npc) return;
         const playerMap = String(currentPlayer.location.map ?? "").replaceAll(".json", "");
         const here = npcSpot(npc);
@@ -420,11 +424,11 @@ export async function handle(ctx: PacketContext): Promise<unknown> {
           const leveled = !!xpResult && xpResult.level > levelBefore;
           if (leveled) {
             currentPlayer.stats.max_health = player.getMaxHealthForLevel(xpResult!.level);
-            currentPlayer.stats.max_stamina = player.getMaxStaminaForLevel(xpResult!.level);
+            currentPlayer.stats.max_mana = player.getMaxManaForLevel(xpResult!.level);
             const synced = await player.synchronizeStats(currentPlayer.username);
             if (synced) currentPlayer.stats = synced;
             currentPlayer.stats.health = currentPlayer.stats.total_max_health ?? currentPlayer.stats.max_health;
-            currentPlayer.stats.stamina = currentPlayer.stats.total_max_stamina ?? currentPlayer.stats.max_stamina;
+            currentPlayer.stats.mana = currentPlayer.stats.total_max_mana ?? currentPlayer.stats.max_mana;
           } else {
             const syncedStats = await player.synchronizeStats(currentPlayer.username);
             if (syncedStats) currentPlayer.stats = syncedStats;

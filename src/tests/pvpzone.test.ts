@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { clearSide, setSide } from "../systems/battlegrounds/sides";
 import { areaCastRefusal, areaSpellHarms, fightablePlayers, pvpEnabled, targetedCastRefused } from "../systems/pvpzone";
 
 const environmentPvp = process.env.PVP;
@@ -110,5 +111,20 @@ describe("who Tab may pick among players", () => {
   test("nobody with PvP off", async () => {
     process.env.PVP = "false";
     expect(await fightablePlayers(field, players as any[], allowed)).toEqual([]);
+  });
+});
+
+describe("in a battleground", () => {
+  afterEach(() => clearSide("Ayla"));
+
+  test("players fight with PvP off on the realm, and only there", async () => {
+    process.env.PVP = "false";
+    expect(pvpEnabled("Ayla")).toBe(false);
+    setSide("Ayla", "match", 0);
+    expect(pvpEnabled("ayla")).toBe(true);
+    expect(pvpEnabled("Bram")).toBe(false);
+    expect(pvpEnabled()).toBe(false);
+    expect(await areaSpellHarms(field, { x: 140, y: 120 }, allowed, pvpEnabled("ayla"))).toBe(true);
+    expect(await fightablePlayers(field, [{ location: { position: { x: 140, y: 120 } } }], allowed, pvpEnabled("ayla"))).toHaveLength(1);
   });
 });

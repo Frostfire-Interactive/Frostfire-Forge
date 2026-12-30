@@ -60,6 +60,8 @@ function world(queue: Record<string, string[]>, opts: {
   }
   const events: string[] = [];
   const sent: Array<{ to: string; kind: string; ids: string[] }> = [];
+  /** The players as each receiver was shown them. */
+  const shown: Array<{ to: string; player: any }> = [];
   const lookups: string[] = [];
   let inFlight = 0;
   let mostInFlight = 0;
@@ -69,6 +71,7 @@ function world(queue: Record<string, string[]>, opts: {
     if (opts.drop?.(packet)) return false;
     events.push(`${wt.id} ${packet.kind}`);
     sent.push({ to: wt.id, kind: packet.kind, ids: packet.ids });
+    for (const player of packet.players ?? []) shown.push({ to: wt.id, player });
     return true;
   };
   const flushOne = make({
@@ -97,15 +100,16 @@ function world(queue: Record<string, string[]>, opts: {
       return body === null ? null : { id, bodySprite: sheetOf(body), headSprite: sheetOf("head"), animationState: "walk_down" };
     },
     packetManager: {
-      loadPlayersJson: (parts: string[]) => ({ kind: "spawn", ids: parts.map((p) => JSON.parse(p).id) }),
+      loadPlayersJson: (parts: string[]) => ({ kind: "spawn", ids: parts.map((p) => JSON.parse(p).id), players: parts.map((p) => JSON.parse(p)) }),
       batchSpriteSheetAnimationJson: (parts: string[]) => ({ kind: "anim", ids: parts.map((p) => JSON.parse(p).id) }),
     },
     globalStateRevision: 1,
     sendPacket: (wt: any, packet: any) => { deliver(wt, packet); },
     sendPacketQueued: (wt: any, packet: any) => deliver(wt, packet),
   });
-  const flush = () => flushSpawnQueue(spawnBatchQueue, (id, claimed) => flushOne(id, claimed, players, new Map(), opts.animJsonCache ?? new Map()), SPAWN_FLUSH_CONCURRENCY);
-  return { flush, players, spawnBatchQueue, events, sent, lookups, mostInFlight: () => mostInFlight, spriteDataCache, animationDataCache };
+  // (on a clock that stands still, so that a busy machine does not end a pass early)
+  const flush = (jsonCache = new Map<string, any>()) => flushSpawnQueue(spawnBatchQueue, (id, claimed) => flushOne(id, claimed, players, jsonCache, opts.animJsonCache ?? new Map()), SPAWN_FLUSH_CONCURRENCY, SPAWN_FLUSH_BUDGET_MS, () => 0);
+  return { flush, players, spawnBatchQueue, events, sent, shown, lookups, mostInFlight: () => mostInFlight, spriteDataCache, animationDataCache };
 }
 
 test("two receivers are flushed at once, and each gets its own spawns, then their animations, in the order queued", async () => {
@@ -127,6 +131,29 @@ test("two receivers are flushed at once, and each gets its own spawns, then thei
     { to: "r2", kind: "anim", ids: ["b1", "b2"] },
   ]);
   expect(w.spawnBatchQueue.size).toBe(0);
+});
+
+test("a player is shown with the health they have when the packet goes out, not when it was queued", async () => {
+  const hold = gate();
+  const w = world({ r1: ["a"], r2: ["a"] }, { hold: hold.promise });
+  for (const batch of w.spawnBatchQueue.values()) Object.assign(batch.get("a"), { stats: { health: 1793 }, isDead: true, isGhost: false, combat: true });
+  // Healed while they waited in the queue: their stats were worked out anew, so the queue holds the old ones.
+  Object.assign(w.players.a, { stats: { health: 3024 }, isDead: false, isGhost: false, combat: false });
+  const done = w.flush();
+  hold.open();
+  await done;
+  expect(w.shown.map((s) => [s.to, s.player.stats.health, s.player.isDead, s.player.combat])).toEqual([["r1", 3024, false, false], ["r2", 3024, false, false]]);
+});
+
+test("a receiver served later in the same flush is not shown the health of the first", async () => {
+  const w = world({ r1: ["a"] }), jsonCache = new Map<string, any>();
+  w.players.a.stats = { health: 1793 };
+  await w.flush(jsonCache);
+  w.players.a.stats.health = 3024;
+  w.players.r2 = { ...w.players.r1, id: "r2", wt: { ...w.players.r1.wt, id: "r2" } };
+  w.spawnBatchQueue.set("r2", new Map([["a", { id: "a", username: "a" }]]));
+  await w.flush(jsonCache);
+  expect(w.shown.map((s) => [s.to, s.player.stats.health])).toEqual([["r1", 1793], ["r2", 3024]]);
 });
 
 test("no more than 8 receivers are flushed at once, and every one is flushed", async () => {

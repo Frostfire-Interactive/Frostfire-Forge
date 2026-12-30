@@ -126,9 +126,9 @@ describe("stats, casts and drags", () => {
     expect(fn("export function releaseDraggedBy(")).toContain("relayToMirrorViewers(draggedPlayer, dragStopPacket, false)");
   });
 
-  test("the regen tick relays the observers' stats, best effort", () => {
+  test("the regen tick relays the observers' stats, best effort while they move and reliably once they rest", () => {
     const body = cut(server, "const frames = regenStatsFrames(playerData, stats);", /\r?\n {2}}\r?\n/);
-    expect(body).toContain("relayToMirrorViewers(playerData, [frames.frameFor({})], true)");
+    expect(body).toContain("relayToMirrorViewers(playerData, [frames.frameFor({})], !settled)");
   });
 });
 

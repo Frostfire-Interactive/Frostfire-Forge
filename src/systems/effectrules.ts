@@ -872,7 +872,7 @@ export const ATTACKER_COUNTS_MS = 5000;
 /** The stats a talent can change. Not walking speed: the client predicts movement, and would have to know. */
 const TALENT_STATS = [
   ...MODIFIER_STATS.filter((s) => !s.flag && s.key !== "move_speed").map((s) => ({ value: s.key, label: s.label })),
-  { value: "stamina", label: "Most stamina" },
+  { value: "mana", label: "Most mana" },
   { value: "critical_chance", label: "Critical chance (points)" },
   { value: "critical_damage", label: "Critical damage (points)" },
 ];

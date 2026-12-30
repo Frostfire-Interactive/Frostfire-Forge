@@ -1,4 +1,5 @@
 import assetCache from "../services/assetCache";
+import { byAnyCase } from "../modules/lookup";
 import { atomically } from "../services/batch";
 import log from "../modules/logger";
 import { isKept, isSoulbound } from "./consumables";
@@ -151,7 +152,7 @@ export async function readGift(username: string, raw: any, { most, holder, verb 
   for (const entry of raw.items) {
     const quantity = entry?.quantity;
     if (typeof entry?.name !== "string" || !wholeUpTo(quantity, 2147483647) || quantity === 0) return AMOUNT;
-    const definition = definitions.find((item) => lower(item.name) === lower(entry.name));
+    const definition = byAnyCase(definitions, entry.name) as Item | undefined;
     const name = definition?.name ?? entry.name.slice(0, 64);
     if (seen.has(lower(name))) return `${name} is in the offer twice.`;
     seen.add(lower(name));

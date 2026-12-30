@@ -33,7 +33,7 @@ export async function revivePlayer(target: any, deps: ReviveDeps, beforeRevived?
   const synced = await deps.synchronizeStats(target.username);
   if (synced) target.stats = synced;
   target.stats.health = target.stats.total_max_health;
-  target.stats.stamina = target.stats.total_max_stamina;
+  target.stats.mana = target.stats.total_max_mana;
   deps.keep(target);
   try {
     await deps.setDeadState(target.username);

@@ -36,6 +36,23 @@ export function asShown<T extends Ranked>(list: readonly T[], spell: T): T {
   return !first || first.name === spell.name ? spell : { ...spell, name: first.name };
 }
 
+/** Every spell of a list as players see it: what asShown gives for each, with the names looked up once for all of them. */
+export function allAsShown<T extends Ranked>(list: readonly T[]): T[] {
+  const exact = new Map<string, T>(), loose = new Map<string, T>();
+  for (const spell of list) {
+    if (!exact.has(spell.name)) exact.set(spell.name, spell);
+    if (!loose.has(key(spell.name))) loose.set(key(spell.name), spell);
+  }
+  const find = (name: string) => exact.get(name) ?? loose.get(key(name));
+  return list.map((spell) => {
+    if (!spell.replaces) return spell;
+    const met = new Set<T>();
+    let first: T | undefined;
+    for (let next = find(spell.name); next && !met.has(next); next = next.replaces ? find(next.replaces) : undefined) met.add((first = next));
+    return !first || first.name === spell.name ? spell : { ...spell, name: first.name };
+  });
+}
+
 /** The highest rank among the spells `known`, by the name of its first rank, in the order they were learned. */
 export function highestRanks<T extends Ranked>(list: readonly T[], known: Iterable<string>): Map<string, T> {
   const best = new Map<string, { spell: T; rank: number }>();
