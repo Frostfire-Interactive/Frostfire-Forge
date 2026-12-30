@@ -13,6 +13,7 @@ const { Events } = await import("../systems/events");
 const { SETTINGS, validateValue } = await import("../systems/gamesettings/registry");
 const { setting, textSetting } = await import("../systems/gamesettings/store");
 const { takeHit } = await import("../systems/hits");
+const { clearDots, dotDebuffs } = await import("../systems/dots");
 const layerManager = (await import("../services/layermanager")).default;
 const { applySpellEffects, clearSlows, clearStuns, isStunned } = await import("../systems/spelleffects");
 const { addCarried, addModifier, carriedBy, clearModifiers, modifiersOf } = await import("../systems/modifiers");
@@ -655,5 +656,64 @@ describe("a duelist who is taken away", () => {
     ended.length = 0;
     expect(cancelDuel(a.id)).toBe(false);
     expect(ended).toHaveLength(0);
+  });
+});
+
+describe("what the finishing hit leaves on the loser", () => {
+  const nothing = () => {};
+  const bleed = { id: 9010, name: "Test Bleed", icon: null, damage: 10, effects: [{ type: "damage_over_time", value: 5, duration: 30, interval: 1 }] } as any;
+  const stun = { id: 9011, name: "Test Finisher Stun", icon: null, damage: 10, effects: [{ type: "stun", duration: 30 }] } as any;
+  const slow = { id: 9012, name: "Test Finisher Slow", icon: null, damage: 10, effects: [{ type: "slow", value: 50, duration: 30 }] } as any;
+  afterEach(() => {
+    for (const p of players) {
+      clearDots(p.id);
+      clearStuns(p.id);
+      clearSlows(p.id);
+      clearModifiers(p.id);
+      p.stunnedUntil = 0;
+    }
+  });
+
+  test("the duel is decided with the hit, before it has ended: nothing harmful passes between the two from then on", () => {
+    const [a, b] = fighting();
+    hit(a, b, 500);
+    expect(b.stats.health).toBe(1);
+    // (the end waits until the hit has been taken off)
+    expect(isInDuel(b.id)).toBe(true);
+    expect(duelShields(a.id, b.id)).toBe(true);
+    expect(duelShields(b.id, a.id)).toBe(true);
+    expect(duelCastRefusal(String(a.id), String(b.id), true)).toBe("The duel is over.");
+    expect(hit(a, b, 50).toHealth).toBe(0);
+  });
+
+  test("its damage over time, stun and slow are not put on them", async () => {
+    const [a, b] = fighting();
+    // As a cast lands: the hit first, then at once what its spell leaves, with the end of the duel still to come.
+    hit(a, b, 500);
+    await Promise.all([bleed, stun, slow].map((spell) => applySpellEffects(spell, a, b, nothing, nothing)));
+    await settle();
+    expect(isInDuel(b.id)).toBe(false);
+    expect(dotDebuffs(b)).toHaveLength(0);
+    expect(isStunned(b)).toBe(false);
+    expect(b.slowPercent ?? 0).toBe(0);
+  });
+
+  test("what was being put on when the duel was decided does not come after its end", async () => {
+    const [a, b] = fighting();
+    // Each of these waits for a moment before it is stored, and the duel is decided and ended in that moment.
+    const onTheWay = [bleed, stun, slow].map((spell) => applySpellEffects(spell, a, b, nothing, nothing));
+    hit(a, b, 500);
+    await Promise.all(onTheWay);
+    await settle();
+    expect(dotDebuffs(b)).toHaveLength(0);
+    expect(isStunned(b)).toBe(false);
+    expect(b.slowPercent ?? 0).toBe(0);
+  });
+
+  test("a hit that does not finish it leaves what its spell brings", async () => {
+    const [a, b] = fighting();
+    hit(a, b, 10);
+    await applySpellEffects(bleed, a, b, nothing, nothing);
+    expect(dotDebuffs(b)).toHaveLength(1);
   });
 });

@@ -48,6 +48,13 @@ export interface Duel {
   avoidance: boolean;
   /** How long a duelist may go without an attack; 0: as long as they like. */
   forfeitTimeoutMs: number;
+  /**
+   * The hit that leaves one of the two at 1 health has landed. The duel ends a moment later (once that hit has been
+   * taken off, duelClamp), and nothing harmful passes between the two in that moment: what the finishing hit would
+   * leave on the loser (damage over time, a stun, a slow) is put on after the hit, and would otherwise come after
+   * the end of the duel has taken everything off them.
+   */
+  decided?: boolean;
 }
 
 // ── State ──
@@ -135,7 +142,7 @@ export function areDueling(attackerId: string, targetId: string): boolean {
 
 /**
  * Whether a hit, a heal or a cast must not land at all.
- * - The two of a duel: nothing harmful before it has begun, nor for a moment after it is over.
+ * - The two of a duel: nothing harmful before it has begun, nor once it is decided, nor for a moment after it is over.
  * - A duelist and anyone else (a player outside, or one of another duel): nothing harmful either way, and no help
  *   for the duelist from outside.
  * A creature of the world is not held back: it hurts a duelist as it hurts anyone.
@@ -153,7 +160,7 @@ export function duelShields(attackerId: unknown, targetId: unknown, harmful: boo
     truces.delete(key);
     return false;
   }
-  if (mine && mine === theirs) return harmful && mine.state !== "active";
+  if (mine && mine === theirs) return harmful && (mine.state !== "active" || !!mine.decided);
   return harmful || !!theirs;
 }
 
@@ -168,7 +175,7 @@ export function duelCastRefusal(casterId: string, targetId: string | null, harmf
   const t = String(targetId);
   if (c === t || !duelShields(c, t, harmful)) return null;
   const theirs = duelOf(t);
-  if (mine && mine === theirs) return "The duel has not begun yet.";
+  if (mine && mine === theirs) return mine.decided ? "The duel is over." : "The duel has not begun yet.";
   if (!mine && !theirs) return "The duel is over.";
   if (mine && harmful) return "You can only fight your opponent during a duel.";
   return "That player is in a duel.";
@@ -185,7 +192,10 @@ export function duelClamp(attackerId: unknown, target: any, toHealth: number): n
   const room = Math.max(0, Math.round(Number(target.stats?.health) || 0) - 1);
   if (toHealth < room) return toHealth;
   const duelId = playerToDuel.get(t)!;
-  // Once the hit has been taken off: the duel ends with the loser at 1 health.
+  // Decided from this hit on: duelShields lets nothing harmful pass between the two any more. The end itself has to
+  // wait until the hit has been taken off (the loser is at 1 health then), and what this hit's spell leaves on its
+  // target is put on in between: without the mark it would land after the end had cleared the loser.
+  duels.get(duelId)!.decided = true;
   queueMicrotask(() => endDuel(duelId, a, "defeat"));
   return room;
 }

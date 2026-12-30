@@ -358,6 +358,8 @@ registerSpellEffect("stun", async ({ caster, target, spell, effect, broadcastEff
   const token = ++stunToken;
   const expiresAt = Date.now() + durationSec * 1000;
   const particles = effect.target_particles ? await resolveParticleNames(effect.target_particles) : null;
+  // (the duel may have been decided or have ended while that was looked up: what it took off must not come back)
+  if (duelShields(caster?.id, target.id)) return { blocked: true };
 
   const list = getStuns(target);
   const existing = list.find((s) => s.id === id);
@@ -678,6 +680,8 @@ registerSpellEffect("slow", async ({ caster, target, spell, effect, broadcastEff
   const token = ++slowToken;
   const expiresAt = Date.now() + durationSec * 1000;
   const particles = effect.target_particles ? await resolveParticleNames(effect.target_particles) : null;
+  // (the duel may have been decided or have ended while that was looked up: what it took off must not come back)
+  if (duelShields(caster?.id, target.id)) return { blocked: true };
 
   const list = getSlows(target);
   const existing = list.find((s) => s.id === id);

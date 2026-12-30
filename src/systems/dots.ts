@@ -130,6 +130,9 @@ export async function applyDot(caster: any, target: any, spell: SpellData, baseE
 
   // Creature DoTs live in the creature aura system; this store is players only.
   if (!target?.stats) return;
+  // The duel of the two may have been decided or have ended while that was looked up. What the end of a duel took
+  // off the loser must not be put back on them a moment later: at 1 health its first tick would kill.
+  if (valuePerTick > 0 && duelShields(caster?.id, target.id)) return;
   const key = String(target.id);
   let list = playerDots.get(key);
   if (!list) {
