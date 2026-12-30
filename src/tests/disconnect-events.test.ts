@@ -238,7 +238,7 @@ describe("an admin dragging a player", () => {
 const disconnectNames = [
   "playerCache", "packetManager", "effectManager", "dots", "getStunsForPlayer", "getSlowsForPlayer", "getModifiersForPlayer", "saveSicknessOnDisconnect",
   "loot", "cleanupPlayerState", "releaseDraggedBy", "listener", "Events", "removeFromAuthenticationQueues", "worlds", "log", "player", "console",
-  "forgetPlayer", "fencedSaves", "saveLeavingEffects", "saveLeavingState",
+  "forgetPlayer", "fencedSaves", "saveLeavingEffects", "saveLeavingState", "leaveDuel",
 ];
 const disconnectHandler = withNames(
   disconnectNames,
@@ -289,6 +289,17 @@ describe("a connection that ends", () => {
     // The player is out of the cache: the same disconnect again is nothing.
     await onDisconnect()({ id: "5", reason: "player_left" });
     expect(emitted).toHaveLength(1);
+  });
+
+  test("ends the player's duel before what is on them is saved: the opponent's effects go with the duel, not into the save", async () => {
+    connect("5", "hero");
+
+    await onDisconnect({
+      leaveDuel: (id: string) => { order.push(`duel ${id}`); },
+      effectManager: { saveDots: () => { order.push("effects"); }, saveBarriers: () => {}, saveStuns: () => {}, saveSlows: () => {}, saveModifiers: () => {} },
+    })({ id: "5", reason: "player_left" });
+
+    expect(order.slice(0, 2)).toEqual(["duel 5", "effects"]);
   });
 
   test("is announced for a guest too", async () => {
